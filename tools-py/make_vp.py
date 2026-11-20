@@ -652,6 +652,14 @@ def main_render():
                 attr = struct.unpack_from(">H", scb1, off + 2)[0]
                 if tn != 0:
                     used_pals.add((attr >> 8) & 0xFF)
+    # Ship palette (tiles 79-82 from C-ROM, not in active sprite list)
+    SHIP_PAL = 48
+    used_pals.add(SHIP_PAL)
+    # Projectile uses a custom tile with ship palette (no extra palette needed)
+    # Enemy: tile 707, palette 66 (disc saucer with red center)
+    ENEMY_PAL = 66
+    ENEMY_TILE = 707
+    used_pals.add(ENEMY_PAL)
 
     # Assign palette slots (0-based, deduplicated by color data)
     ng_pal_key = {}
@@ -768,10 +776,12 @@ def main_render():
             tile_bank_data += struct.pack(">H", mask_word)
         return idx
 
-    # --- Build render command list ---
-    # Back to front: reversed chain order (last in sprite list = lowest priority = draw first)
-    cmds = []  # (x_screen, y_screen, bank_index, tile_code)
-    for chain in reversed(active_chains):
+    # --- Build render command lists ---
+    # All active chains are background (floor + floor decorations).
+    # The ship is NOT in the active sprite list; its tiles (79-82, pal 48)
+    # are extracted directly from the C-ROMs.
+    bg_cmds = []
+    for ci, chain in enumerate(reversed(active_chains)):
         y_ng = 496 - chain["y_raw"]
         h = chain["height"]
         x_head = chain["x_raw"]
@@ -795,46 +805,68 @@ def main_render():
                 bank_idx = add_tile(tn, p_slot, hf, vf)
                 y_scr = y_ng + t * 16 - Y_CROP
                 if -15 <= y_scr < SCR_H and -15 <= x_pos < SCR_W:
-                    cmds.append((x_pos, y_scr, bank_idx, tn))
+                    bg_cmds.append((x_pos, y_scr, bank_idx))
+
+    # Player ship: tiles 79-82 from C-ROM, palette 48, 2x2 grid (32x32 px)
+    SHIP_TILES = [(79, 0, 0), (80, 0, 16), (81, 16, 0), (82, 16, 16)]
+    ship_slot = pal_slot[SHIP_PAL]
+    pl_cmds = []
+    for tile_code, dx, dy in SHIP_TILES:
+        bank_idx = add_tile(tile_code, ship_slot, 0, 0)
+        pl_cmds.append((dx, dy, bank_idx))
+    print(f"Ship: 4 tiles from C-ROM (codes 79-82, pal {SHIP_PAL})")
+
+    # Projectile: hand-drawn 6x6 diamond (bright white, ci=8 in ship palette)
+    # Centered in the 16x16 tile at (5,5)-(10,10)
+    proj_pix = np.zeros((16, 16), dtype=np.uint8)
+    diamond = [
+        (7, 5), (8, 5),
+        (6, 6), (7, 6), (8, 6), (9, 6),
+        (5, 7), (6, 7), (7, 7), (8, 7), (9, 7), (10, 7),
+        (5, 8), (6, 8), (7, 8), (8, 8), (9, 8), (10, 8),
+        (6, 9), (7, 9), (8, 9), (9, 9),
+        (7, 10), (8, 10),
+    ]
+    for x, y in diamond:
+        proj_pix[y, x] = 8  # ci=8 = white in palette 48
+    proj_bank_idx = len(tile_bank_map)
+    tile_bank_map[("proj_custom", 0, 0, 0)] = proj_bank_idx
+    for row in range(16):
+        bits = proj_pix[row]
+        mask_word = 0
+        for p in range(n_planes):
+            word = 0
+            for x in range(16):
+                ci = color_remap.get((pal_slot[SHIP_PAL], int(bits[x])), 0)
+                if (ci >> p) & 1:
+                    word |= 1 << (15 - x)
+            tile_bank_data += struct.pack(">H", word)
+        for x in range(16):
+            ci = color_remap.get((pal_slot[SHIP_PAL], int(bits[x])), 0)
+            if ci != 0:
+                mask_word |= 1 << (15 - x)
+        tile_bank_data += struct.pack(">H", mask_word)
+    print(f"Projectile: custom 6x6 diamond -> bank {proj_bank_idx}")
+
+    # Enemy tile (single 16x16 tile)
+    enemy_slot = pal_slot[ENEMY_PAL]
+    enemy_bank_idx = add_tile(ENEMY_TILE, enemy_slot, 0, 0)
+    print(f"Enemy: tile {ENEMY_TILE} pal {ENEMY_PAL} -> bank {enemy_bank_idx}")
 
     n_bank = len(tile_bank_map)
-    n_cmds = len(cmds)
+    n_cmds = len(bg_cmds) + len(pl_cmds)
     print(f"Tile bank: {n_bank} tiles, {len(tile_bank_data)} bytes "
           f"({len(tile_bank_data) // 1024} KB)")
     print(f"Render commands: {n_cmds} visible tiles")
 
-    # --- Separate player from background by tile code ---
-    # Two-pass: first identify tile codes unique to the player area,
-    # then split commands by tile code (not position)
-    PX0, PY0, PX1, PY1 = 200, 149, 275, 201
-    codes_inside = set()
-    codes_outside = set()
-    for x, y, _, tn in cmds:
-        if PX0 <= x <= PX1 and PY0 <= y <= PY1:
-            codes_inside.add(tn)
-        else:
-            codes_outside.add(tn)
-    player_codes = codes_inside - codes_outside
-
-    bg_cmds = []
-    pl_cmds = []
-    for x, y, idx, tn in cmds:
-        if tn in player_codes:
-            pl_cmds.append((x, y, idx))
-        else:
-            bg_cmds.append((x, y, idx))
-
-    # Player origin = center of player bounding box
-    if pl_cmds:
-        pl_ox = min(x for x, _, _ in pl_cmds)
-        pl_oy = min(y for _, y, _ in pl_cmds)
-        pl_cmds_rel = [(x - pl_ox, y - pl_oy, idx) for x, y, idx in pl_cmds]
-    else:
-        pl_ox, pl_oy = 0, 0
-        pl_cmds_rel = []
+    # Player commands are already relative to (0,0) top-left
+    pl_cmds_rel = pl_cmds
+    # Place ship at center-bottom of screen initially
+    pl_ox = (SCR_W - 32) // 2
+    pl_oy = SCR_H - 48
 
     print(f"  Background: {len(bg_cmds)} tiles")
-    print(f"  Player: {len(pl_cmds)} tiles at origin ({pl_ox},{pl_oy})")
+    print(f"  Player: {len(pl_cmds_rel)} tiles, default pos ({pl_ox},{pl_oy})")
 
     # --- Pack command lists ---
     bg_data = bytearray()
@@ -891,6 +923,8 @@ def main_render():
         f.write(f"VP_PL_OY\tequ\t{pl_oy}\t\t; player origin Y\n")
         f.write(f"VP_CMDS\t\tequ\t{bg_offset}\t\t; (compat) first command list\n")
         f.write(f"VP_NCMDS\tequ\t{n_cmds}\t\t; total tile draws\n")
+        f.write(f"VP_PROJ_TILE\tequ\t{proj_bank_idx}\t\t; projectile bank index\n")
+        f.write(f"VP_ENEMY_TILE\tequ\t{enemy_bank_idx}\t\t; enemy bank index\n")
         f.write(f"VP_NPALS\tequ\t1\n")
         f.write(f"VP_PAGES\tequ\t1\n")
         f.write(f"RENDER_MODE\tequ\t1\n")

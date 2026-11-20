@@ -20,14 +20,16 @@ MAX_TICKS	equ	4
 PLAYER_SPEED	equ	2		; px/tick (orig ~1.2 at 50Hz; 2 for prototype)
 
 PROJ_MAX	equ	8		; max simultaneous projectiles
-PROJ_SPEED	equ	6		; pixels/tick upward
+PROJ_DX		equ	5		; pixels/tick rightward
+PROJ_DY		equ	-3		; pixels/tick upward (isometric forward)
 PROJ_COOL	equ	12		; ticks between shots (orig 14 at 59Hz)
 PROJ_ENTRY	equ	6		; bytes per projectile (x.w, y.w, active.w)
 
 ENEMY_MAX	equ	8
-ENEMY_SPEED	equ	2		; pixels/tick downward
+ENEMY_DX	equ	-2		; pixels/tick leftward
+ENEMY_DY	equ	1		; pixels/tick downward (isometric towards player)
 ENEMY_RATE	equ	50		; ticks between spawns (orig varies; 1/s at 50Hz)
-ENEMY_SIZE	equ	8		; 8x8 pixel block
+ENEMY_SIZE	equ	16		; 16x16 tile
 ENEMY_ENTRY	equ	6		; x.w, y.w, active.w
 
 INIT_LIVES	equ	3		; orig default (DIP: 2-4)
@@ -90,6 +92,7 @@ main:
 	move.w	#INIT_LIVES,lives
 	clr.l	score
 	move.l	#EXTRA_LIFE_1,next_life
+	move.w	#$7FFF,tile1_end
 	endc
 	bsr	clock50
 	move.l	d0,last
@@ -208,23 +211,27 @@ logic:
 	ble.s	.pyok2
 	move.w	#SCR_H-64,player_y
 .pyok2:
-	; Auto-scroll background upward
+	; Auto-scroll background left+down (isometric forward)
 	addq.w	#1,scroll_tick
 	cmp.w	#3,scroll_tick
 	blo.s	.nscr
 	clr.w	scroll_tick
-	subq.w	#1,cam_y
+	subq.w	#1,cam_x
+	addq.w	#1,cam_y
 .nscr:
 	; --- Projectile logic ---
-	; Move active projectiles upward
+	; Move active projectiles diagonally (right+up = isometric forward)
 	lea	proj_data,a0
 	moveq	#PROJ_MAX-1,d1
 .pmov:	tst.w	4(a0)
 	beq.s	.pnxt
-	sub.w	#PROJ_SPEED,2(a0)
-	cmp.w	#-4,2(a0)
-	bge.s	.pnxt
-	clr.w	4(a0)			; off-screen: deactivate
+	add.w	#PROJ_DX,(a0)
+	add.w	#PROJ_DY,2(a0)
+	cmp.w	#SCR_W,(a0)
+	bge.s	.pkill
+	cmp.w	#-16,2(a0)
+	bgt.s	.pnxt
+.pkill:	clr.w	4(a0)
 .pnxt:	addq.l	#PROJ_ENTRY,a0
 	dbra	d1,.pmov
 
@@ -243,25 +250,28 @@ logic:
 	dbra	d1,.ffind
 	bra.s	.fend			; no free slot
 .fspn:	move.w	player_x,d1
-	add.w	#36,d1
-	move.w	d1,(a0)			; proj x = ship nose center
+	add.w	#28,d1
+	move.w	d1,(a0)			; proj x = ship nose (right)
 	move.w	player_y,d1
-	subq.w	#4,d1
-	move.w	d1,2(a0)		; proj y = above ship top
+	subq.w	#2,d1
+	move.w	d1,2(a0)		; proj y = ship top (forward)
 	move.w	#-1,4(a0)		; active
 	move.w	#PROJ_COOL,fire_cool
 .fend:
 
 	; --- Enemy logic ---
-	; Move active enemies downward
+	; Move active enemies diagonally (left+down = isometric towards player)
 	lea	enemy_data,a0
 	moveq	#ENEMY_MAX-1,d1
 .emov:	tst.w	4(a0)
 	beq.s	.enxt
-	add.w	#ENEMY_SPEED,2(a0)
+	add.w	#ENEMY_DX,(a0)
+	add.w	#ENEMY_DY,2(a0)
+	cmp.w	#-16,(a0)
+	blt.s	.ekill
 	cmp.w	#SCR_H,2(a0)
 	blt.s	.enxt
-	clr.w	4(a0)			; off-screen: deactivate
+.ekill:	clr.w	4(a0)
 .enxt:	addq.l	#ENEMY_ENTRY,a0
 	dbra	d1,.emov
 
@@ -277,18 +287,19 @@ logic:
 	addq.l	#ENEMY_ENTRY,a0
 	dbra	d1,.efnd
 	bra.s	.espd			; no free slot
-.espn:	; pseudo-random X: seed = seed * 5 + 1, use bits 7..3
+.espn:	; pseudo-random position in upper-right quadrant
 	move.w	enemy_seed,d1
 	mulu.w	#5,d1
 	addq.w	#1,d1
 	move.w	d1,enemy_seed
 	lsr.w	#3,d1
-	and.w	#$FF,d1			; 0..255
-	cmp.w	#SCR_W-ENEMY_SIZE,d1
-	ble.s	.eok
-	sub.w	#SCR_W-ENEMY_SIZE,d1
-.eok:	move.w	d1,(a0)			; x
-	move.w	#-ENEMY_SIZE,2(a0)	; y = just above screen
+	and.w	#$7F,d1			; 0..127
+	add.w	#SCR_W/2,d1		; x = right half of screen
+	cmp.w	#SCR_W,d1
+	blt.s	.exok
+	move.w	#SCR_W-1,d1
+.exok:	move.w	d1,(a0)			; x
+	move.w	#-16,2(a0)		; y = just above screen
 	move.w	#-1,4(a0)		; active
 .espd:
 
@@ -301,18 +312,18 @@ logic:
 	moveq	#ENEMY_MAX-1,d0
 .ecol:	tst.w	4(a1)
 	beq.s	.ecnx
-	; bbox: proj 4x4 vs enemy 8x8
+	; bbox: proj 16x16 vs enemy 16x16
 	move.w	(a0),d2			; proj x
 	move.w	(a1),d3			; enemy x
 	sub.w	d3,d2			; dx = proj_x - enemy_x
-	cmp.w	#-4,d2
+	cmp.w	#-16,d2
 	blt.s	.ecnx
 	cmp.w	#ENEMY_SIZE,d2
 	bge.s	.ecnx
 	move.w	2(a0),d2		; proj y
 	move.w	2(a1),d3		; enemy y
 	sub.w	d3,d2			; dy = proj_y - enemy_y
-	cmp.w	#-4,d2
+	cmp.w	#-16,d2
 	blt.s	.ecnx
 	cmp.w	#ENEMY_SIZE,d2
 	bge.s	.ecnx
@@ -347,14 +358,14 @@ logic:
 	sub.w	d3,d2
 	cmp.w	#-ENEMY_SIZE,d2
 	blt.s	.penx
-	cmp.w	#80,d2
+	cmp.w	#32,d2
 	bge.s	.penx
 	move.w	2(a0),d2
 	move.w	player_y,d3
 	sub.w	d3,d2
 	cmp.w	#-ENEMY_SIZE,d2
 	blt.s	.penx
-	cmp.w	#64,d2
+	cmp.w	#32,d2
 	bge.s	.penx
 	clr.w	4(a0)
 	subq.w	#1,lives
@@ -504,25 +515,37 @@ draw:
 	bsr	draw_tiles
 .pflash:
 
-	; Pass 3: draw projectiles
+	; Pass 3: draw projectiles (tile-based)
 	lea	proj_data,a4
 	moveq	#PROJ_MAX-1,d6
 .pdr:	tst.w	4(a4)
 	beq.s	.pskp
-	move.w	(a4),d0
-	move.w	2(a4),d1
-	bsr	draw_proj
+	move.w	(a4),tile1_cmd
+	move.w	2(a4),tile1_cmd+2
+	move.w	#VP_PROJ_TILE,tile1_cmd+4
+	clr.w	render_ox
+	clr.w	render_oy
+	movem.l	a4-a5/d6,-(sp)
+	lea	tile1_cmd,a4
+	bsr	draw_tiles
+	movem.l	(sp)+,a4-a5/d6
 .pskp:	addq.l	#PROJ_ENTRY,a4
 	dbra	d6,.pdr
 
-	; Pass 4: draw enemies
+	; Pass 4: draw enemies (tile-based)
 	lea	enemy_data,a4
 	moveq	#ENEMY_MAX-1,d6
 .edr:	tst.w	4(a4)
 	beq.s	.eskp
-	move.w	(a4),d0
-	move.w	2(a4),d1
-	bsr	draw_enemy
+	move.w	(a4),tile1_cmd
+	move.w	2(a4),tile1_cmd+2
+	move.w	#VP_ENEMY_TILE,tile1_cmd+4
+	clr.w	render_ox
+	clr.w	render_oy
+	movem.l	a4-a5/d6,-(sp)
+	lea	tile1_cmd,a4
+	bsr	draw_tiles
+	movem.l	(sp)+,a4-a5/d6
 .eskp:	addq.l	#ENEMY_ENTRY,a4
 	dbra	d6,.edr
 
@@ -1061,6 +1084,8 @@ player_x:	ds.w	1
 player_y:	ds.w	1
 render_ox:	ds.w	1
 render_oy:	ds.w	1
+tile1_cmd:	ds.w	3		; x, y, tile_idx (1-tile command list)
+tile1_end:	ds.w	1		; terminator ($7FFF, set at init)
 proj_data:	ds.b	PROJ_MAX*PROJ_ENTRY	; x.w, y.w, active.w per slot
 fire_cool:	ds.w	1
 enemy_data:	ds.b	ENEMY_MAX*ENEMY_ENTRY	; x.w, y.w, active.w per slot
