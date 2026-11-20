@@ -20,17 +20,18 @@ MAX_TICKS	equ	4
 PLAYER_SPEED	equ	2		; px/tick (orig ~1.2 at 50Hz; 2 for prototype)
 
 PROJ_MAX	equ	8		; max simultaneous projectiles
-PROJ_DX		equ	-2		; pixels/tick leftward (matches enemy drift)
-PROJ_DY		equ	-5		; pixels/tick upward (isometric forward)
+PROJ_DX		equ	5		; pixels/tick rightward
+PROJ_DY		equ	-3		; pixels/tick upward (isometric forward)
 PROJ_COOL	equ	12		; ticks between shots (orig 14 at 59Hz)
 PROJ_ENTRY	equ	6		; bytes per projectile (x.w, y.w, active.w)
 
 ENEMY_MAX	equ	8
 ENEMY_DX	equ	-2		; pixels/tick leftward
 ENEMY_DY	equ	1		; pixels/tick downward (isometric towards player)
-ENEMY_RATE	equ	50		; ticks between spawns (orig varies; 1/s at 50Hz)
-ENEMY_SIZE	equ	16		; 16x16 tile
-ENEMY_ENTRY	equ	6		; x.w, y.w, active.w
+ENEMY_ENTRY	equ	8		; x.w, y.w, active.w, kind.w (0 disc 16px, 1 saucer 32px)
+HIT_MARGIN	equ	4		; shot centre may miss the sprite box by this much
+WAVE_ENTRY	equ	8		; tick.w, x.w, y.w, kind.w (generated, VP_WAVES)
+WAVE_PAUSE	equ	250		; ticks after the last spawn before the stage loops
 
 EXPL_MAX	equ	8
 EXPL_TIME	equ	6		; ticks visible (~120ms)
@@ -92,7 +93,7 @@ main:
 	ifd	RENDER_MODE
 	move.w	#VP_PL_OX,player_x
 	move.w	#VP_PL_OY,player_y
-	move.w	$4ba.w,enemy_seed
+	bsr	stage_start
 	move.w	#INIT_LIVES,lives
 	clr.l	score
 	move.l	#EXTRA_LIFE_1,next_life
@@ -260,11 +261,11 @@ logic:
 	dbra	d1,.ffind
 	bra.s	.fend			; no free slot
 .fspn:	move.w	player_x,d1
-	add.w	#14,d1
-	move.w	d1,(a0)			; proj x = ship center
+	add.w	#28,d1
+	move.w	d1,(a0)			; proj x = ship nose (right)
 	move.w	player_y,d1
-	subq.w	#4,d1
-	move.w	d1,2(a0)		; proj y = ship top (isometric forward)
+	subq.w	#2,d1
+	move.w	d1,2(a0)		; proj y = ship top (forward)
 	move.w	#-1,4(a0)		; active
 	move.w	#PROJ_COOL,fire_cool
 .fend:
@@ -277,7 +278,7 @@ logic:
 	beq.s	.enxt
 	add.w	#ENEMY_DX,(a0)
 	add.w	#ENEMY_DY,2(a0)
-	cmp.w	#-16,(a0)
+	cmp.w	#-32,(a0)
 	blt.s	.ekill
 	cmp.w	#SCR_H,2(a0)
 	blt.s	.enxt
@@ -285,37 +286,33 @@ logic:
 .enxt:	addq.l	#ENEMY_ENTRY,a0
 	dbra	d1,.emov
 
-	; Spawn enemy at regular intervals
-	addq.w	#1,enemy_tick
-	cmp.w	#ENEMY_RATE,enemy_tick
-	blo.s	.espd
-	clr.w	enemy_tick
+	; Stage waves: spawn every entry whose tick has come (orig: $DF5E)
+	move.l	wave_ptr,a1
+.wnext:	move.w	(a1),d2
+	cmp.w	#$7FFF,d2
+	bne.s	.wlive
+	move.w	stage_tick,d2		; end of table: loop the stage after a pause
+	cmp.w	#VP_WAVE_LAST+WAVE_PAUSE,d2
+	blo.s	.wdone
+	bsr	stage_start
+	bra.s	.wend
+.wlive:	cmp.w	stage_tick,d2
+	bhi.s	.wdone
 	lea	enemy_data,a0
 	moveq	#ENEMY_MAX-1,d1
 .efnd:	tst.w	4(a0)
 	beq.s	.espn
 	addq.l	#ENEMY_ENTRY,a0
 	dbra	d1,.efnd
-	bra.s	.espd			; no free slot
-.espn:	; pseudo-random position in upper screen (within firing range)
-	move.w	enemy_seed,d1
-	mulu.w	#5,d1
-	addq.w	#1,d1
-	move.w	d1,enemy_seed
-	lsr.w	#3,d1
-	and.w	#$7F,d1			; 0..127
-	add.w	#80,d1			; x = 80..207 (centered on ship column)
-	cmp.w	#SCR_W,d1
-	blt.s	.exok
-	move.w	#SCR_W-17,d1
-.exok:	move.w	d1,(a0)			; x
-	; random y in upper quarter: use upper bits of seed
-	move.w	enemy_seed,d1
-	lsr.w	#7,d1
-	and.w	#$3F,d1			; 0..63
-	move.w	d1,2(a0)		; y = 0..63 (visible, in firing range)
+	bra.s	.wskip			; no free slot: this spawn is lost
+.espn:	move.l	2(a1),(a0)		; x, y
 	move.w	#-1,4(a0)		; active
-.espd:
+	move.w	6(a1),6(a0)		; kind
+.wskip:	addq.l	#WAVE_ENTRY,a1
+	bra.s	.wnext
+.wdone:	move.l	a1,wave_ptr
+	addq.w	#1,stage_tick
+.wend:
 
 	; --- Projectile-enemy collision ---
 	lea	proj_data,a0
@@ -325,22 +322,23 @@ logic:
 	lea	enemy_data,a1
 	moveq	#ENEMY_MAX-1,d0
 .ecol:	tst.w	4(a1)
-	beq.s	.ecnx
-	; bbox: proj vs enemy (32px hitbox)
+	beq	.ecnx
+	; shot centre (proj + 8) inside the enemy box, widened by HIT_MARGIN
+	move.w	6(a1),d4
+	add.w	d4,d4
+	lea	enemy_size,a2
+	move.w	(a2,d4.w),d4
+	add.w	#HIT_MARGIN*2,d4	; d4 = box size + margins
 	move.w	(a0),d2			; proj x
-	move.w	(a1),d3			; enemy x
-	sub.w	d3,d2			; dx = proj_x - enemy_x
-	cmp.w	#-32,d2
-	blt.s	.ecnx
-	cmp.w	#32,d2
-	bge.s	.ecnx
+	sub.w	(a1),d2			; dx = proj_x - enemy_x
+	add.w	#8+HIT_MARGIN,d2
+	cmp.w	d4,d2
+	bhs.s	.ecnx			; unsigned: dx < 0 or dx >= size
 	move.w	2(a0),d2		; proj y
-	move.w	2(a1),d3		; enemy y
-	sub.w	d3,d2			; dy = proj_y - enemy_y
-	cmp.w	#-32,d2
-	blt.s	.ecnx
-	cmp.w	#32,d2
-	bge.s	.ecnx
+	sub.w	2(a1),d2		; dy = proj_y - enemy_y
+	add.w	#8+HIT_MARGIN,d2
+	cmp.w	d4,d2
+	bhs.s	.ecnx
 	; hit: deactivate both, spawn explosion, score + extra life
 	clr.w	4(a0)
 	movem.l	d0-d1/a0-a2,-(sp)
@@ -372,20 +370,25 @@ logic:
 	moveq	#ENEMY_MAX-1,d1
 .pecl:	tst.w	4(a0)
 	beq.s	.penx
+	; enemy box [e, e+size) overlaps the ship box [p+4, p+28)
+	move.w	6(a0),d4
+	add.w	d4,d4
+	lea	enemy_size,a2
+	move.w	(a2,d4.w),d4		; size
+	move.w	d4,d3
+	add.w	#24,d3			; overlap when 0 <= e - p - 4 + size < size + 24
 	move.w	(a0),d2
-	move.w	player_x,d3
-	sub.w	d3,d2
-	cmp.w	#-ENEMY_SIZE,d2
-	blt.s	.penx
-	cmp.w	#32,d2
-	bge.s	.penx
+	sub.w	player_x,d2
+	add.w	d4,d2
+	subq.w	#4,d2
+	cmp.w	d3,d2
+	bhs.s	.penx
 	move.w	2(a0),d2
-	move.w	player_y,d3
-	sub.w	d3,d2
-	cmp.w	#-ENEMY_SIZE,d2
-	blt.s	.penx
-	cmp.w	#32,d2
-	bge.s	.penx
+	sub.w	player_y,d2
+	add.w	d4,d2
+	subq.w	#4,d2
+	cmp.w	d3,d2
+	bhs.s	.penx
 	clr.w	4(a0)
 	subq.w	#1,lives
 	bne.s	.nogo
@@ -571,19 +574,26 @@ draw:
 .pskp:	addq.l	#PROJ_ENTRY,a4
 	dbra	d6,.pdr
 
-	; Pass 4: draw enemies (tile-based)
+	; Pass 4: draw enemies (disc: 1 tile, saucer: 2x2 command list)
 	lea	enemy_data,a4
 	moveq	#ENEMY_MAX-1,d6
 .edr:	tst.w	4(a4)
 	beq.s	.eskp
+	movem.l	a4-a5/d6,-(sp)
+	tst.w	6(a4)
+	bne.s	.esauc
 	move.w	(a4),tile1_cmd
 	move.w	2(a4),tile1_cmd+2
 	move.w	#VP_ENEMY_TILE,tile1_cmd+4
 	clr.w	render_ox
 	clr.w	render_oy
-	movem.l	a4-a5/d6,-(sp)
 	lea	tile1_cmd,a4
-	bsr	draw_tiles
+	bra.s	.edraw
+.esauc:	move.w	(a4),render_ox
+	move.w	2(a4),render_oy
+	move.l	buffer,a4
+	add.l	#VP_SAUCER_CMDS,a4
+.edraw:	bsr	draw_tiles
 	movem.l	(sp)+,a4-a5/d6
 .eskp:	addq.l	#ENEMY_ENTRY,a4
 	dbra	d6,.edr
@@ -973,47 +983,6 @@ draw_proj:
 .rts:	rts
 
 ; --------------------------------------------------------------------------
-; draw_enemy: 8x8 green block (color 24 = b11000, planes 3+4) at d0=x, d1=y
-; on screen a6.  Uses AND+OR like draw_proj.
-; --------------------------------------------------------------------------
-draw_enemy:
-	tst.w	d0
-	bmi.s	.rts
-	cmp.w	#SCR_W-ENEMY_SIZE,d0
-	bgt.s	.rts
-	tst.w	d1
-	bmi.s	.rts
-	cmp.w	#SCR_H-ENEMY_SIZE,d1
-	bgt.s	.rts
-	move.w	d1,d2
-	mulu.w	#LINE_BYTES,d2
-	move.w	d0,d3
-	asr.w	#4,d3
-	lsl.w	#4,d3
-	ext.l	d3
-	add.l	d3,d2
-	lea	(a6,d2.l),a0
-	move.w	d0,d2
-	and.w	#$F,d2
-	cmp.w	#9,d2
-	bge.s	.rts		; skip if 8-pixel block crosses group boundary
-	move.w	#$FF00,d3
-	lsr.w	d2,d3		; 8-pixel mask at bit position
-	move.w	d3,d4
-	not.w	d4		; d4 = inverse mask
-	moveq	#ENEMY_SIZE-1,d2
-.row:	and.w	d4,(a0)		; clear plane 0
-	and.w	d4,2(a0)	; clear plane 1
-	and.w	d4,4(a0)	; clear plane 2
-	and.w	d4,6(a0)	; clear plane 3
-	and.w	d4,8(a0)	; clear plane 4
-	or.w	d3,6(a0)	; set plane 3 (bit 3)
-	or.w	d3,8(a0)	; set plane 4 (bit 4)
-	lea	LINE_BYTES(a0),a0
-	dbra	d2,.row
-.rts:	rts
-
-; --------------------------------------------------------------------------
 ; draw_digit: draw digit d0 (0-9) at d1=x, d2=y in color 17 on screen a6.
 ; Font is 4x5 pixels.  Trashes d0-d5, a0-a1.
 ; --------------------------------------------------------------------------
@@ -1093,6 +1062,14 @@ draw_lives:
 .done:	movem.l	(sp)+,d0-d4/a0
 	rts
 
+; stage_start: rewind the stage wave table
+stage_start:
+	move.l	buffer,a0
+	add.l	#VP_WAVES,a0
+	move.l	a0,wave_ptr
+	clr.w	stage_tick
+	rts
+
 ; spawn_expl: d0=x, d1=y.  Finds a free explosion slot and sets it up.
 spawn_expl:
 	lea	expl_data,a2
@@ -1110,6 +1087,7 @@ spawn_expl:
 
 	section	data
 	ifd	RENDER_MODE
+enemy_size:	dc.w	16,32		; sprite box per enemy kind (disc, saucer)
 digit_font:
 	dc.b	$60,$90,$90,$90,$60	; 0
 	dc.b	$20,$60,$20,$20,$70	; 1
@@ -1160,8 +1138,8 @@ tile1_end:	ds.w	1		; terminator ($7FFF, set at init)
 proj_data:	ds.b	PROJ_MAX*PROJ_ENTRY	; x.w, y.w, active.w per slot
 fire_cool:	ds.w	1
 enemy_data:	ds.b	ENEMY_MAX*ENEMY_ENTRY	; x.w, y.w, active.w per slot
-enemy_tick:	ds.w	1
-enemy_seed:	ds.w	1
+wave_ptr:	ds.l	1		; next entry of the stage wave table
+stage_tick:	ds.w	1		; ticks since the stage (re)start
 expl_data:	ds.b	EXPL_MAX*EXPL_ENTRY	; x.w, y.w, timer.w per slot
 score:		ds.l	1
 next_life:	ds.l	1
