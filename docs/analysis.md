@@ -386,6 +386,107 @@ Object state machine at field +$3D (dispatched through table at $A5A8):
 - Per-frame deltas extracted at bits 16+ → stored at a6+$A0A and a6+$A0C
 - Scroll follows the isometric floor path defined by level data
 
+### Stage spawn tables
+
+Dumped by `tools-py/vp_waves.py STAGE [--csv]`.
+
+`$020000` is a header of long pointers to data tables (read as `movea.l $2000x.l`):
+- `$020000` -> `$02007A`: type script table, one long per object type (indexed by
+  the record's type byte, `$E372`); each script is bytecode, first byte = opcode
+  (jump table at `$E392`: 0 -> `$E3A2`, 1 -> `$E456`, 2 -> `$E49E`)
+- `$020004` -> `$023318`: stage table, one long per stage index (a6+$E). Index 0 is
+  an empty block, 1-6 are presumed to be stages 1-6 (sizes 1270, 1678, 845, 1381,
+  691, 1501 words), 7-14 are small extra blocks **to be confirmed**
+- `$020008`..`$020028`: 9 more tables, not yet identified
+
+Stage block: `count.w`, then `count-1` section offsets (`.w`, relative to their own
+address), then records up to `pos = $FFFF`. Sections are restart points: after a
+death the reader restarts at section a6+$12 (`$DEAA`, `$DF10`).
+
+Record (`$E000`), 10 bytes, 14 when the type is `$FF`:
+
+| Field | Size | Meaning |
+|-------|------|---------|
+| pos | .w | spawn when integer part of scroll counter a6+$A12 >= pos (`$DF5E`) |
+| flags | .w | bits 0-1: condition vs a6+$A, bits 4-7: condition vs a6+$3 (0 = always); bit 15: exact match instead of <= **meaning to be confirmed** (difficulty / players) |
+| u | .w | isometric world coordinate (signed); `u & 3 == 3`: relative to player |
+| v | .w | isometric world coordinate (signed) |
+| param | .b | stored in object +$41 (variant: pattern, direction...) |
+| type | .b | stored in object +$40, indexes the type script table |
+| script | .l | only when type = `$FF`: custom script pointer, stored in object +$44 |
+
+Projection at spawn (`$E0DE`): screen x = u + v, screen y = (v - u) / 2 (object
++$6 and +$8), world u/v kept in +$18/+$16. Objects are $80-byte slots at
+a6+$1CFE (allocated by `$CBE2` from a free list a6+$1CEE), a different pool from
+the 19 x $42 objects at a6+$1848 **to be confirmed**.
+
+Scroll counter a6+$A12: 16.16 fixed point, initialised to `$14(a6) << 16` (160 for
+stage index > 0, `$6460`), incremented each frame by the speed a6+$CF0 (`$6752`).
+Speed: `$8000` = 0.5 unit/frame at stage start (`$63C4`); changed by a scroll path
+command (`$6B14`: word << 4); cleared (scroll stops) at `$918A` (boss). Debug: speed
+x16 when bit 4 of $100088 is set and a button is held (`$6756`). At 0.5/frame the
+4288 units of stage 1 last ~8600 frames (~2 min 25 s) **to be checked in MAME**.
+
+### Object type scripts
+
+Type script (`$E372`), first byte = opcode:
+- 0 (`$E3A2`), 20 bytes: `00 gid sub hp ?? beh path? flags anim.l path.l extra.l`
+  - gid -> object +$2 (graphic id, see below), sub -> +$3
+  - hp << 2 -> +$42 **meaning to be confirmed**
+  - beh << 2 -> +$1B: behaviour, index in the jump table at `$E51A` (`$E510`)
+  - path? (<< 2 -> +$48): when non-zero, the path table is indexed by the record
+    param (+$41): `path = path + path[param]` (relative words)
+  - flags & $1F -> +$1
+  - anim.l -> +$1C (animation table), path.l -> +$4A, extra.l -> +$2A (sub-object
+    offset dy.w dx.w used by opcode 2)
+- 1 (`$E456`): `01 n` + n scripts, children chained by +$44, same world u/v
+- 2 (`$E49E`): `02 n` + n scripts, children placed at parent screen pos + extra
+
+### Object graphics
+
+`$040000.l` -> graphic table (`$0400BC`), one long per graphic id (signed byte:
+negative ids index the longs before `$0400BC`). `$07A008.l` -> palette table, same
+index: `count.w` + count x 16 Neo Geo colours, loaded into a free palette slot
+(`$1FA6`). `$FFFFFFFF` = no palette of its own.
+
+Graphic entry: `nframes.w` + nframes offsets (relative to each offset word) ->
+frames. Top byte 4 of the long = compound object (`$60DE`): the long before the
+entry points to `count.w` + count x (u.w, v.w, gid.w) sub-objects, and each frame is
+count x 4 words `(?, ?, gid:frame, attr)`.
+
+Frame kinds (first word):
+- 0 / 4: `kind cols rows ntiles 0 anchor_x anchor_y` + cols x rows tile codes,
+  column-major (Neo Geo strips), anchor in 1/16 pixel (signed)
+- 8: `8 count` + count x `(dy, dx, gid:frame, attr)` (1/16 pixel): assembled from
+  other frames, possibly of another graphic
+
+`tools-py/vp_types.py STAGE OUT.png` renders frame 0 of every type used in a stage.
+
+### Stage 1 content
+
+Stage 1 (index 1): 249 records, 3 sections, pos 240..4288. Enemies often come in
+trains: same u/v, pos +8 apart (e.g. 6 x type `$03` at pos 240..280, u=256 v=352).
+
+| Type | Count | gid | What it is |
+|------|-------|-----|------------|
+| `$03` | 101 | `$0B` | red-eye disc (flying, 1x2 tiles from 705: sprite + shadow) |
+| `$0A` | 51 | `$0C` | green-dome saucer (flying, 2x2 + shadow) |
+| `$11` | 19 | `$0E` | rolling cog ring (kind 8 frame, big shadow) |
+| `$04` | 18 | `$30` | beige ramp / pad, compound of 2 parts (gid -20) |
+| `$24` | 14 | `$1F` | dome turret (ground) |
+| `$13` | 12 | `$1C` | blue segmented tower (compound) |
+| `$08` | 4 | `$30` | same graphic as `$04`, other behaviour |
+| `$0F` | 3 | `$7D` x2 | twin grey cannons (opcode 2) |
+| `$0B` | 2 | `$13` | teal walker |
+| `$0C` | 2 | `$22`,-8,-8 | green tracked tank (opcode 2) |
+| `$2C`/`$2D` | 1/2 | `$3C` | beige block structure (compound) |
+| `$2E` | 2 | `$2A` | floor hatch / fan |
+| `$36`/`$37` | 2/1 | `$50` | blue pipe piece |
+| `$4E`/`$4F` | 1/2 | `$25` | big striped block (6x7 tiles), far u/v (~7400-8700) |
+| `$52` | 1 | `$02` | small pink flyer (first record, pos 240) **to be confirmed** |
+| `$06` | 1 | `$0F`,`$12`,`$51`x2 | **stage 1 boss**: last record (pos 4288), opcode 2 |
+| `$FF` | 10 | - | custom scripts at `$02365E`-`$0236FC` (not type scripts) **to be confirmed** |
+
 ### Key constants for the Falcon port
 
 All values per frame at the original ~59.19 Hz. For the Falcon at 50 Hz, multiply
