@@ -853,6 +853,29 @@ def main_render():
     enemy_bank_idx = add_tile(ENEMY_TILE, enemy_slot, 0, 0)
     print(f"Enemy: tile {ENEMY_TILE} pal {ENEMY_PAL} -> bank {enemy_bank_idx}")
 
+    # Explosion: C-ROM starburst tile 1277, ci=1 remapped to ci=8 (white)
+    EXPL_TILE = 1277
+    expl_pix = decode_tile_mame(c1_data, c2_data, EXPL_TILE)
+    expl_pix[expl_pix == 1] = 8
+    expl_bank_idx = len(tile_bank_map)
+    tile_bank_map[("expl_custom", 0, 0, 0)] = expl_bank_idx
+    for row in range(16):
+        bits = expl_pix[row]
+        mask_word = 0
+        for p in range(n_planes):
+            word = 0
+            for x in range(16):
+                ci = color_remap.get((pal_slot[SHIP_PAL], int(bits[x])), 0)
+                if (ci >> p) & 1:
+                    word |= 1 << (15 - x)
+            tile_bank_data += struct.pack(">H", word)
+        for x in range(16):
+            ci = color_remap.get((pal_slot[SHIP_PAL], int(bits[x])), 0)
+            if ci != 0:
+                mask_word |= 1 << (15 - x)
+        tile_bank_data += struct.pack(">H", mask_word)
+    print(f"Explosion: tile {EXPL_TILE} (ci remapped) -> bank {expl_bank_idx}")
+
     n_bank = len(tile_bank_map)
     n_cmds = len(bg_cmds) + len(pl_cmds)
     print(f"Tile bank: {n_bank} tiles, {len(tile_bank_data)} bytes "
@@ -925,6 +948,9 @@ def main_render():
         f.write(f"VP_NCMDS\tequ\t{n_cmds}\t\t; total tile draws\n")
         f.write(f"VP_PROJ_TILE\tequ\t{proj_bank_idx}\t\t; projectile bank index\n")
         f.write(f"VP_ENEMY_TILE\tequ\t{enemy_bank_idx}\t\t; enemy bank index\n")
+        f.write(f"VP_EXPL_TILE\tequ\t{expl_bank_idx}\t\t; explosion bank index\n")
+        f.write(f"VP_BG_PX\tequ\t320\t\t; background X repeat period\n")
+        f.write(f"VP_BG_PY\tequ\t144\t\t; background Y repeat period\n")
         f.write(f"VP_NPALS\tequ\t1\n")
         f.write(f"VP_PAGES\tequ\t1\n")
         f.write(f"RENDER_MODE\tequ\t1\n")

@@ -20,8 +20,8 @@ MAX_TICKS	equ	4
 PLAYER_SPEED	equ	2		; px/tick (orig ~1.2 at 50Hz; 2 for prototype)
 
 PROJ_MAX	equ	8		; max simultaneous projectiles
-PROJ_DX		equ	5		; pixels/tick rightward
-PROJ_DY		equ	-3		; pixels/tick upward (isometric forward)
+PROJ_DX		equ	-2		; pixels/tick leftward (matches enemy drift)
+PROJ_DY		equ	-5		; pixels/tick upward (isometric forward)
 PROJ_COOL	equ	12		; ticks between shots (orig 14 at 59Hz)
 PROJ_ENTRY	equ	6		; bytes per projectile (x.w, y.w, active.w)
 
@@ -31,6 +31,10 @@ ENEMY_DY	equ	1		; pixels/tick downward (isometric towards player)
 ENEMY_RATE	equ	50		; ticks between spawns (orig varies; 1/s at 50Hz)
 ENEMY_SIZE	equ	16		; 16x16 tile
 ENEMY_ENTRY	equ	6		; x.w, y.w, active.w
+
+EXPL_MAX	equ	8
+EXPL_TIME	equ	6		; ticks visible (~120ms)
+EXPL_ENTRY	equ	6		; x.w, y.w, timer.w
 
 INIT_LIVES	equ	3		; orig default (DIP: 2-4)
 MAX_LIVES	equ	99		; orig cap
@@ -218,6 +222,12 @@ logic:
 	clr.w	scroll_tick
 	subq.w	#1,cam_x
 	addq.w	#1,cam_y
+	cmp.w	#-VP_BG_PX,cam_x
+	bge.s	.wxok
+	add.w	#VP_BG_PX,cam_x
+.wxok:	cmp.w	#VP_BG_PY,cam_y
+	blt.s	.nscr
+	sub.w	#VP_BG_PY,cam_y
 .nscr:
 	; --- Projectile logic ---
 	; Move active projectiles diagonally (right+up = isometric forward)
@@ -250,11 +260,11 @@ logic:
 	dbra	d1,.ffind
 	bra.s	.fend			; no free slot
 .fspn:	move.w	player_x,d1
-	add.w	#28,d1
-	move.w	d1,(a0)			; proj x = ship nose (right)
+	add.w	#14,d1
+	move.w	d1,(a0)			; proj x = ship center
 	move.w	player_y,d1
-	subq.w	#2,d1
-	move.w	d1,2(a0)		; proj y = ship top (forward)
+	subq.w	#4,d1
+	move.w	d1,2(a0)		; proj y = ship top (isometric forward)
 	move.w	#-1,4(a0)		; active
 	move.w	#PROJ_COOL,fire_cool
 .fend:
@@ -287,19 +297,23 @@ logic:
 	addq.l	#ENEMY_ENTRY,a0
 	dbra	d1,.efnd
 	bra.s	.espd			; no free slot
-.espn:	; pseudo-random position in upper-right quadrant
+.espn:	; pseudo-random position in upper screen (within firing range)
 	move.w	enemy_seed,d1
 	mulu.w	#5,d1
 	addq.w	#1,d1
 	move.w	d1,enemy_seed
 	lsr.w	#3,d1
 	and.w	#$7F,d1			; 0..127
-	add.w	#SCR_W/2,d1		; x = right half of screen
+	add.w	#80,d1			; x = 80..207 (centered on ship column)
 	cmp.w	#SCR_W,d1
 	blt.s	.exok
-	move.w	#SCR_W-1,d1
+	move.w	#SCR_W-17,d1
 .exok:	move.w	d1,(a0)			; x
-	move.w	#-16,2(a0)		; y = just above screen
+	; random y in upper quarter: use upper bits of seed
+	move.w	enemy_seed,d1
+	lsr.w	#7,d1
+	and.w	#$3F,d1			; 0..63
+	move.w	d1,2(a0)		; y = 0..63 (visible, in firing range)
 	move.w	#-1,4(a0)		; active
 .espd:
 
@@ -312,23 +326,28 @@ logic:
 	moveq	#ENEMY_MAX-1,d0
 .ecol:	tst.w	4(a1)
 	beq.s	.ecnx
-	; bbox: proj 16x16 vs enemy 16x16
+	; bbox: proj vs enemy (32px hitbox)
 	move.w	(a0),d2			; proj x
 	move.w	(a1),d3			; enemy x
 	sub.w	d3,d2			; dx = proj_x - enemy_x
-	cmp.w	#-16,d2
+	cmp.w	#-32,d2
 	blt.s	.ecnx
-	cmp.w	#ENEMY_SIZE,d2
+	cmp.w	#32,d2
 	bge.s	.ecnx
 	move.w	2(a0),d2		; proj y
 	move.w	2(a1),d3		; enemy y
 	sub.w	d3,d2			; dy = proj_y - enemy_y
-	cmp.w	#-16,d2
+	cmp.w	#-32,d2
 	blt.s	.ecnx
-	cmp.w	#ENEMY_SIZE,d2
+	cmp.w	#32,d2
 	bge.s	.ecnx
-	; hit: deactivate both, score + extra life check
+	; hit: deactivate both, spawn explosion, score + extra life
 	clr.w	4(a0)
+	movem.l	d0-d1/a0-a2,-(sp)
+	move.w	(a1),d0
+	move.w	2(a1),d1
+	bsr	spawn_expl
+	movem.l	(sp)+,d0-d1/a0-a2
 	clr.w	4(a1)
 	add.l	#SCORE_INC,score
 	move.l	score,d2
@@ -380,6 +399,14 @@ logic:
 	beq.s	.iend
 	subq.w	#1,invuln
 .iend:
+	; --- Explosion timers ---
+	lea	expl_data,a0
+	moveq	#EXPL_MAX-1,d1
+.xtck:	tst.w	4(a0)
+	beq.s	.xnxt
+	subq.w	#1,4(a0)
+.xnxt:	addq.l	#EXPL_ENTRY,a0
+	dbra	d1,.xtck
 
 	else
 	; --- Page / palette navigation ---
@@ -495,12 +522,24 @@ draw:
 	move.l	buffer,a5
 	add.l	#VP_BANK,a5
 
-	; Pass 1: draw background tiles
-	move.w	cam_x,render_ox
-	move.w	cam_y,render_oy
+	; Draw background tiles (2x3 tiled copies for seamless scroll)
+	moveq	#2,d6
+	move.w	cam_y,bg_vy
+.bgvl:	move.w	cam_x,render_ox
+	move.w	bg_vy,render_oy
+	move.w	d6,-(sp)
 	move.l	buffer,a4
 	add.l	#VP_BG_CMDS,a4
 	bsr	draw_tiles
+	move.w	cam_x,d0
+	add.w	#VP_BG_PX,d0
+	move.w	d0,render_ox
+	move.l	buffer,a4
+	add.l	#VP_BG_CMDS,a4
+	bsr	draw_tiles
+	move.w	(sp)+,d6
+	sub.w	#VP_BG_PY,bg_vy
+	dbra	d6,.bgvl
 
 	; Pass 2: draw player tiles (flash if invulnerable)
 	tst.w	invuln
@@ -549,7 +588,24 @@ draw:
 .eskp:	addq.l	#ENEMY_ENTRY,a4
 	dbra	d6,.edr
 
-	; Pass 5: HUD (score + lives)
+	; Pass 5: draw explosions (tile-based)
+	lea	expl_data,a4
+	moveq	#EXPL_MAX-1,d6
+.xdr:	tst.w	4(a4)
+	beq.s	.xskp
+	move.w	(a4),tile1_cmd
+	move.w	2(a4),tile1_cmd+2
+	move.w	#VP_EXPL_TILE,tile1_cmd+4
+	clr.w	render_ox
+	clr.w	render_oy
+	movem.l	a4-a5/d6,-(sp)
+	lea	tile1_cmd,a4
+	bsr	draw_tiles
+	movem.l	(sp)+,a4-a5/d6
+.xskp:	addq.l	#EXPL_ENTRY,a4
+	dbra	d6,.xdr
+
+	; Pass 6: HUD (score + lives)
 	bsr	draw_score
 	bsr	draw_lives
 
@@ -1036,6 +1092,20 @@ draw_lives:
 	dbra	d4,.life
 .done:	movem.l	(sp)+,d0-d4/a0
 	rts
+
+; spawn_expl: d0=x, d1=y.  Finds a free explosion slot and sets it up.
+spawn_expl:
+	lea	expl_data,a2
+	moveq	#EXPL_MAX-1,d2
+.xfnd:	tst.w	4(a2)
+	beq.s	.xset
+	addq.l	#EXPL_ENTRY,a2
+	dbra	d2,.xfnd
+	rts
+.xset:	move.w	d0,(a2)
+	move.w	d1,2(a2)
+	move.w	#EXPL_TIME,4(a2)
+	rts
 	endc
 
 	section	data
@@ -1080,6 +1150,7 @@ pal_saved:	ds.l	256
 cam_x:		ds.w	1
 cam_y:		ds.w	1
 scroll_tick:	ds.w	1
+bg_vy:		ds.w	1
 player_x:	ds.w	1
 player_y:	ds.w	1
 render_ox:	ds.w	1
@@ -1091,6 +1162,7 @@ fire_cool:	ds.w	1
 enemy_data:	ds.b	ENEMY_MAX*ENEMY_ENTRY	; x.w, y.w, active.w per slot
 enemy_tick:	ds.w	1
 enemy_seed:	ds.w	1
+expl_data:	ds.b	EXPL_MAX*EXPL_ENTRY	; x.w, y.w, timer.w per slot
 score:		ds.l	1
 next_life:	ds.l	1
 lives:		ds.w	1
