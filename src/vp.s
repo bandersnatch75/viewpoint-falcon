@@ -17,16 +17,28 @@ TILE_BYTES	equ	16*16		; 256 bytes per tile in 8 planes (16 bytes/row)
 LINE_BYTES	equ	320		; bytes per screen line (8 planes: 320 bytes)
 MAX_TICKS	equ	4
 
+PLAYER_SPEED	equ	2		; px/tick (orig ~1.2 at 50Hz; 2 for prototype)
+
 PROJ_MAX	equ	8		; max simultaneous projectiles
 PROJ_SPEED	equ	6		; pixels/tick upward
-PROJ_COOL	equ	8		; ticks between shots
+PROJ_COOL	equ	12		; ticks between shots (orig 14 at 59Hz)
 PROJ_ENTRY	equ	6		; bytes per projectile (x.w, y.w, active.w)
 
 ENEMY_MAX	equ	8
 ENEMY_SPEED	equ	2		; pixels/tick downward
-ENEMY_RATE	equ	60		; ticks between spawns
+ENEMY_RATE	equ	50		; ticks between spawns (orig varies; 1/s at 50Hz)
 ENEMY_SIZE	equ	8		; 8x8 pixel block
 ENEMY_ENTRY	equ	6		; x.w, y.w, active.w
+
+INIT_LIVES	equ	3		; orig default (DIP: 2-4)
+MAX_LIVES	equ	99		; orig cap
+INVULN_TIME	equ	85		; after death (orig 100 at 59Hz)
+INVULN_ENTRY	equ	54		; after fly-in (orig 64 at 59Hz)
+SCORE_INC	equ	100		; basic enemy (orig 10 BCD; kept 100 for prototype)
+EXTRA_LIFE_1	equ	50000		; first extra life threshold (orig default)
+EXTRA_LIFE_N	equ	30000		; then every N (orig default)
+CHARGE_TIME	equ	64		; charge shot threshold (orig 75 at 59Hz)
+HUD_Y		equ	193
 
 main:
 	bsr	install_ikbd
@@ -75,6 +87,9 @@ main:
 	move.w	#VP_PL_OX,player_x
 	move.w	#VP_PL_OY,player_y
 	move.w	$4ba.w,enemy_seed
+	move.w	#INIT_LIVES,lives
+	clr.l	score
+	move.l	#EXTRA_LIFE_1,next_life
 	endc
 	bsr	clock50
 	move.l	d0,last
@@ -168,16 +183,16 @@ logic:
 	; --- Player movement + auto-scroll (RENDER_MODE) ---
 	btst	#JOY_RIGHT,d0
 	beq.s	.pnr
-	addq.w	#2,player_x
+	addq.w	#PLAYER_SPEED,player_x
 .pnr:	btst	#JOY_LEFT,d0
 	beq.s	.pnl
-	subq.w	#2,player_x
+	subq.w	#PLAYER_SPEED,player_x
 .pnl:	btst	#JOY_UP,d0
 	beq.s	.pnu
-	subq.w	#2,player_y
+	subq.w	#PLAYER_SPEED,player_y
 .pnu:	btst	#JOY_DOWN,d0
 	beq.s	.pnd
-	addq.w	#2,player_y
+	addq.w	#PLAYER_SPEED,player_y
 .pnd:
 	; Clamp player to screen (ship is ~80x64 tiles)
 	tst.w	player_x
@@ -281,7 +296,7 @@ logic:
 	lea	proj_data,a0
 	moveq	#PROJ_MAX-1,d1
 .pcol:	tst.w	4(a0)
-	beq.s	.pcnx
+	beq	.pcnx
 	lea	enemy_data,a1
 	moveq	#ENEMY_MAX-1,d0
 .ecol:	tst.w	4(a1)
@@ -301,14 +316,59 @@ logic:
 	blt.s	.ecnx
 	cmp.w	#ENEMY_SIZE,d2
 	bge.s	.ecnx
-	; hit: deactivate both
+	; hit: deactivate both, score + extra life check
 	clr.w	4(a0)
 	clr.w	4(a1)
-	bra.s	.pcnx			; this proj is gone
+	add.l	#SCORE_INC,score
+	move.l	score,d2
+	cmp.l	next_life,d2
+	blo.s	.pcnx
+	cmp.w	#MAX_LIVES,lives
+	bge.s	.pcnx
+	addq.w	#1,lives
+	move.l	next_life,d2
+	add.l	#EXTRA_LIFE_N,d2
+	move.l	d2,next_life
+	bra.s	.pcnx
 .ecnx:	addq.l	#ENEMY_ENTRY,a1
 	dbra	d0,.ecol
 .pcnx:	addq.l	#PROJ_ENTRY,a0
 	dbra	d1,.pcol
+
+	; --- Player-enemy collision ---
+	tst.w	invuln
+	bne.s	.dinv
+	lea	enemy_data,a0
+	moveq	#ENEMY_MAX-1,d1
+.pecl:	tst.w	4(a0)
+	beq.s	.penx
+	move.w	(a0),d2
+	move.w	player_x,d3
+	sub.w	d3,d2
+	cmp.w	#-ENEMY_SIZE,d2
+	blt.s	.penx
+	cmp.w	#80,d2
+	bge.s	.penx
+	move.w	2(a0),d2
+	move.w	player_y,d3
+	sub.w	d3,d2
+	cmp.w	#-ENEMY_SIZE,d2
+	blt.s	.penx
+	cmp.w	#64,d2
+	bge.s	.penx
+	clr.w	4(a0)
+	subq.w	#1,lives
+	bne.s	.nogo
+	move.w	#1,quit
+	bra.s	.dinv
+.nogo:	move.w	#INVULN_TIME,invuln
+	bra.s	.dinv
+.penx:	addq.l	#ENEMY_ENTRY,a0
+	dbra	d1,.pecl
+.dinv:	tst.w	invuln
+	beq.s	.iend
+	subq.w	#1,invuln
+.iend:
 
 	else
 	; --- Page / palette navigation ---
@@ -431,12 +491,18 @@ draw:
 	add.l	#VP_BG_CMDS,a4
 	bsr	draw_tiles
 
-	; Pass 2: draw player tiles
-	move.w	player_x,render_ox
+	; Pass 2: draw player tiles (flash if invulnerable)
+	tst.w	invuln
+	beq.s	.pvis
+	move.l	tick,d0
+	btst	#1,d0
+	bne.s	.pflash
+.pvis:	move.w	player_x,render_ox
 	move.w	player_y,render_oy
 	move.l	buffer,a4
 	add.l	#VP_PL_CMDS,a4
 	bsr	draw_tiles
+.pflash:
 
 	; Pass 3: draw projectiles
 	lea	proj_data,a4
@@ -459,6 +525,10 @@ draw:
 	bsr	draw_enemy
 .eskp:	addq.l	#ENEMY_ENTRY,a4
 	dbra	d6,.edr
+
+	; Pass 5: HUD (score + lives)
+	bsr	draw_score
+	bsr	draw_lives
 
 .rdone:
 
@@ -863,9 +933,105 @@ draw_enemy:
 	lea	LINE_BYTES(a0),a0
 	dbra	d2,.row
 .rts:	rts
+
+; --------------------------------------------------------------------------
+; draw_digit: draw digit d0 (0-9) at d1=x, d2=y in color 17 on screen a6.
+; Font is 4x5 pixels.  Trashes d0-d5, a0-a1.
+; --------------------------------------------------------------------------
+draw_digit:
+	lea	digit_font,a1
+	mulu	#5,d0
+	add.l	d0,a1
+	move.w	d2,d3
+	mulu.w	#LINE_BYTES,d3
+	move.w	d1,d4
+	asr.w	#4,d4
+	lsl.w	#4,d4
+	ext.l	d4
+	add.l	d4,d3
+	lea	(a6,d3.l),a0
+	move.w	d1,d3
+	and.w	#$F,d3
+	cmp.w	#13,d3
+	bge.s	.rts
+	moveq	#4,d4
+.row:	moveq	#0,d0
+	move.b	(a1)+,d0
+	lsl.w	#8,d0
+	lsr.w	d3,d0
+	move.w	d0,d5
+	not.w	d5
+	and.w	d5,(a0)
+	and.w	d5,2(a0)
+	and.w	d5,4(a0)
+	and.w	d5,6(a0)
+	and.w	d5,8(a0)
+	or.w	d0,(a0)
+	or.w	d0,8(a0)
+	lea	LINE_BYTES(a0),a0
+	dbra	d4,.row
+.rts:	rts
+
+; --------------------------------------------------------------------------
+; draw_score: 6-digit score at bottom-left.  Uses a6 = screen.
+; --------------------------------------------------------------------------
+draw_score:
+	movem.l	d0-d6/a0-a2,-(sp)
+	move.l	score,d6
+	lea	score_xpos,a2
+	add.w	#6*2,a2
+	moveq	#5,d5
+.dig:	divu	#10,d6
+	swap	d6
+	move.w	d6,d0
+	swap	d6
+	ext.l	d6
+	move.w	-(a2),d1
+	move.w	#HUD_Y,d2
+	movem.l	d5-d6/a2,-(sp)
+	bsr	draw_digit
+	movem.l	(sp)+,d5-d6/a2
+	dbra	d5,.dig
+	movem.l	(sp)+,d0-d6/a0-a2
+	rts
+
+; --------------------------------------------------------------------------
+; draw_lives: life indicators (4x4 cream blocks) at bottom-right.
+; --------------------------------------------------------------------------
+draw_lives:
+	movem.l	d0-d4/a0,-(sp)
+	move.w	lives,d4
+	beq.s	.done
+	subq.w	#1,d4
+	move.w	#SCR_W-8,d3
+.life:	move.w	d3,d0
+	move.w	#HUD_Y,d1
+	movem.l	d3-d4,-(sp)
+	bsr	draw_proj
+	movem.l	(sp)+,d3-d4
+	subq.w	#6,d3
+	dbra	d4,.life
+.done:	movem.l	(sp)+,d0-d4/a0
+	rts
 	endc
 
 	section	data
+	ifd	RENDER_MODE
+digit_font:
+	dc.b	$60,$90,$90,$90,$60	; 0
+	dc.b	$20,$60,$20,$20,$70	; 1
+	dc.b	$60,$90,$30,$40,$F0	; 2  (adjusted for readability: .@@. @..@ ..@@ .@.. @@@@)
+	dc.b	$E0,$10,$60,$10,$E0	; 3
+	dc.b	$90,$90,$F0,$10,$10	; 4
+	dc.b	$F0,$80,$E0,$10,$E0	; 5
+	dc.b	$60,$80,$E0,$90,$60	; 6
+	dc.b	$F0,$10,$20,$40,$40	; 7
+	dc.b	$60,$90,$60,$90,$60	; 8
+	dc.b	$60,$90,$70,$10,$60	; 9
+	even
+score_xpos:
+	dc.w	2,7,18,23,34,39		; x for each digit (avoid group boundaries)
+	endc
 name_dat:	dc.b	"VP.DAT",0
 msg_memory:	dc.b	"Not enough memory",13,10,0
 msg_file:	dc.b	"VP.DAT unreadable (make, then emu/hd/)",13,10,0
@@ -900,6 +1066,10 @@ fire_cool:	ds.w	1
 enemy_data:	ds.b	ENEMY_MAX*ENEMY_ENTRY	; x.w, y.w, active.w per slot
 enemy_tick:	ds.w	1
 enemy_seed:	ds.w	1
+score:		ds.l	1
+next_life:	ds.l	1
+lives:		ds.w	1
+invuln:		ds.w	1
 	endc
 	ifd	BENCH
 bench_start:	ds.l	1

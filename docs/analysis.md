@@ -129,3 +129,284 @@ Using complete VRAM dump + write-taps + sprite list filtering + DAC weights:
 - Relatively few active sprites (42) compared to the hardware limit (381)
 - Conservative color usage: 79 colors per frame, 7 sprite palettes
 - Fix layer: heavy (1064 non-empty tiles) — UI, score, lives, text
+
+## P-ROM analysis (051-p1.p1)
+
+The P-ROM is 1 MB, byte-swapped within each word (standard Neo Geo P-ROM format for
+MAME). All addresses below are in the swapped (corrected) image.
+
+### Key routines
+
+| Address | Description |
+|---------|-------------|
+| $0932   | User subroutine (called by BIOS every VBL), dispatches on $10FDAE |
+| $6B6    | Timer IRQ handler |
+| $66E0   | Scroll speed calculation (fixed-point path following) |
+| $7046   | Score display init (from table at $10C4A) |
+| $70F0   | BCD digit rendering to fix layer (ROL.L #4 for digit rotation) |
+| $7140   | Score add by enemy type (table lookup) |
+| $7164   | Score add by direct BCD value (d1 = BCD long) |
+| $71C8   | Extra life threshold setup (DIP-switch selectable) |
+| $721C   | Extra life check (after each score add) |
+| $88E0   | Main game update (called each VBL during gameplay) |
+| $8AA4   | Player state machine (20 states, dispatched via field +$3C) |
+| $8CC0   | Player active state (calls movement, weapon, collision routines) |
+| $95B2   | Player movement (joystick → isometric speed table) |
+| $974C   | Ship tilt velocity accumulator (visual only) |
+| $979E   | Apply movement to position |
+| $98D2   | Clamp position to screen bounds |
+| $9AB0   | Player-to-screen coordinate transform |
+| $9BBA   | Option/satellite weapon management (3 slots) |
+| $9CB0   | Fire button / charge shot handler |
+| $9DB4   | Bomb handler (button B) |
+| $A516   | Projectile spawn (allocates from 19-object pool) |
+| $A588   | Enemy/object update loop (19 objects × $42 bytes) |
+| $AB80   | Award extra life (increments lives, plays sound $DA) |
+| $12C00  | Game start / DIP switch configuration |
+| $12DE0  | Per-round init (clear scores, set state pointers) |
+| $12FB4  | BIOS TRAP #5 wrapper (wait-for-VBL) |
+
+### Memory map (work RAM)
+
+Base register a6 points to the BIOS system work area.
+
+| Address / offset | Size | Description |
+|------------------|------|-------------|
+| a6+$5(a6)        | byte | Active players (bit 0 = P1, bit 1 = P2) |
+| a6+$A0A          | word | Scroll speed X (per frame) |
+| a6+$A0C          | word | Scroll speed Y (per frame) |
+| a6+$A12          | long | Scroll position X (32-bit fixed-point) |
+| a6+$A16          | long | Scroll position Y (32-bit fixed-point) |
+| a6+$A1A          | word | Scroll offset X (high word of $A12) |
+| a6+$A1C          | word | Scroll offset Y (high word of $A16) |
+| a6+$A7E          | long×N | Floor tile boundary table (for collision) |
+| a6+$CE6          | word | Camera tracking offset |
+| a6+$CE8          | word | Camera delta accumulator |
+| a6+$D3C          | 754B | Player 1 structure |
+| a6+$D78          | word | P1 specific field (invuln visual state) |
+| a6+$D98          | word | P1 lives (= P1 struct + $5C) |
+| a6+$1090         | 754B | Player 2 structure |
+| a6+$10EC         | word | P2 lives (= P2 struct + $5C) |
+| a6+$13E4         | byte | Special game state (boss, cutscene) |
+| a6+$1806         | word | Enemy pool base |
+| a6+$1846         | word | Available enemy/bullet slot count |
+| a6+$1848         | 19×$42 | Enemy/object array |
+| $10FD84          | struct | Game mode / DIP switch settings |
+| $10FD91          | byte | System state flags |
+| $10FD96          | byte | P1 raw joystick input |
+| $10FD97          | byte | P1 edge-triggered input |
+| $10FD9C          | byte | P2 raw joystick input |
+| $10FD9D          | byte | P2 edge-triggered input |
+| $10FDAE          | word | Game state machine index |
+| $10FDC2          | byte | Saved state |
+| $10FDC4          | byte | Current game phase (2=attract, 3=gameplay, 4=continue) |
+| $10FDC6          | byte | Exit/return code ($80=quit, $84=continue, $85=accepted) |
+| $100098          | long | High score (BCD) |
+| $10009C          | long | P1 score (BCD) |
+| $1000A0          | long | P1 bonus table pointer |
+| $1000A4          | long | P1 next bonus threshold (BCD) |
+| $1000A8          | long | P2 score (BCD) |
+| $1000AC          | long | P2 bonus table pointer |
+| $1000B0          | long | P2 next bonus threshold (BCD) |
+| $1000CC          | 5×$C | Score display entries (BCD + fix-layer tile data) |
+| $100108          | byte | Score display dirty flags |
+
+### Player structure (a6+$D3C for P1, a6+$1090 for P2)
+
+| Offset | Size | Description |
+|--------|------|-------------|
+| +$00   | byte | Flags (bit 4=visible, bit 6=flash toggle) |
+| +$02   | word | Tile code |
+| +$03   | byte | Tile palette/attribute |
+| +$04   | word | Tile sub-attribute |
+| +$06   | word | Screen Y (combined coordinate for LSPC) |
+| +$08   | word | Screen X (derived from world coords) |
+| +$16   | word | World X position (internal units) |
+| +$18   | word | World Y position (internal units) |
+| +$20   | word | Animation pointer state |
+| +$22   | long | Animation data pointer |
+| +$32   | word | Life/round counter |
+| +$36   | byte | On-floor flag (for enemy ground collision) |
+| +$3A   | word | X hitbox offset |
+| +$3C   | word | State machine index (×4 for dispatch) |
+| +$40   | word | Player ID ($0000=P1, $8000/$FFFF=P2) |
+| +$42   | byte | Raw joystick input this frame |
+| +$43   | byte | Edge-triggered input (newly pressed) |
+| +$44   | byte | Input mask for edge detection |
+| +$46   | word | Tilt velocity (visual roll, not movement) |
+| +$48   | byte | Animation frame counter (0-11, cycles every 12 frames) |
+| +$4B   | byte | Fire charge counter |
+| +$4C   | byte | Invulnerability countdown (frames) |
+| +$56   | byte | Weapon power level |
+| +$59   | byte | Option/satellite flags |
+| +$5A   | word | Shot counter |
+| +$5C   | word | Lives remaining |
+| +$62   | word | Previous world X |
+| +$64   | word | Previous world Y |
+| +$66   | word | Gravity/snap Y target |
+| +$68   | word | Y scroll delta for camera |
+| +$6B   | byte | Floor boundary flags (bits 2,3=edge, 6,7=snap) |
+| +$6C   | byte | Fire rate cooldown timer |
+| +$F2   | 2×$42 | Two option/satellite sub-objects |
+| +$186  | 3×$42 | Three shot sub-objects |
+| +$28E  | $42  | Shadow/reflection sub-object |
+
+### Player movement — isometric speed table **to be confirmed**
+
+Speed table at P-ROM $9602. Joystick bits: 0=up, 1=down, 2=left, 3=right.
+Values are in internal coordinate units per frame at ~59.19 Hz.
+
+| Joystick    | dx   | dy   | Notes |
+|-------------|------|------|-------|
+| None        |  0   |  0   | — |
+| Up          | +15  | −15  | Towards far end (isometric NW) |
+| Down        | −15  | +15  | Towards near end (isometric SE) |
+| Left        |  0   | −15  | Isometric W |
+| Right       | +15  | +15  | Isometric E |
+| Up+Right    | +21  |  0   | Pure X axis (isometric NE), normalized diagonal |
+| Up+Left     | −15  | −15  | Isometric N |
+| Down+Right  |  0   | +21  | Pure Y axis (isometric S), normalized diagonal |
+| Down+Left   | +15  | −21  | Isometric SW |
+
+Speed normalization: cardinal = 15 per axis (√(15²+15²) ≈ 21.2), diagonal = 21.
+Both total roughly the same magnitude (~21 units/frame).
+
+Position clamped to X ∈ [$80, $1180] (128–4480 internal units).
+
+Ship tilt is visual only: velocity field +$46 accumulates at 4× input per frame,
+max ±$400 (1024), decelerates at $20 (32) per frame when no input. Used to select
+the displayed ship angle, not for position.
+
+### Scoring system **to be confirmed**
+
+BCD format, 4 bytes per score (8 digits, max 9,999,999). 108 ABCD instructions
+in the P-ROM. Scores tracked per player + high score.
+
+Score values per enemy type (table at P-ROM $3F7B0, type mapping at $3F8F0):
+
+| Enemy type | Score | Enemy type | Score |
+|-----------|-------|-----------|-------|
+| 0 (basic) | 10 | 20 | 2,000 |
+| 2         | 10 | 21 | 1,000 |
+| 11        | 50 | 22 | 500 |
+| 12        | 100 | 23 | 2,500 |
+| 13        | 200 | 24 | 1,000 |
+| 14        | 600 | 27 | 200 |
+| 15        | 10,000 | 28 | 250 |
+| 16        | 2,500 | 29 | 10 |
+| 17        | 150 | 34 | 2,000 |
+| 19        | 150 | 35 | 5,000 |
+| — | — | 36 | 100 |
+| 37        | 1,500 | 46 | 1,000 |
+| 38        | 20,000 | 47 | 250 |
+| 41        | 3,000 | 49 | 1,500 |
+| 50        | 7,000 | 52 | 15,000 |
+| 51        | 7,000 | 53 | 1,000 |
+| 58        | 100,000 | 60 | 800 |
+| 61        | 400 | 62 | 150 |
+| 63        | 15,000 | — | — |
+
+Range: 10 (basic ground enemies) to 100,000 (boss/rare).
+
+### Extra life thresholds **to be confirmed**
+
+Table at P-ROM $7280. DIP-switch selectable (field $10FD84+6/+7):
+
+| Setting   | First bonus | Then every |
+|-----------|-------------|------------|
+| Off       | — | — |
+| Option 0  | 50,000 | 30,000 |
+| Option 1  | 100,000 | 50,000 |
+
+Extra life routine at $AB80: increments lives (field +$5C), capped at 99 max,
+plays sound $DA.
+
+### Lives **to be confirmed**
+
+Initial lives from DIP switch at $12C00+: 2, 3, or 4 (default 3, stored at $10FDC4
+during init, then copied to player struct +$5C).
+
+Maximum: 99 (checked at $AB8E: `cmpi.w #$63, $5C(a1)`).
+
+### Invulnerability durations **to be confirmed**
+
+Countdown timer at player struct +$4C, decremented every frame. When non-zero,
+the ship flashes (bit 6 of byte +$00 toggled). Values found in the P-ROM:
+
+| Context | Frames | Seconds (59 Hz) | P-ROM address |
+|---------|--------|-----------------|---------------|
+| After fly-in entry | 64 ($40) | ~1.08 | $8C1E |
+| After death/respawn (main) | 100 ($64) | ~1.69 | $9184 |
+| After death/respawn (alt) | 80 ($50) | ~1.35 | $8E70 |
+| Short invuln states | 48 ($30) | ~0.81 | $8F1A, $9456 |
+| Minimal invuln | 30 ($1E) | ~0.51 | $950A |
+
+For the port at 50 Hz: scale by 50/59 (e.g. 100 frames → ~85 frames at 50 Hz).
+
+### Weapon system **to be confirmed**
+
+#### Normal shot (button A press)
+- Fires on press when charge counter (+$4B) is 0
+- Requires ≥3 available slots in the 19-object pool ($1846(a6))
+- Allocates one projectile object via $A516
+- Tile code $501, spawned at player X + $80, player Y
+- Sound $C2
+
+#### Charge shot (button A hold)
+- Charge counter (+$4B) increments each frame while held
+- Charge threshold: 75 frames ($4B) normal, 60 ($3C) with powerup
+- Repeating charge sound $C4 every 14 frames ($E)
+- Full charge sound $C5 on release
+- Fire rate cooldown: field +$6C, 14 frames between rapid shots
+
+#### Bomb (button B)
+- Handled at $9DB4, dispatches to $9DCA
+- Uses enemy pool starting at $13E6(a6) (separate from main enemy pool)
+
+### Enemy/object system
+
+19 objects maximum, each $42 (66) bytes, stored at a6+$1848.
+Update loop at $A588 iterates all slots each frame.
+
+Object state machine at field +$3D (dispatched through table at $A5A8):
+- State 0: inactive
+- State 4: spawn/init (set up tile, animation)
+- State 8: active movement
+- State 12: death/explosion
+
+#### Enemy movement
+- **Floor enemies** (on-floor flag +$36 set): follow scroll speed from a6+$A0A/A0C
+- **Flying enemies** (+$36 clear): independent speed of $60 (96) or $50 (80) internal
+  units per frame added to X, plus scroll speed added to Y
+- Removal boundaries: derived X > $C00 (3072) or combined Y > $1300 (4864)
+
+#### Scroll system
+- Path-driven, not constant speed
+- 32-bit fixed-point position at a6+$A12 (X) and a6+$A16 (Y)
+- Per-frame deltas extracted at bits 16+ → stored at a6+$A0A and a6+$A0C
+- Scroll follows the isometric floor path defined by level data
+
+### Key constants for the Falcon port
+
+All values per frame at the original ~59.19 Hz. For the Falcon at 50 Hz, multiply
+by 59/50 ≈ 1.18 to maintain the same speed per second.
+
+| Constant | Original (59 Hz) | Falcon (50 Hz) | Description |
+|----------|-------------------|-----------------|-------------|
+| Player speed (cardinal) | 15/axis | ~18/axis | Isometric movement |
+| Player speed (diagonal) | 21 | ~25 | Along single axis |
+| Player entry speed | 24 ($18) | ~28 | Fly-in animation |
+| Fire cooldown | 14 frames | ~12 frames | Between rapid shots |
+| Charge threshold | 75 frames | ~64 frames | For charge shot |
+| Invuln after death | 100 frames | ~85 frames | Main respawn invulnerability |
+| Invuln after entry | 64 frames | ~54 frames | After fly-in |
+| Initial lives | 3 (DIP: 2–4) | 3 | — |
+| Max lives | 99 | 99 | — |
+| Score max | 9,999,999 | 9,999,999 | 7-digit BCD |
+| Animation cycle | 12 frames | 12 frames | Ship tilt animation |
+| Tilt acceleration | 4×/frame | 4×/frame | Visual ship roll |
+| Tilt max velocity | ±1024 | ±1024 | Visual ship roll |
+| Tilt deceleration | 32/frame | 32/frame | When no input |
+| Enemy pool size | 19 objects | 19 objects | Shared bullets+enemies |
+| Enemy flying speed | 80–96 | ~94–113 | Internal units/frame |
+| Extra life (default) | 50k / 30k | 50k / 30k | First / then every |
