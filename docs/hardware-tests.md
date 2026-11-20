@@ -1,0 +1,126 @@
+# Tests on real hardware
+
+The port is developed and checked under Hatari (Falcon 16 MHz, EmuTOS 1.4). This list gathers
+what Hatari cannot guarantee, to be checked on real machines. It grows as the work goes on:
+**each feature that depends on the hardware adds its tests here** (video, sound, cache,
+timings, controls, accelerator, TOS 4.04).
+
+Result: `OK`, `KO` (with a description, a photo or a video of the screen), `-` (not done).
+Note for each session: machine, memory, TOS, monitor, accelerator card, disk.
+
+(Model of the atari-port-kit: the generic tests of the base are already here; add those of the
+game.)
+
+## Test kit
+
+Prepared by `scripts/kit-test.sh` in `kit-test/` (to copy into one folder of the disk):
+
+| File | Contents |
+|---|---|
+| `VP.PRG` | the game as distributed |
+| `BANCMEM.PRG` | tool: memory and display measures (section M); results in `MESURES.TXT` |
+| `RASTEST.PRG` | tool: Videl raster effects (section R) |
+| `*.DAT` | the data (in the same folder) |
+| `README.TXT`, `TESTS.TXT`, `VERSION.TXT` | readme, this list, md5 and version |
+
+## A. Startup and system
+
+| No. | Test | How | Expected | Result |
+|---|---|---|---|---|
+| A1 | Startup under TOS 4.04 (real TOS, not EmuTOS) | from the desktop | starts without bombs | - |
+| A2 | Return to the desktop | Esc on each screen | desktop intact: resolution, colours, mouse, sound off | - |
+| A3 | Memory detection | 14 MB, then 4 MB | version chosen as planned | - |
+| A4 | Reading the .DAT files on a real disk | IDE / CF / SCSI; time the loadings | no error; durations noted (Hatari: almost instant) | - |
+| A5 | Started from a subfolder | kit in `C:\VP\` | the .DAT files are found | - |
+| A6 | With accessories / AUTO (NVDI...) | usual setup | no conflict (IKBD and VBL hooked) | - |
+| A7 | A key held when the program takes the keyboard (the TOS's click and repeat off from the start: `falcon.i`, conterm `$484`) | hold a key during the start of the program; then quit, and press a key on the desktop | no click, no noise in the program; the desktop's click and repeat back after the exit (a key held at the takeover: clicks until the next key) | Hatari + EmuTOS: OK; real TOS: - |
+
+## B. Video, RGB / TV (PAL 50 Hz)
+
+| No. | Test | How | Expected | Result |
+|---|---|---|---|---|
+| B1 | 320x200 screen, 256 colours | game | stable picture, black borders outside the window, no tearing | - |
+| B2 | Colours | compare with the Hatari captures | same shades | - |
+| B3 | Television | if possible | whole picture visible (overscan) | - |
+| B4 | 50 Hz rate, desktop in NTSC | original TOS 4.04 (CT60 off), desktop in NTSC (60 Hz); run the game, read the rate in the monitor menu; time a sequence (music) | 50 Hz in the menu; same duration as in PAL and under Hatari (`set_pal_mode`: VsetMode after VsetScreen; otherwise `measure_vbl` sets `vbl_60`). On beast-falcon, without the fix: 60 Hz, game and music 20 % too fast | - |
+
+## C. Video, VGA (60 Hz)
+
+| No. | Test | How | Expected | Result |
+|---|---|---|---|---|
+| C1 | 320x240 screen (doubled lines) | game | centred picture, clean black bands (black above and below the picture, not the desktop colour: `clear_margins`) | - |
+| C2 | Speed of the game and the music | time a sequence in VGA and in RGB | same durations (`clock50`) | - |
+| C3 | Smoothness | scrolling | slight judder expected (50 ticks on 60 frames) | - |
+
+## D. Performance
+
+| No. | Test | How | Expected | Result |
+|---|---|---|---|---|
+| D1 | Reference frame rate | variant with a measuring bar (if planned) at the busiest places | as under Hatari, or note the gap (Videl bus stealing) | - |
+
+## E. Sound
+
+| No. | Test | How | Expected | Result |
+|---|---|---|---|---|
+| E1 | Music and sound effects | each level | like the original; no crackles | - |
+| E2 | Sound after returning to the desktop | Esc | silence; DSP and matrix given back to the system | - |
+
+## F. Controls
+
+| No. | Test | How | Expected | Result |
+|---|---|---|---|---|
+| F1 | Joystick (port 1, IKBD) | directions, diagonals, fire | immediate response | - |
+| F2 | Jaguar/STE joypad (port A) | buttons, directions | **not simulated under Hatari** | - |
+| F3 | Keyboard | game keys, Esc | as in Hatari | - |
+
+## G. Accelerator card (CT60 / CT63, 68060)
+
+Points of the base (falcon.i, ikbd.i), already handled:
+- `flush_caches`: `cpusha bc` + branch cache (CABC) on 68060, CACR on 68030; to be called after
+  any code modification (patches of an original sound player...).
+- `show_screen`: `cpusha dc` before each screen change (ST-RAM in copyback mode).
+- `read_pad`: waits with bus reads (no `nop`, too short on a 68060).
+- Instructions missing from the 68060 to avoid: 64-bit `mulu.l`/`divu.l`, `movep`, `cas2`,
+  `chk2`...
+- Hatari: correct execution as a 68060, speed NOT representative.
+
+| No. | Test | How | Expected | Result |
+|---|---|---|---|---|
+| G1 | Startup, CT60 on | game | as A1 | - |
+| G2 | Sound with the CT60 | E1 | music right | - |
+| G3 | Picture with the CT60 | game | no garbage (caches) | - |
+| G4 | Game speed | time it as in C2 | same duration (logic at 50 Hz) | - |
+| G5 | Joypad with the CT60 | F2 | as without the card | - |
+
+## M. Memory and display measures (`BANCMEM.PRG`)
+
+Run, wait ~10 s, read, press a key; keep `MESURES.TXT`. Hatari reference (bare Falcon):
+ST-RAM ~7300 KB/s, 288x200 window ST->ST 14.4 ms, chunky->planes ~110 ms.
+
+| No. | Test | How | Expected | Result |
+|---|---|---|---|---|
+| M1 | Bare Falcon, RGB | `BANCMEM.PRG` | results + `MESURES.TXT` | - |
+| M2 | Falcon + CT60 | the same | copies to ST-RAM, 8 / 16 bits | - |
+
+## R. Videl raster effects (`RASTEST.PRG`)
+
+Keys 1 to 6: test; C: compensation of the fine scrolling; Esc: exit. Photo or video.
+
+| No. | Test | Expected if it works | Result |
+|---|---|---|---|
+| R1 | Palette per band (1) | 8 colour bands on the left | - |
+| R2 | Palette per line (2) | continuous gradient on the left | - |
+| R3 | 16 colours per line (3) | shifted grey bands | - |
+| R4 | Address per band (4) | bands at different speeds | - |
+| R5 | Address + fine scrolling (5, C) | to the pixel, straight lines with or without C? | - |
+| R6 | Fine scrolling of the whole screen (6, C) | the same | - |
+
+## T. TT030
+
+| No. | Test | How | Expected | Result |
+|---|---|---|---|---|
+| T1 | Startup, TOS 3.06 | game | starts | - |
+| T2 | Picture | game | centred window, doubled lines | - |
+| T3 | Colours | compare with the Falcon | 12-bit TT palette | - |
+| T4 | Return to the desktop | Esc | original resolution | - |
+| T5 | Sound (8-bit DMA, 68030 mixing) | if planned | right tempo, no crackles | - |

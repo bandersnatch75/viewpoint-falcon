@@ -1,0 +1,909 @@
+; vp.s - Viewpoint tile viewer prototype (8-bit, 256 colours)
+;
+; Displays a grid of Neo Geo sprite tiles (20x12 per page) in Falcon 8-bit
+; interleaved planes mode (320x200, BPS8).  Left/Right = change page, Esc = quit.
+
+VSETMODE_MODE	equ	$23		; BPS8 (3) | PAL (32)
+SCR_SIZE	equ	320*200
+
+	include	"falcon.i"
+	include	"ikbd.i"
+	include	"lzb.i"
+	include	"vp.i"			; (generated: VP_SIZE, VP_TILES, VP_NTILES...)
+
+TILE_W		equ	16		; pixels
+TILE_H		equ	16
+TILE_BYTES	equ	16*16		; 256 bytes per tile in 8 planes (16 bytes/row)
+LINE_BYTES	equ	320		; bytes per screen line (8 planes: 320 bytes)
+MAX_TICKS	equ	4
+
+PROJ_MAX	equ	8		; max simultaneous projectiles
+PROJ_SPEED	equ	6		; pixels/tick upward
+PROJ_COOL	equ	8		; ticks between shots
+PROJ_ENTRY	equ	6		; bytes per projectile (x.w, y.w, active.w)
+
+ENEMY_MAX	equ	8
+ENEMY_SPEED	equ	2		; pixels/tick downward
+ENEMY_RATE	equ	60		; ticks between spawns
+ENEMY_SIZE	equ	8		; 8x8 pixel block
+ENEMY_ENTRY	equ	6		; x.w, y.w, active.w
+
+main:
+	bsr	install_ikbd
+	ifd	START_PAL
+	move.w	#START_PAL,cur_pal
+	endc
+	move.l	palette_addr,a0
+	lea	pal_saved,a1
+	move.w	#255,d0
+.ps:	move.l	(a0)+,(a1)+
+	dbra	d0,.ps
+
+	move.l	a6,screen_front
+	move.l	#SCR_SIZE,d0
+	move.l	vga_margin,d1
+	bsr	alloc_margin_tt
+	beq	.memory
+	move.l	d0,screen_back
+
+	move.w	#3,-(sp)
+	move.l	#VP_SIZE,-(sp)
+	move.w	#$44,-(sp)
+	trap	#1
+	addq.l	#8,sp
+	tst.l	d0
+	beq	.memory
+	move.l	d0,buffer
+
+	lea	name_dat,a0
+	move.l	buffer,a1
+	bsr	lzb_load
+	bmi	.file
+
+	; set the palette from the data
+	bsr	vsync
+	move.l	buffer,a0
+	add.l	#VP_PAL,a0
+	move.l	palette_addr,a1
+	move.w	#255,d0
+.pp:	move.l	(a0)+,(a1)+
+	dbra	d0,.pp
+
+	clr.l	cur_page
+	bsr	set_palette
+	ifd	RENDER_MODE
+	move.w	#VP_PL_OX,player_x
+	move.w	#VP_PL_OY,player_y
+	move.w	$4ba.w,enemy_seed
+	endc
+	bsr	clock50
+	move.l	d0,last
+
+	ifd	BENCH
+	move.l	$4ba.w,bench_start
+	moveq	#99,d7
+.bl:	move.l	screen_front,a0
+	bsr	draw
+	dbra	d7,.bl
+	move.l	$4ba.w,d0
+	sub.l	bench_start,d0
+	move.l	d0,bench_ticks
+	bsr	bench_print
+	bra	.end
+	endc
+
+.loop:
+	ifd	FREEZE
+	addq.l	#1,frames
+	cmp.l	#FREEZE,frames
+	bls.s	.fg
+.frozen:	bsr	vsync
+	tst.b	keys+KEY_ESC
+	beq.s	.frozen
+	bra	.end
+.fg:	moveq	#1,d1
+	else
+	bsr	clock50
+	move.l	d0,d1
+	sub.l	last,d1
+	move.l	d0,last
+	cmp.l	#MAX_TICKS,d1
+	bls.s	.nt
+	moveq	#MAX_TICKS,d1
+.nt:
+	endc
+	subq.w	#1,d1
+	bmi.s	.render
+.tick:	bsr	logic
+	dbra	d1,.tick
+	tst.w	quit
+	bne.s	.end
+
+.render:
+	move.l	screen_back,a0
+	bsr	draw
+	move.l	screen_back,a0
+	bsr	show_screen
+	bsr	vsync
+	move.l	screen_front,d0
+	move.l	screen_back,screen_front
+	move.l	d0,screen_back
+	bra	.loop
+
+.memory:
+	move.l	#msg_memory,exit_msg
+	bra.s	.end
+.file:
+	move.l	#msg_file,exit_msg
+.end:
+	lea	pal_saved,a0
+	move.l	palette_addr,a1
+	move.w	#255,d0
+.pr:	move.l	(a0)+,(a1)+
+	dbra	d0,.pr
+	bsr	remove_ikbd
+	rts
+
+; --------------------------------------------------------------------------
+; Logic: one tick.  Left/Right = page, Up/Down = palette, Esc = quit.
+; --------------------------------------------------------------------------
+logic:
+	movem.l	d0-d1,-(sp)
+	ifd	AUTOTEST
+	moveq	#0,d0
+	move.l	tick,d1
+	cmp.l	#50,d1
+	blo.s	.cmd
+	bset	#JOY_RIGHT,d0
+	bset	#JOY_FIRE,d0
+	else
+	bsr	controls_read
+	endc
+.cmd:
+	tst.b	keys+KEY_ESC
+	beq.s	.noesc
+	move.w	#1,quit
+.noesc:
+	ifd	RENDER_MODE
+	; --- Player movement + auto-scroll (RENDER_MODE) ---
+	btst	#JOY_RIGHT,d0
+	beq.s	.pnr
+	addq.w	#2,player_x
+.pnr:	btst	#JOY_LEFT,d0
+	beq.s	.pnl
+	subq.w	#2,player_x
+.pnl:	btst	#JOY_UP,d0
+	beq.s	.pnu
+	subq.w	#2,player_y
+.pnu:	btst	#JOY_DOWN,d0
+	beq.s	.pnd
+	addq.w	#2,player_y
+.pnd:
+	; Clamp player to screen (ship is ~80x64 tiles)
+	tst.w	player_x
+	bge.s	.pxok
+	clr.w	player_x
+.pxok:	cmp.w	#SCR_W-80,player_x
+	ble.s	.pxok2
+	move.w	#SCR_W-80,player_x
+.pxok2:	tst.w	player_y
+	bge.s	.pyok
+	clr.w	player_y
+.pyok:	cmp.w	#SCR_H-64,player_y
+	ble.s	.pyok2
+	move.w	#SCR_H-64,player_y
+.pyok2:
+	; Auto-scroll background upward
+	addq.w	#1,scroll_tick
+	cmp.w	#3,scroll_tick
+	blo.s	.nscr
+	clr.w	scroll_tick
+	subq.w	#1,cam_y
+.nscr:
+	; --- Projectile logic ---
+	; Move active projectiles upward
+	lea	proj_data,a0
+	moveq	#PROJ_MAX-1,d1
+.pmov:	tst.w	4(a0)
+	beq.s	.pnxt
+	sub.w	#PROJ_SPEED,2(a0)
+	cmp.w	#-4,2(a0)
+	bge.s	.pnxt
+	clr.w	4(a0)			; off-screen: deactivate
+.pnxt:	addq.l	#PROJ_ENTRY,a0
+	dbra	d1,.pmov
+
+	; Fire button: spawn projectile if cooldown expired
+	tst.w	fire_cool
+	beq.s	.fchk
+	subq.w	#1,fire_cool
+	bra.s	.fend
+.fchk:	btst	#JOY_FIRE,d0
+	beq.s	.fend
+	lea	proj_data,a0
+	moveq	#PROJ_MAX-1,d1
+.ffind:	tst.w	4(a0)
+	beq.s	.fspn
+	addq.l	#PROJ_ENTRY,a0
+	dbra	d1,.ffind
+	bra.s	.fend			; no free slot
+.fspn:	move.w	player_x,d1
+	add.w	#36,d1
+	move.w	d1,(a0)			; proj x = ship nose center
+	move.w	player_y,d1
+	subq.w	#4,d1
+	move.w	d1,2(a0)		; proj y = above ship top
+	move.w	#-1,4(a0)		; active
+	move.w	#PROJ_COOL,fire_cool
+.fend:
+
+	; --- Enemy logic ---
+	; Move active enemies downward
+	lea	enemy_data,a0
+	moveq	#ENEMY_MAX-1,d1
+.emov:	tst.w	4(a0)
+	beq.s	.enxt
+	add.w	#ENEMY_SPEED,2(a0)
+	cmp.w	#SCR_H,2(a0)
+	blt.s	.enxt
+	clr.w	4(a0)			; off-screen: deactivate
+.enxt:	addq.l	#ENEMY_ENTRY,a0
+	dbra	d1,.emov
+
+	; Spawn enemy at regular intervals
+	addq.w	#1,enemy_tick
+	cmp.w	#ENEMY_RATE,enemy_tick
+	blo.s	.espd
+	clr.w	enemy_tick
+	lea	enemy_data,a0
+	moveq	#ENEMY_MAX-1,d1
+.efnd:	tst.w	4(a0)
+	beq.s	.espn
+	addq.l	#ENEMY_ENTRY,a0
+	dbra	d1,.efnd
+	bra.s	.espd			; no free slot
+.espn:	; pseudo-random X: seed = seed * 5 + 1, use bits 7..3
+	move.w	enemy_seed,d1
+	mulu.w	#5,d1
+	addq.w	#1,d1
+	move.w	d1,enemy_seed
+	lsr.w	#3,d1
+	and.w	#$FF,d1			; 0..255
+	cmp.w	#SCR_W-ENEMY_SIZE,d1
+	ble.s	.eok
+	sub.w	#SCR_W-ENEMY_SIZE,d1
+.eok:	move.w	d1,(a0)			; x
+	move.w	#-ENEMY_SIZE,2(a0)	; y = just above screen
+	move.w	#-1,4(a0)		; active
+.espd:
+
+	; --- Projectile-enemy collision ---
+	lea	proj_data,a0
+	moveq	#PROJ_MAX-1,d1
+.pcol:	tst.w	4(a0)
+	beq.s	.pcnx
+	lea	enemy_data,a1
+	moveq	#ENEMY_MAX-1,d0
+.ecol:	tst.w	4(a1)
+	beq.s	.ecnx
+	; bbox: proj 4x4 vs enemy 8x8
+	move.w	(a0),d2			; proj x
+	move.w	(a1),d3			; enemy x
+	sub.w	d3,d2			; dx = proj_x - enemy_x
+	cmp.w	#-4,d2
+	blt.s	.ecnx
+	cmp.w	#ENEMY_SIZE,d2
+	bge.s	.ecnx
+	move.w	2(a0),d2		; proj y
+	move.w	2(a1),d3		; enemy y
+	sub.w	d3,d2			; dy = proj_y - enemy_y
+	cmp.w	#-4,d2
+	blt.s	.ecnx
+	cmp.w	#ENEMY_SIZE,d2
+	bge.s	.ecnx
+	; hit: deactivate both
+	clr.w	4(a0)
+	clr.w	4(a1)
+	bra.s	.pcnx			; this proj is gone
+.ecnx:	addq.l	#ENEMY_ENTRY,a1
+	dbra	d0,.ecol
+.pcnx:	addq.l	#PROJ_ENTRY,a0
+	dbra	d1,.pcol
+
+	else
+	; --- Page / palette navigation ---
+	btst	#JOY_RIGHT,d0
+	beq.s	.nr
+	tst.w	nav_delay
+	bne	.dec
+	move.l	cur_page,d1
+	addq.l	#1,d1
+	cmp.l	#VP_PAGES,d1
+	blo.s	.sp
+	moveq	#0,d1
+.sp:	move.l	d1,cur_page
+	move.w	#10,nav_delay
+	bra	.dec
+.nr:
+	btst	#JOY_LEFT,d0
+	beq.s	.nol
+	tst.w	nav_delay
+	bne	.dec
+	move.l	cur_page,d1
+	subq.l	#1,d1
+	bpl.s	.sp2
+	move.l	#VP_PAGES-1,d1
+.sp2:	move.l	d1,cur_page
+	move.w	#10,nav_delay
+	bra	.dec
+.nol:
+	ifnd	SPRITE_MODE
+	btst	#JOY_UP,d0
+	beq.s	.nou
+	tst.w	nav_delay
+	bne	.dec
+	move.w	cur_pal,d1
+	addq.w	#1,d1
+	cmp.w	#VP_NPALS,d1
+	blo.s	.pu
+	moveq	#0,d1
+.pu:	move.w	d1,cur_pal
+	bsr	set_palette
+	move.w	#10,nav_delay
+	bra	.dec
+.nou:
+	btst	#JOY_DOWN,d0
+	beq.s	.nod
+	tst.w	nav_delay
+	bne	.dec
+	move.w	cur_pal,d1
+	subq.w	#1,d1
+	bpl.s	.pd
+	move.w	#VP_NPALS-1,d1
+.pd:	move.w	d1,cur_pal
+	bsr	set_palette
+	move.w	#10,nav_delay
+	bra.s	.dec
+.nod:
+	endc
+	endc
+	clr.w	nav_delay
+	bra.s	.done
+.dec:
+	tst.w	nav_delay
+	beq.s	.done
+	subq.w	#1,nav_delay
+.done:
+	addq.l	#1,tick
+	movem.l	(sp)+,d0-d1
+	rts
+
+; set_palette: copy cur_pal palette (1024 bytes) to Videl
+set_palette:
+	movem.l	d0/a0-a1,-(sp)
+	move.w	cur_pal,d0
+	mulu	#1024,d0
+	move.l	buffer,a0
+	add.l	#VP_PAL,a0
+	add.l	d0,a0
+	move.l	palette_addr,a1
+	move.w	#255,d0
+.cp:	move.l	(a0)+,(a1)+
+	dbra	d0,.cp
+	movem.l	(sp)+,d0/a0-a1
+	rts
+
+; --------------------------------------------------------------------------
+; Rendering: a0 = screen.
+; --------------------------------------------------------------------------
+draw:
+	movem.l	d0-d7/a0-a6,-(sp)
+	move.l	a0,a6
+
+	ifd	RENDER_MODE
+	; --- render mode: clear screen, then draw tiles from command list ---
+
+	; Clear screen to black
+	moveq	#0,d1
+	move.l	d1,d2
+	move.l	d1,d3
+	move.l	d1,d4
+	move.l	d1,d5
+	move.l	d1,d6
+	move.l	d1,d7
+	move.l	d1,a1
+	move.l	d1,a2
+	move.l	d1,a3
+	move.l	a6,a0
+	move.w	#SCR_SIZE/40-1,d0
+.cls:	movem.l	d1-d7/a1-a3,(a0)
+	lea	40(a0),a0
+	dbra	d0,.cls
+
+	; Set up tile bank base (shared by both passes)
+	move.l	buffer,a5
+	add.l	#VP_BANK,a5
+
+	; Pass 1: draw background tiles
+	move.w	cam_x,render_ox
+	move.w	cam_y,render_oy
+	move.l	buffer,a4
+	add.l	#VP_BG_CMDS,a4
+	bsr	draw_tiles
+
+	; Pass 2: draw player tiles
+	move.w	player_x,render_ox
+	move.w	player_y,render_oy
+	move.l	buffer,a4
+	add.l	#VP_PL_CMDS,a4
+	bsr	draw_tiles
+
+	; Pass 3: draw projectiles
+	lea	proj_data,a4
+	moveq	#PROJ_MAX-1,d6
+.pdr:	tst.w	4(a4)
+	beq.s	.pskp
+	move.w	(a4),d0
+	move.w	2(a4),d1
+	bsr	draw_proj
+.pskp:	addq.l	#PROJ_ENTRY,a4
+	dbra	d6,.pdr
+
+	; Pass 4: draw enemies
+	lea	enemy_data,a4
+	moveq	#ENEMY_MAX-1,d6
+.edr:	tst.w	4(a4)
+	beq.s	.eskp
+	move.w	(a4),d0
+	move.w	2(a4),d1
+	bsr	draw_enemy
+.eskp:	addq.l	#ENEMY_ENTRY,a4
+	dbra	d6,.edr
+
+.rdone:
+
+	else
+	ifd	SPRITE_MODE
+	; --- full-screen copy of the current page (64000 bytes) ---
+	move.l	buffer,a1
+	add.l	#VP_SCREENS,a1
+	move.l	cur_page,d0
+	mulu	#SCR_SIZE,d0
+	add.l	d0,a1
+	move.l	a6,a0
+	move.w	#SCR_SIZE/40-1,d0
+.cp:	movem.l	(a1)+,d1-d7/a2-a4
+	movem.l	d1-d7/a2-a4,(a0)
+	lea	40(a0),a0
+	dbra	d0,.cp
+
+	else
+	; --- tile grid mode: clear + blit tiles ---
+	moveq	#0,d1
+	move.l	d1,d2
+	move.l	d1,d3
+	move.l	d1,d4
+	move.l	d1,d5
+	move.l	d1,d6
+	move.l	d1,d7
+	move.l	d1,a1
+	move.l	d1,a2
+	move.l	d1,a3
+	move.l	a6,a0
+	move.w	#SCR_SIZE/40-1,d0
+.cls2:	movem.l	d1-d7/a1-a3,(a0)
+	lea	40(a0),a0
+	dbra	d0,.cls2
+
+	move.l	cur_page,d0
+	mulu	#VP_PER_PAGE,d0
+
+	move.l	buffer,a4
+	add.l	#VP_TILES,a4
+	move.l	d0,d1
+	lsl.l	#8,d1
+	add.l	d1,a4
+
+	move.l	#VP_NTILES,d5
+	sub.l	d0,d5
+	cmp.l	#VP_PER_PAGE,d5
+	bls.s	.ok
+	move.l	#VP_PER_PAGE,d5
+.ok:
+	moveq	#0,d3
+.row:
+	cmp.w	#VP_ROWS,d3
+	bge	.gdone
+	moveq	#0,d2
+.col:
+	cmp.w	#VP_COLS,d2
+	bge.s	.cnext
+	tst.l	d5
+	beq	.gdone
+
+	move.w	d3,d0
+	lsl.w	#4,d0
+	addq.w	#4,d0
+	mulu	#LINE_BYTES,d0
+	move.w	d2,d1
+	lsl.w	#4,d1
+	add.l	d1,d0
+	move.l	a6,a0
+	add.l	d0,a0
+
+	move.l	a4,a1
+	moveq	#15,d0
+.blit:
+	movem.l	(a1)+,d6-d7/a2-a3
+	movem.l	d6-d7/a2-a3,(a0)
+	lea	LINE_BYTES(a0),a0
+	dbra	d0,.blit
+
+	lea	TILE_BYTES(a4),a4
+	subq.l	#1,d5
+	addq.w	#1,d2
+	bra.s	.col
+.cnext:
+	addq.w	#1,d3
+	bra	.row
+.gdone:
+	endc
+	endc
+
+	movem.l	(sp)+,d0-d7/a0-a6
+	rts
+
+	ifd	BENCH
+bench_print:
+	pea	bench_hdr(pc)
+	move.w	#9,-(sp)
+	trap	#1
+	addq.l	#6,sp
+	move.l	bench_ticks,d0
+	bsr	print_dec
+	pea	bench_tail(pc)
+	move.w	#9,-(sp)
+	trap	#1
+	addq.l	#6,sp
+	rts
+
+print_dec:
+	lea	dec_buf+11,a0
+	clr.b	(a0)
+.pd:	subq.l	#1,a0
+	divu	#10,d0
+	swap	d0
+	add.b	#'0',d0
+	move.b	d0,(a0)
+	swap	d0
+	ext.l	d0
+	bne.s	.pd
+	move.l	a0,-(sp)
+	move.w	#9,-(sp)
+	trap	#1
+	addq.l	#6,sp
+	rts
+	endc
+
+	ifd	RENDER_MODE
+; --------------------------------------------------------------------------
+; draw_tiles: render tiles from command list with offset.
+; a4 = command list, a5 = tile bank base, a6 = screen base.
+; render_ox/render_oy = offset applied to each tile position.
+; --------------------------------------------------------------------------
+draw_tiles:
+.cmd:	move.w	(a4)+,d0
+	cmp.w	#$7FFF,d0
+	beq	.done
+	move.w	(a4)+,d1
+	move.w	(a4)+,d2
+
+	add.w	render_ox,d0
+	add.w	render_oy,d1
+
+	cmp.w	#SCR_W,d0
+	bge.s	.cmd
+	cmp.w	#-15,d0
+	blt.s	.cmd
+	cmp.w	#SCR_H,d1
+	bge.s	.cmd
+	cmp.w	#-15,d1
+	blt.s	.cmd
+
+	move.w	d2,d3
+	ext.l	d3
+	mulu.w	#VP_TILE_BYTES,d3
+	lea	(a5,d3.l),a0
+
+	moveq	#16,d7
+	tst.w	d1
+	bge.s	.yt
+	add.w	d1,d7
+	ble.s	.cmd
+	move.w	d1,d2
+	neg.w	d2
+	mulu.w	#VP_ROW_BYTES,d2
+	add.l	d2,a0
+	moveq	#0,d1
+.yt:	move.w	d1,d2
+	add.w	d7,d2
+	cmp.w	#SCR_H,d2
+	ble.s	.yb
+	move.w	#SCR_H,d7
+	sub.w	d1,d7
+	ble.s	.cmd
+.yb:
+	tst.w	d0
+	bmi	.left
+
+	move.w	d1,d2
+	mulu.w	#LINE_BYTES,d2
+	move.w	d0,d3
+	and.w	#$F,d3
+	move.w	d0,d4
+	asr.w	#4,d4
+	lsl.w	#4,d4
+	ext.l	d4
+	add.l	d4,d2
+	lea	(a6,d2.l),a3
+
+	move.w	d0,d4
+	add.w	#16,d4
+	cmp.w	#SCR_W,d4
+	bgt.s	.nr
+
+	tst.w	d3
+	beq	.align
+
+	; --- Shifted, both groups ---
+	moveq	#16,d6
+	sub.w	d3,d6
+	subq.w	#1,d7
+.srow:	move.w	d7,-(sp)
+	move.w	VP_NPLANES*2(a0),d0
+	move.w	d0,d4
+	move.w	d0,d5
+	lsr.w	d3,d4
+	not.w	d4
+	lsl.w	d6,d5
+	not.w	d5
+	move.l	a3,a1
+	lea	16(a3),a2
+	moveq	#VP_NPLANES-1,d7
+.sp:	move.w	(a0)+,d0
+	move.w	d0,d1
+	lsr.w	d3,d0
+	lsl.w	d6,d1
+	move.w	(a1),d2
+	and.w	d4,d2
+	or.w	d0,d2
+	move.w	d2,(a1)+
+	move.w	(a2),d2
+	and.w	d5,d2
+	or.w	d1,d2
+	move.w	d2,(a2)+
+	dbra	d7,.sp
+	addq.l	#2,a0
+	lea	LINE_BYTES(a3),a3
+	move.w	(sp)+,d7
+	dbra	d7,.srow
+	bra	.cmd
+
+.nr:	; --- Left group only ---
+	tst.w	d3
+	beq.s	.nra
+	moveq	#16,d6
+	sub.w	d3,d6
+	subq.w	#1,d7
+.nrs:	move.w	d7,-(sp)
+	move.w	VP_NPLANES*2(a0),d0
+	lsr.w	d3,d0
+	not.w	d0
+	move.w	d0,d4
+	move.l	a3,a1
+	moveq	#VP_NPLANES-1,d7
+.nrp:	move.w	(a0)+,d0
+	lsr.w	d3,d0
+	move.w	(a1),d2
+	and.w	d4,d2
+	or.w	d0,d2
+	move.w	d2,(a1)+
+	dbra	d7,.nrp
+	addq.l	#2,a0
+	lea	LINE_BYTES(a3),a3
+	move.w	(sp)+,d7
+	dbra	d7,.nrs
+	bra	.cmd
+
+.nra:	subq.w	#1,d7
+.nraa:	move.w	d7,-(sp)
+	move.w	VP_NPLANES*2(a0),d4
+	not.w	d4
+	move.l	a3,a1
+	moveq	#VP_NPLANES-1,d7
+.nrap:	move.w	(a0)+,d0
+	move.w	(a1),d2
+	and.w	d4,d2
+	or.w	d0,d2
+	move.w	d2,(a1)+
+	dbra	d7,.nrap
+	addq.l	#2,a0
+	lea	LINE_BYTES(a3),a3
+	move.w	(sp)+,d7
+	dbra	d7,.nraa
+	bra	.cmd
+
+.align:	; --- Aligned, both groups ---
+	subq.w	#1,d7
+.arow:	move.w	d7,-(sp)
+	move.w	VP_NPLANES*2(a0),d4
+	not.w	d4
+	move.l	a3,a1
+	moveq	#VP_NPLANES-1,d7
+.ap:	move.w	(a0)+,d0
+	move.w	(a1),d2
+	and.w	d4,d2
+	or.w	d0,d2
+	move.w	d2,(a1)+
+	dbra	d7,.ap
+	addq.l	#2,a0
+	lea	LINE_BYTES(a3),a3
+	move.w	(sp)+,d7
+	dbra	d7,.arow
+	bra	.cmd
+
+.left:	; --- Left-edge clipping: x in [-15, -1], draw right part at column 0 ---
+	move.w	d0,d3
+	neg.w	d3		; d3 = pixels to clip (1 to 15)
+	move.w	d1,d2
+	mulu.w	#LINE_BYTES,d2
+	lea	(a6,d2.l),a3	; screen at (0, y)
+	subq.w	#1,d7
+.lrow:	move.w	d7,-(sp)
+	move.w	VP_NPLANES*2(a0),d0
+	lsl.w	d3,d0		; shift mask left: clipped bits become 0
+	not.w	d0
+	move.w	d0,d4
+	move.l	a3,a1
+	moveq	#VP_NPLANES-1,d7
+.lp:	move.w	(a0)+,d0
+	lsl.w	d3,d0		; shift plane data left
+	move.w	(a1),d2
+	and.w	d4,d2
+	or.w	d0,d2
+	move.w	d2,(a1)+
+	dbra	d7,.lp
+	addq.l	#2,a0		; skip mask word
+	lea	LINE_BYTES(a3),a3
+	move.w	(sp)+,d7
+	dbra	d7,.lrow
+	bra	.cmd
+
+.done:	rts
+
+; --------------------------------------------------------------------------
+; draw_proj: 4x4 bright block (color 17 = near-white) at d0=x, d1=y
+; on screen a6.  Uses AND+OR to force exact color regardless of background.
+; Color 17 = b10001 = planes 0 and 4 set.
+; --------------------------------------------------------------------------
+draw_proj:
+	tst.w	d0
+	bmi.s	.rts
+	cmp.w	#SCR_W-4,d0
+	bgt.s	.rts
+	tst.w	d1
+	bmi.s	.rts
+	cmp.w	#SCR_H-4,d1
+	bgt.s	.rts
+	move.w	d1,d2
+	mulu.w	#LINE_BYTES,d2
+	move.w	d0,d3
+	asr.w	#4,d3
+	lsl.w	#4,d3
+	ext.l	d3
+	add.l	d3,d2
+	lea	(a6,d2.l),a0
+	move.w	d0,d2
+	and.w	#$F,d2
+	cmp.w	#13,d2
+	bge.s	.rts		; skip if crossing group boundary
+	move.w	#$F000,d3
+	lsr.w	d2,d3		; 4-pixel mask at bit position
+	move.w	d3,d4
+	not.w	d4		; d4 = inverse mask (for AND clear)
+	moveq	#3,d2
+.row:	and.w	d4,(a0)		; clear plane 0
+	and.w	d4,2(a0)	; clear plane 1
+	and.w	d4,4(a0)	; clear plane 2
+	and.w	d4,6(a0)	; clear plane 3
+	and.w	d4,8(a0)	; clear plane 4
+	or.w	d3,(a0)		; set plane 0 (bit 0)
+	or.w	d3,8(a0)	; set plane 4 (bit 4)
+	lea	LINE_BYTES(a0),a0
+	dbra	d2,.row
+.rts:	rts
+
+; --------------------------------------------------------------------------
+; draw_enemy: 8x8 green block (color 24 = b11000, planes 3+4) at d0=x, d1=y
+; on screen a6.  Uses AND+OR like draw_proj.
+; --------------------------------------------------------------------------
+draw_enemy:
+	tst.w	d0
+	bmi.s	.rts
+	cmp.w	#SCR_W-ENEMY_SIZE,d0
+	bgt.s	.rts
+	tst.w	d1
+	bmi.s	.rts
+	cmp.w	#SCR_H-ENEMY_SIZE,d1
+	bgt.s	.rts
+	move.w	d1,d2
+	mulu.w	#LINE_BYTES,d2
+	move.w	d0,d3
+	asr.w	#4,d3
+	lsl.w	#4,d3
+	ext.l	d3
+	add.l	d3,d2
+	lea	(a6,d2.l),a0
+	move.w	d0,d2
+	and.w	#$F,d2
+	cmp.w	#9,d2
+	bge.s	.rts		; skip if 8-pixel block crosses group boundary
+	move.w	#$FF00,d3
+	lsr.w	d2,d3		; 8-pixel mask at bit position
+	move.w	d3,d4
+	not.w	d4		; d4 = inverse mask
+	moveq	#ENEMY_SIZE-1,d2
+.row:	and.w	d4,(a0)		; clear plane 0
+	and.w	d4,2(a0)	; clear plane 1
+	and.w	d4,4(a0)	; clear plane 2
+	and.w	d4,6(a0)	; clear plane 3
+	and.w	d4,8(a0)	; clear plane 4
+	or.w	d3,6(a0)	; set plane 3 (bit 3)
+	or.w	d3,8(a0)	; set plane 4 (bit 4)
+	lea	LINE_BYTES(a0),a0
+	dbra	d2,.row
+.rts:	rts
+	endc
+
+	section	data
+name_dat:	dc.b	"VP.DAT",0
+msg_memory:	dc.b	"Not enough memory",13,10,0
+msg_file:	dc.b	"VP.DAT unreadable (make, then emu/hd/)",13,10,0
+	ifd	BENCH
+bench_hdr:	dc.b	"MESURE: ",0
+bench_tail:	dc.b	" ticks / 100 images/s",13,10,0
+	endc
+	even
+
+	section	bss
+screen_front:	ds.l	1
+screen_back:	ds.l	1
+buffer:		ds.l	1
+last:		ds.l	1
+frames:		ds.l	1
+tick:		ds.l	1
+quit:		ds.w	1
+cur_page:	ds.l	1
+cur_pal:	ds.w	1
+nav_delay:	ds.w	1
+pal_saved:	ds.l	256
+	ifd	RENDER_MODE
+cam_x:		ds.w	1
+cam_y:		ds.w	1
+scroll_tick:	ds.w	1
+player_x:	ds.w	1
+player_y:	ds.w	1
+render_ox:	ds.w	1
+render_oy:	ds.w	1
+proj_data:	ds.b	PROJ_MAX*PROJ_ENTRY	; x.w, y.w, active.w per slot
+fire_cool:	ds.w	1
+enemy_data:	ds.b	ENEMY_MAX*ENEMY_ENTRY	; x.w, y.w, active.w per slot
+enemy_tick:	ds.w	1
+enemy_seed:	ds.w	1
+	endc
+	ifd	BENCH
+bench_start:	ds.l	1
+bench_ticks:	ds.l	1
+dec_buf:	ds.b	12
+	even
+	endc

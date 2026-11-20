@@ -1,0 +1,22 @@
+# tools and emulation (rebuilt by scripts/setup-tools.sh)
+tools/
+emu/rom/
+emu/hd/*.PRG
+emu/hd/*.DAT
+emu/mame/roms/
+build/
+shots/
+kit-test/
+.DS_Store
+__pycache__/
+# MAME state directories
+cfg/
+nvram/
+snap/
+sta/
+# original game and extracted resources: copyrighted, never committed
+orig/
+assets/extracted/
+assets/etat/
+emu/amiga/
+docs/disasm/
