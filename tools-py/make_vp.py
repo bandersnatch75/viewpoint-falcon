@@ -580,23 +580,35 @@ def rom_graphic(p_rom, gid, frame):
     return cols, rows, tiles, anchor, pal
 
 
+def s16w(p_rom, a):
+    return struct.unpack_from(">h", p_rom, a)[0]
+
+
 def rom_frame_count(p_rom, gid):
     L = lambda a: struct.unpack_from(">I", p_rom, a)[0]
     W = lambda a: struct.unpack_from(">H", p_rom, a)[0]
-    return W(L(L(0x40000) + gid * 4) & 0xFFFFFF)
+    return W(L(L(0x40000) + s8b(gid) * 4) & 0xFFFFFF)
 
 
 # Stage spawn table -> Falcon wave list (see docs/analysis.md, "Stage spawn tables")
-# Enemy kinds: stage 1 types handled (order = kind number).  Composite types
-# (boss $06, tank $0C, cannons $0F), the $FF formation scripts and records
-# placed with u & 3 = 1 or 3 are not handled yet.
+# Object types handled: simple types (op 0), composite types (op 1/2: parts that
+# follow the first one, a6+$1CF2 pool) and the members of the $FF ring
+# formations.  Each op-0 script is a "part" (one kind_table entry).
 KIND_TYPES = [0x03, 0x0A, 0x11, 0x13, 0x24, 0x0B, 0x04, 0x08, 0x2C, 0x2D, 0x2E,
-              0x36, 0x37, 0x4E, 0x4F]
+              0x36, 0x37, 0x4E, 0x4F, 0x52,
+              0x0C, 0x0F, 0x06,             # composites: tank, twin cannons, boss
+              0x16, 0x05, 0x2B]             # $FF ring members
 KIND_AIR, KIND_GROUND, KIND_SCENERY = 0, 1, 2   # draw order / collision class
+REC_A, REC_3 = 1, 1                 # a6+$A (difficulty) and a6+$3 during stage 1 (MAME)
+# removal ranges by object state handler ($CD84): v range, world u checked
+STATE_RANGE = {1: (-0x400, 0x1800, True), 2: (-0xF00, 0x2300, False),
+               3: (-0x400, 0x1800, True), 9: (-0x300, 0x1700, False)}
 SCROLL_START = 160                  # a6+$A12 at stage start (stage index > 0)
 SCROLL_SPEED = 0.5                  # units per original frame (a6+$CF0 = $8000)
 NG_HZ = 59.185
 PLAYER_VU = (1296, 1264)            # player (v, u) for the first frame shown: ship centre
+ESHOT_GID = 0x37                    # graphic of the enemy shots of types 0-2, 6-9 ($03EF78)
+PLAYER_GID = 0x01
 ROM_BASE, ROM_END = 0x20000, 0x40000    # object scripts, path bytecode, animations
 TRIG_BASE, TRIG_END = 0x11026, 0x13494  # atan2 base angles + table, sin/cos table
 VMT_PLAYERS = [(1296, 1264), (700, 1800), (1800, 700)]  # VM self-test player (v, u)
@@ -605,32 +617,132 @@ NG_SCREEN_Y0 = 181                  # object anchor y = 181 - (v-u)/32 (measured
 HUD_RESERVED = 2                    # palette entries kept for the HUD band
 HUD_FG_RGB = (232, 232, 232)
 HUD_BG_RGB = (16, 16, 24)
+WF_MIRROR = 1                       # wave flag: record u bit 2 (mirrored on the player side)
 
 
-def stage_waves(p_rom, stage):
-    """(tick, u0, v0, kind, type, param) per spawn, sorted by tick.
+def s8b(b):
+    return b - 256 if b & 0x80 else b
+
+
+def type_parts(p_rom, typ):
+    """Op-0 scripts (20 bytes each) of an object type: [script] for op 0,
+    the n part scripts for op 1 / op 2 ($E456 / $E49E)."""
+    import vp_waves
+    s = vp_waves.type_script(p_rom, typ)
+    if p_rom[s] == 0:
+        return [s]
+    assert p_rom[s] in (1, 2), f"type {typ:#x}: opcode {p_rom[s]}"
+    return [s + 2 + 20 * i for i in range(p_rom[s + 1])]
+
+
+def part_info(p_rom, s):
+    """Fields of an op-0 script ($E3A2) and the derived kind attributes."""
+    L = lambda a: struct.unpack_from(">I", p_rom, a)[0]
+    gid = p_rom[s + 1]
+    flags = p_rom[s + 7] & 0x1F
+    hp = struct.unpack_from(">h", p_rom, L(0x20010) + 2 * s8b(gid))[0]   # $606E: +$3E
+    if hp < -16:                        # $E404: big enemies: 2 x value (16 bits)
+        hp = (2 * hp) & 0xFFFF
+        hp = 0xFFE0 if hp >= 0xFFF0 else hp
+        hp = hp if hp < 0x8000 else 0
+    atab = L(s + 8) & 0xFFFFFF
+    path = L(s + 12) & 0xFFFFFF
+    extra = L(s + 16)
+    return dict(script=s, gid=gid, field=p_rom[s + 2], state=p_rom[s + 3], beh=p_rom[s + 5],
+                pidx=p_rom[s + 6], flags=flags,
+                cls=KIND_SCENERY if flags & 2 else KIND_GROUND if flags & 1 else KIND_AIR,
+                hp=max(0, min(hp, 0x7FFF)),     # 0: not destroyed by shots (-16..-1)
+                atab=0 if atab == 0xFFFFFF else atab,
+                path=0 if path == 0xFFFFFF and not p_rom[s + 6] else path,
+                off=(struct.unpack_from(">h", p_rom, s + 16)[0],
+                     struct.unpack_from(">h", p_rom, s + 18)[0]) if extra != 0xFFFFFFFF else (0, 0))
+
+
+def kind_parts(p_rom):
+    """(parts, first part per type): parts chained by 'next' (-1 = last)."""
+    parts, first = [], {}
+    for typ in KIND_TYPES:
+        first[typ] = len(parts)
+        scripts = type_parts(p_rom, typ)
+        for i, sc in enumerate(scripts):
+            d = part_info(p_rom, sc)
+            d["type"] = typ
+            d["next"] = len(parts) + 1 if i + 1 < len(scripts) else -1
+            if i == 0:
+                d["off"] = (0, 0)
+            parts.append(d)
+    return parts, first
+
+
+def record_pos(r):
+    """Camera-relative (u0, v0) of a record ($E10C, lateral camera 0)."""
+    mode, u = r["u"] & 3, r["u"] & ~7
+    if mode == 0:
+        return 2 * u, 16 * r["v"]
+    if mode == 1:                       # world v (cogs): v = 16 v - 16 pos
+        return 2 * u, 16 * r["v"] - 16 * r["pos"]
+    if mode == 2:                       # map objects (measured in MAME)
+        return -2 * u + 8 * r["v"], 2 * u + 8 * r["v"] + 8 - 16 * r["pos"]
+    return None                         # u & 3 = 3: relative to the player (not handled)
+
+
+def record_spawns(r):
+    """Record condition of $E000 at a6+$A = REC_A, a6+$3 = REC_3."""
+    f = r["flags"]
+    d1, d2 = f & 3, (f >> 4) & 15
+    if f & 0x8000:
+        return d1 == REC_A and (d2 == 0 or d2 == REC_3)
+    return d1 <= REC_A and (d2 == 0 or d2 <= REC_3)
+
+
+def stage_waves(p_rom, stage, first):
+    """(tick, u0, v0, kind, param, wflags, angle, type, pos16) per spawn, sorted by tick.
 
     Timing comes from the record pos (scroll counter at constant speed).
-    Spawn position, in 1/16 pixel relative to the camera (lateral camera 0),
-    as measured in MAME: u & 3 = 0: u = 2u, v = 16v; u & 3 = 2 (map objects):
-    world v = 2u + 8v + 8, world u = -2u + 8v, minus the camera (16 pos).
+    $FF records with a ring script (kind 0, $E19E) give one spawn per member:
+    heading = angle +- $4000, position = centre + (cos, sin)(angle) x radius
+    / 256; the other formation kinds (4: pushed gates, 8: item capsules) are
+    not handled yet.
     """
     import vp_waves
+    W = lambda a: struct.unpack_from(">H", p_rom, a)[0]
+    sw = lambda a: struct.unpack_from(">h", p_rom, a)[0]
+    trig = lambda ang: (sw(0x11494 + 0), 0)
     _, _, recs = vp_waves.stage_records(p_rom, stage)
+    import vp_paths
+    obj = vp_paths.Obj(p_rom, 0, (0, 0))
     out = []
     for r in recs:
-        if r["type"] not in KIND_TYPES or r["flags"] & 0x00F3:
+        if not record_spawns(r):
             continue
-        mode, u = r["u"] & 3, r["u"] & ~7
-        if mode == 0:
-            u0, v0 = 2 * u, 16 * r["v"]
-        elif mode == 2:
-            u0, v0 = -2 * u + 8 * r["v"], 2 * u + 8 * r["v"] + 8 - 16 * r["pos"]
-        else:
+        pos = record_pos(r)
+        if pos is None:
             continue
+        u0, v0 = pos
         frames = (r["pos"] - SCROLL_START) / SCROLL_SPEED
         tick = max(0, round(frames / NG_HZ * 50))
-        out.append((tick, u0, v0, KIND_TYPES.index(r["type"]), r["type"], r["param"]))
+        wf = WF_MIRROR if r["u"] & 4 else 0
+        if r["type"] == 0xFF:
+            a = r["script"]
+            if W(a) != 0:
+                continue
+            count, radius, ang, step = W(a + 2), sw(a + 4), W(a + 6), sw(a + 8)
+            a += 10
+            for _ in range(count):
+                param, typ = p_rom[a], p_rom[a + 1]
+                a += 2
+                ang8 = ((ang + 0x80) & 0xFFFF) >> 8
+                sn, cs = obj.sincos(ang8)
+                dv, du = (cs * radius) >> 8, (sn * radius) >> 8
+                head = (ang + (0x4000 if step < 0 else 0xC000)) & 0xFFFF
+                if typ in first:
+                    out.append((tick, u0 + du, v0 + dv, first[typ], param, wf, head, typ,
+                                16 * r["pos"]))
+                ang = (ang + step) & 0xFFFF
+            continue
+        if r["type"] not in first:
+            continue
+        out.append((tick, u0, v0, first[r["type"]], r["param"], wf, 0, r["type"], 16 * r["pos"]))
     out.sort(key=lambda w: w[0])
     return out
 
@@ -687,16 +799,6 @@ def rom_palette(p_rom, gid):
     if e == 0xFFFFFFFF:
         return None
     return tuple(W((e & 0xFFFFFF) + 2 + i * 2) for i in range(16))
-
-
-def kind_info(p_rom, typ):
-    """Graphic id, collision class and hit points of an object type."""
-    import vp_waves
-    s = vp_waves.type_script(p_rom, typ)
-    assert p_rom[s] == 0, f"type {typ:#x}: composite script"
-    flags = p_rom[s + 7]
-    cls = KIND_SCENERY if flags & 2 else KIND_GROUND if flags & 1 else KIND_AIR
-    return p_rom[s + 1], cls, max(1, p_rom[s + 3])
 
 
 # Stage floors (see docs/analysis.md, "Stage floor maps")
@@ -813,6 +915,7 @@ def main_render():
         ("SHIP", 0x01, range(15)),      # tilt: 0-2 / 12-14 full, 6-8 level (engine cycle)
         ("SHOT", 0x05, range(8)),       # 0-1 in flight, 2-7 impact
         ("EXPL", 0x4E, range(12)),      # small explosion
+        ("ESHOT", ESHOT_GID, range(rom_frame_count(p_rom, ESHOT_GID))),  # enemy shot
     ]
     pal_cache = {}
     def pal_of(gid):
@@ -828,16 +931,29 @@ def main_render():
     # Enemy kinds: every frame of the graphic (set index = frame - 1); the
     # objects run the original scripts at runtime (src/pathvm.i)
     import vp_paths
-    waves = stage_waves(p_rom, 1)
-    print(f"Stage 1 waves: {len(waves)} spawns, last at tick {waves[-1][0]}")
-    kinds = []                      # (type, gid, class, hp, first frame shown)
-    for k, typ in enumerate(KIND_TYPES):
-        gid, cls, hp = kind_info(p_rom, typ)
-        w = next(w for w in waves if w[4] == typ)
-        out, _ = vp_paths.simulate(p_rom, typ, w[5], 300, PLAYER_VU, True, (w[1], w[2]), True)
-        first = next((f for *_, f in out if f >= 0), 0)
-        kinds.append((typ, gid, cls, hp, first))
-        sets[f"K{k}"] = (f"type {typ:#04x} graphic {gid:#04x}",
+    parts, first_part = kind_parts(p_rom)
+    waves = stage_waves(p_rom, 1, first_part)
+    print(f"Stage 1 waves: {len(waves)} spawns, last at tick {waves[-1][0]}; {len(parts)} parts")
+    # spawn of every part (children: parent position + offset), for the self-test
+    import vp_camera
+    limits = vp_camera.area_limits(p_rom, STAGE_AREA[1])
+    part_spawns = []                # (kind, param, u, v, angle, pos16)
+    for tick, u0, v0, k, param, wf, ang, typ, pos16 in waves:
+        while k >= 0:
+            pt = parts[k]
+            part_spawns.append((k, param, u0 + pt["off"][1], v0 + pt["off"][0], ang, pos16))
+            k = pt["next"]
+    for k, pt in enumerate(parts):
+        sp = next((x for x in part_spawns if x[0] == k), None)
+        fr = 0
+        if sp:
+            out, _ = vp_paths.simulate(p_rom, pt["type"], sp[1], 300, PLAYER_VU, True,
+                                       (sp[2], sp[3]), True, sp[4], pt["script"], limits, sp[5])
+            nfr = rom_frame_count(p_rom, pt["gid"])
+            fr = next((f for *_, f in out if 0 <= f < nfr), 0)
+        pt["first"] = fr
+        gid = pt["gid"]
+        sets[f"K{k}"] = (f"type {pt['type']:#04x} graphic {gid:#04x}",
                          [frame_tiles(p_rom, gid, f, pal_of)
                           for f in range(rom_frame_count(p_rom, gid))], (0, 0))
 
@@ -1015,27 +1131,15 @@ def main_render():
     # relocated at runtime) and the trigonometric tables ($11026-$13493)
     rom_data = bytes(p_rom[ROM_BASE:ROM_END])
     trig_data = bytes(p_rom[TRIG_BASE:TRIG_END])
-    kind_vm = []                    # (animation table, behaviour, initial field)
-    for typ in KIND_TYPES:
-        s = vp_waves.type_script(p_rom, typ)
-        atab = struct.unpack_from(">I", p_rom, s + 8)[0] & 0xFFFFFF
-        if atab == 0xFFFFFF:
-            atab = 0
-        assert atab == 0 or ROM_BASE <= atab < ROM_END
-        kind_vm.append((atab, p_rom[s + 5], p_rom[s + 2]))
-
-    def wave_pc(typ, param):
-        s = vp_waves.type_script(p_rom, typ)
-        if not (p_rom[s + 6] or (struct.unpack_from(">I", p_rom, s + 12)[0] & 0xFFFFFF) != 0xFFFFFF):
-            return 0
-        pc = vp_paths.path_addr(p_rom, typ, param)
-        assert ROM_BASE <= pc < ROM_END
-        return pc
+    for pt in parts:
+        assert pt["atab"] == 0 or ROM_BASE <= pt["atab"] < ROM_END
+        assert pt["path"] == 0 or ROM_BASE <= pt["path"] < ROM_END
 
     # Collision box per kind: first shown frame, the top 2/3 for air objects
     kind_boxes = []
-    for k, (typ, gid, cls, hp, first) in enumerate(kinds):
-        tiles = sets[f"K{k}"][1][first]
+    for k, pt in enumerate(parts):
+        cls = pt["cls"]
+        tiles = sets[f"K{k}"][1][pt["first"]] or [(0, 0, 0, None)]
         x0 = min(x for x, _, _, _ in tiles); x1 = max(x for x, _, _, _ in tiles) + 16
         y0 = min(y for _, y, _, _ in tiles); y1 = max(y for _, y, _, _ in tiles) + 16
         if cls == KIND_AIR:
@@ -1068,23 +1172,25 @@ def main_render():
         set_data[name] = table + body
 
     wv_data = bytearray()
-    for tick, u0, v0, kind, typ, param in waves:
-        wv_data += struct.pack(">HhhHI", tick, u0, v0, kind, wave_pc(typ, param))
+    for tick, u0, v0, kind, param, wf, ang, typ, pos16 in waves:
+        wv_data += struct.pack(">HhhHHHHH", tick, u0, v0, kind, param, wf, ang, 0)
     wv_data += struct.pack(">H", 0x7FFF)
     while len(wv_data) % 4:
         wv_data += b"\0"
 
-    # Self-test of the 68030 VM (VMT.PRG): every (type, param) of the stage from
-    # its first spawn, with three player positions (see tools-py/vmt_compare.py)
+    # Self-test of the 68030 VM (VMT.PRG): every part and (param, angle) of the
+    # stage from its first spawn, with three player positions (see
+    # tools-py/vmt_compare.py)
     vmt_cases = []
     seen = set()
-    for tick, u0, v0, kind, typ, param in waves:
-        if (typ, param) in seen:
+    for k, param, u, v, ang, pos16 in part_spawns:
+        if (k, param, ang) in seen:
             continue
-        seen.add((typ, param))
+        seen.add((k, param, ang))
         for pv in VMT_PLAYERS:
-            vmt_cases.append(dict(kind=kind, type=typ, param=param, pc=wave_pc(typ, param),
-                                  u=u0, v=v0, pv=pv[0], pu=pv[1], frames=VMT_FRAMES))
+            vmt_cases.append(dict(kind=k, type=parts[k]["type"], script=parts[k]["script"],
+                                  param=param, angle=ang, u=u, v=v, pv=pv[0], pu=pv[1],
+                                  pos16=pos16, frames=VMT_FRAMES))
 
     # --- Write output ---
     pal_size = len(videl_pal)
@@ -1152,13 +1258,26 @@ def main_render():
             if not name.startswith("K"):
                 f.write(f"VP_{name}_AX\tequ\t{ax}\t\t; anchor in frame 0\n")
                 f.write(f"VP_{name}_AY\tequ\t{ay}\n")
-        f.write(f"VP_NKINDS\tequ\t{len(kinds)}\n")
+        f.write(f"VP_NKINDS\tequ\t{len(parts)}\n")
+        f.write(f"VP_BOSS_KIND\tequ\t{first_part[0x06]}\t\t; first part of the stage 1 boss (type $06)\n")
         f.write(f"VP_ROM\t\tequ\t{rom_offset}\t\t; copy of the P-ROM ${ROM_BASE:06X}-${ROM_END - 1:06X}\n")
         f.write(f"VP_ROM_BASE\tequ\t${ROM_BASE:X}\t\t; its address in the original\n")
         f.write(f"VP_TRIG\t\tequ\t{trig_offset}\t\t; copy of the P-ROM ${TRIG_BASE:06X}-${TRIG_END - 1:06X}\n")
-        f.write(f"VP_WAVES\tequ\t{wv_offset}\t\t; stage 1 waves: tick.w u.w v.w kind.w path.l (ROM address)\n")
+        f.write(f"VP_WAVES\tequ\t{wv_offset}\t\t; stage 1 waves: tick.w u.w v.w kind.w param.w flags.w angle.w pad.w\n")
         f.write(f"VP_NWAVES\tequ\t{len(waves)}\t\t; spawns in stage 1\n")
         f.write(f"VP_WAVE_LAST\tequ\t{waves[-1][0]}\t\t; tick of the last spawn\n")
+        # shot-player collision ($BD02): half sizes from the box table $18200
+        # (v.w u.w per graphic); the negative side of u uses (hu ^ $FFF0)
+        def half_box(gid):
+            v = struct.unpack_from(">I", p_rom, 0x18200 + 4 * gid)[0]
+            assert not v & 0x80000000, f"graphic {gid:#x}: per-frame boxes"
+            return v >> 16, v & 0xFFFF
+        (pv_, pu_), (sv_, su_) = half_box(PLAYER_GID), half_box(ESHOT_GID)
+        hu = pu_ + su_
+        hun = ((hu ^ 0xFFF0) & 0xFFFF) - 0x10000
+        f.write(f"VP_HIT_V\t\tequ\t{pv_ + sv_}\t\t; shot hits when -HIT_V < player.v - v < HIT_V\n")
+        f.write(f"VP_HIT_U\t\tequ\t{hu}\t\t; and HIT_UN < player.u - u < HIT_U\n")
+        f.write(f"VP_HIT_UN\tequ\t{hun}\n")
         f.write(f"VP_HUD_COLOR\tequ\t{hud_color}\t\t; HUD band: text colour (reserved entry)\n")
         f.write(f"VP_HUD_BG\tequ\t{hud_bg}\t\t; HUD band: background colour (reserved entry)\n")
         f.write(f"VP_SCREEN_Y0\tequ\t{NG_SCREEN_Y0 - Y_CROP}\t\t; anchor Y = Y0 - (v-u)/32\n")
@@ -1169,26 +1288,59 @@ def main_render():
 
     with open(os.path.join(DATA, "vpkinds.i"), "w") as f:
         f.write("; generated by tools-py/make_vp.py --render: do not edit\n")
-        f.write("; per kind (32 bytes): set offset.l, box x.w y.w w.w h.w (from the anchor),"
-                " class.w (0 air, 1 ground, 2 scenery), hit points.w,\n; animation table.l"
-                " (ROM address, 0 none), behaviour.b, initial frame field.b\n")
+        f.write("; per kind = op-0 script part (64 bytes): set offset.l, box x.w y.w w.w h.w (from\n"
+                "; the anchor), class.w (0 air, 1 ground, 2 scenery), hit points.w (0: not destroyed),\n"
+                "; animation table.l, behaviour.b, frame field.b, path.l (ROM addresses, 0 none),\n"
+                "; path indexed by param.b, flags.b (+$1), next part.w (-1 none), offset v.w u.w,\n"
+                "; state.b, world u checked.b, v range.w x 2, frames.w\n")
         f.write("kind_table:\n")
-        for k, ((typ, gid, cls, hp, first), box, (atab, beh, field)) in enumerate(
-                zip(kinds, kind_boxes, kind_vm)):
-            f.write(f"\tdc.l\tVP_K{k}\t\t\t; type {typ:#04x}\n")
-            f.write(f"\tdc.w\t{box[0]},{box[1]},{box[2]},{box[3]},{cls},{hp}\n")
-            f.write(f"\tdc.l\t${atab:06X}\n\tdc.b\t{beh},{field}\n\tdcb.b\t10,0\n")
+        for k, (pt, box) in enumerate(zip(parts, kind_boxes)):
+            vmin, vmax, uchk = STATE_RANGE.get(pt["state"], STATE_RANGE[1])
+            f.write(f"\tdc.l\tVP_K{k}\t\t\t; type {pt['type']:#04x} part at ${pt['script']:06X}\n")
+            f.write(f"\tdc.w\t{box[0]},{box[1]},{box[2]},{box[3]},{pt['cls']},{pt['hp']}\n")
+            f.write(f"\tdc.l\t${pt['atab']:06X}\n\tdc.b\t{pt['beh']},{pt['field']}\n")
+            f.write(f"\tdc.l\t${pt['path']:06X}\n\tdc.b\t{pt['pidx']},{pt['flags']}\n")
+            f.write(f"\tdc.w\t{pt['next']},{pt['off'][0]},{pt['off'][1]}\n")
+            f.write(f"\tdc.b\t{pt['state']},{int(uchk)}\n\tdc.w\t{vmin},{vmax}\n")
+            f.write(f"\tdc.w\t{rom_frame_count(p_rom, pt['gid'])}\n\tdcb.b\t22,0\n")
+
+    # first part (kind) of each object type, $FF = not handled (record spawns, $2F)
+    with open(os.path.join(DATA, "vpkinds.i"), "a") as f:
+        tk = [first_part.get(t, 0xFF) for t in range(256)]
+        f.write("type_kind:\n")
+        for i in range(0, 256, 32):
+            f.write("\tdc.b\t" + ",".join(str(x) for x in tk[i:i + 32]) + "\n")
+
+    # skip length tables of the path interpreter ($F0D6): opcodes, motion commands, tests
+    with open(os.path.join(DATA, "vpkinds.i"), "a") as f:
+        for name, a, n in (("vm_len_ops", 0xF126, 0x80), ("vm_len_cmds", 0xF11E, 0x80),
+                           ("vm_len_tests", 0xF7C4, 0x80)):
+            f.write(f"{name}:\n\tdc.b\t" + ",".join(str(b) for b in p_rom[a:a + n]) + "\n")
+        f.write("\teven\n")
+
+    # player stick table ($95F2: stick bits up/down/left/right -> offset in $9602:
+    # dv.w du.w) and the floor side limits of the stage area (tools-py/vp_camera.py)
+    import vp_camera
+    with open(os.path.join(DATA, "vpkinds.i"), "a") as f:
+        f.write("pl_stick_idx:\n\tdc.b\t" + ",".join(str(b) for b in p_rom[0x95F2:0x9602]) + "\n")
+        f.write("pl_stick:\n\tdc.w\t" + ",".join(str(s16w(p_rom, 0x9602 + 2 * i))
+                                               for i in range(18)) + "\n")
+        f.write("; floor side limits: pos.w lo.w hi.w (world u from pos on), $FFFF\n")
+        f.write("floor_limit_list:\n")
+        for pos, lo, hi in vp_camera.area_limits(p_rom, STAGE_AREA[1]):
+            f.write(f"\tdc.w\t{pos},{lo},{hi}\n")
+        f.write("\tdc.w\t$FFFF\n")
 
     # VM self-test cases (VMT.PRG) and the same list for tools-py/vmt_compare.py
     with open(os.path.join(DATA, "vmt.i"), "w") as f:
         f.write("; generated by tools-py/make_vp.py --render: do not edit\n")
-        f.write("; VM self-test: kind.w pc.l u.w v.w player v.w u.w frames.w\n")
+        f.write("; VM self-test: kind.w param.w u.w v.w angle.w player v.w u.w frames.w camera.l\n")
         f.write(f"VMT_NCASES\tequ\t{len(vmt_cases)}\n")
         f.write(f"VMT_RECORDS\tequ\t{sum(c['frames'] for c in vmt_cases)}\n")
         f.write("vmt_cases:\n")
         for c in vmt_cases:
-            f.write(f"\tdc.w\t{c['kind']}\n\tdc.l\t${c['pc']:06X}\n"
-                    f"\tdc.w\t{c['u']},{c['v']},{c['pv']},{c['pu']},{c['frames']}\n")
+            f.write(f"\tdc.w\t{c['kind']},{c['param']},{c['u']},{c['v']},{c['angle']},"
+                    f"{c['pv']},{c['pu']},{c['frames']}\n\tdc.l\t{c['pos16']}\n")
     with open(os.path.join(DATA, "vmt_cases.json"), "w") as f:
         json.dump(vmt_cases, f)
 

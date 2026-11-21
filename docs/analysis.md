@@ -455,9 +455,13 @@ scrolled in x and y. Decoded by `make_vp.py` (`area_floor`, `area_palettes`).
 ### Object type scripts
 
 Type script (`$E372`), first byte = opcode:
-- 0 (`$E3A2`), 20 bytes: `00 gid sub hp ?? beh path? flags anim.l path.l extra.l`
-  - gid -> object +$2 (graphic id, see below), sub -> +$3
-  - hp << 2 -> +$42 **meaning to be confirmed**
+- 0 (`$E3A2`), 20 bytes: `00 gid sub state ?? beh path? flags anim.l path.l extra.l`
+  - gid -> object +$2 (graphic id, see below), sub -> +$3 (frame field)
+  - state << 2 -> +$42: state handler (table `$CD84`, see "Object state handlers");
+    it is not the hit points
+  - hit points: +$3E from the table at ($20010) by gid (`$606E`): > 0 hit points,
+    -16..-1 not destroyed by shots, below -16: 2 x value on 16 bits (`$E404`: tank
+    $8060 -> 192, boss body 656); +$78 = half of it (test $15)
   - beh << 2 -> +$1B: behaviour, index in the jump table at `$E51A` (`$E510`)
   - path? (<< 2 -> +$48): when non-zero, the path table is indexed by the record
     param (+$41): `path = path + path[param]` (relative words)
@@ -466,6 +470,49 @@ Type script (`$E372`), first byte = opcode:
     offset dy.w dx.w used by opcode 2)
 - 1 (`$E456`): `01 n` + n scripts, children chained by +$44, same world u/v
 - 2 (`$E49E`): `02 n` + n scripts, children placed at parent screen pos + extra
+  (children come from a second pool, a6+$1CF2, updated by their first part)
+
+### Object state handlers (+$42, table `$CD84`, objects a6+$1CFE, 48 x $80)
+
+All of them start with the camera motion: objects with +$1 bit 0 ("ground") move
+with the floor (screen += a6+$A0E/$A10, u/v recomputed from the screen), the
+others only get u += a6+$A0C (lateral camera): **flying objects do not follow the
+scroll along v** (disc of the demo: v -24 per frame, its velocity). Then `$CDC6`
+(hits), the path (`$F06C`), the behaviour (`$E546`), and the removal ranges:
+- 1 (`$D002`): v in [-$400, $1800), world u in [-$1000, $1000)
+- 2 (`$D276`): v in [-$F00, $2300) (cogs, towers, walkers, ring members)
+- 3 (`$D3B4`, composites: tank $0C, cannons $0F, boss $06): as 1, then each part
+  of the +$44 chain is placed at first part + (+$2A, +$2C) as (v, u), runs its
+  path and behaviour, and keeps its new offset; a part with +$1 bit 3 can be
+  destroyed on its own
+- 5 / 6 (`$D932` / `$DA98`, types $21 / $33 of the $FF gates): a gate pushed
+  sideways by the shots (+$2E), its child slides with it **not ported**
+- 7 / 8 (`$DB62` / `$DC90`, types $23 / $01 $02 of the $FF capsules): a capsule
+  that releases its item when shot; the item gives a weapon (`$AA00`) **not ported**
+- 9 (`$D146`, turrets, ramps, hatches): v in [-$300, $1700)
+
+### $FF formation records (`$E188`)
+
+The record script (+$44) starts with a kind word:
+- 0 (`$E19E`): ring: `count.w radius.w angle.w step.w` then `param.b type.b` per
+  member; member i at centre + (cos, sin)((angle + $80) >> 8) x radius / 256, heading
+  angle + $C000 ($4000 when step < 0), then angle += step. Stage 1: 16 x types
+  $16/$05 (radius $680) and 4 x $2B (radius $100) at pos $864.
+- 4 (`$E24A`): child type (word), offset.l, +$34.w, then the record object becomes
+  the parent type at v/u + 2 words (gates $33 + $21).
+- 8 (`$E2E2`): the record object becomes type $23 and holds a child param.b type.b
+  (capsules with items $01/$02).
+
+Behaviour 4 (`$E5BC` / `$E64A`): frame (and graphic when non-zero) from the table at
++$1C by heading: entry ((+$54 >> 8) & $FC) >> 1, 64 directions.
+
+Records: condition `$E000`: d1 = flags & 3, d2 = flags bits 4-7; bit 15 clear: d1
+<= a6+$A and (d2 = 0 or d2 <= a6+$3); set: d1 = a6+$A and (d2 = 0 or d2 = a6+$3)
+(a6+$A = a6+$3 = 1 in stage 1, MAME). Position (`$E10C`): u & 3 = 0: u = 2(u & ~7)
+- a6+$A1C, v = 16 v; 1: v = 16 v - (a6+$A1A + a6+$A0A) & $FFF0; 2: map coordinates;
+u bit 2: mirrored (u negated, +$75 |= 6) when the player is on the u < 0 side.
+Opcode $2F spawns a record relative to the object (u & 3 = 3, `$E0B6`): u += (object
+u + a6+$A1C) & $FFF0 / 2, v += object v >> 4, then mode 0.
 
 ### Object coordinates (measured in MAME)
 
@@ -519,10 +566,23 @@ where it depends on the player).
   script (+$4E), $31 stop, $32 formation flag op.
 - Trigonometry (`$11438`): (sin, cos) x 256 of the angle byte, quarter-wave table
   at `$11494` (4096 = 1.0).
-- Program counter: every opcode stores the address of the next one in +$4A, but tests
-  and `$FF` jumps do not: when the next opcode yields (`00` waiting, `$24`, `$27`, `$2A 00`,
-  `$2C`), the test runs again next frame (polling loops such as "wait until the player is
-  near").
+- Program counter: most opcodes store the address of the next one in +$4A, but tests,
+  `$FF` and `$20` jumps, `$0E`-`$16`, `$27` (when it continues), `$28` and `$29` do not:
+  when the next opcode yields (`00` waiting, `$24`, `$27`, `$2A 00`, `$2C`), they run
+  again next frame (polling loops such as "wait until the player is near").
+- Skipping (a false test with offset 0) uses the ROM length tables of `$F0D6`
+  (opcodes `$F126`, motion commands `$F11E`, tests `$F7C4`, indexed by the byte &
+  $7F; `$2F` followed by `$FF` at +9: +4): they do not always match what an opcode
+  reads (motion commands are 2 shorter, test $0A 2 shorter, opcode $03 2 shorter).
+- More opcodes: $0E/$0F v or u += b, the other += velocity; $10/$11 velocity +=
+  b then move; $12 accelerate along an angle (both added to v, as the original);
+  $13/$14 v or u +- b towards the player; $15 move towards the player by w / 256
+  (b added to the sine byte); $16 target player; $17/$18 +$43 |= b / &= ~b;
+  $23 +$68 = b; $25 animation by heading (angle x n / 256 + base); $2B +$1 bit 0 =
+  (b = 0); $2F spawn a record; $32 formation flags a6+$5AB0[i] set/add/or/and/eor;
+  $33/$34 +$1 |= / &= b; $35 debris (`$E860`). $28 turns by exactly the step, or not
+  at all when closer (no snap). Tests $11 flags +$0 & param (cleared), $12 +$43 & b =
+  b2, $15 half health, $16 formation flag compare; 9/10 use the floor side limits.
 - Atan2 (`$10FC6`): angle byte of (dv, du), 0 = +v, $40 = +u: octant from the signs
   and the larger component (8 base angles at `$11026`), ratio min/max x 65536 + $40,
   rounded to an index of the table at `$11036` (used by opcode $28).
@@ -542,6 +602,49 @@ Animation scripts (+$22, stepper `$5AC0`): `dur | flag<<8` + frame word, or comm
 `$F000` end, `$F1` jump, `$F2nn` move (v += hi x 16, u += lo x 16, wait nn), `$F3/$F4`
 counted loop, `$F5` call `$EA0A`, `$F6` palette, `$F7` sound (frames 1-based). Discs and saucers only
 spin (12 and 6 frames, one per frame; the disc script starts with one invisible frame); their motion is the path.
+
+### Enemy shots (`$EA0A`, pool a6+$4CFE, update `$ECA6`)
+
+`$EA0A(d0 = type << 8 | count, d1 = offset v.b u.b (x 16), d2 = distance, d3 =
+spread: start angle.b, step.b)`, from opcode 6 and animation `$F5`. Definition =
+(`$2000C`).l + type x 2 + relative word: sound.w, then (D) kind.b, flags.b, speed.b x 4
+(by difficulty a6+$A), acceleration.b, acceleration frames.b, D+8/D+$A, animation
+(relative word at D+$C: graphic.w then a `$5AC0` script), impact animation (D+$E).
+- Kind 4 (`$EA50`, types 0-2): origin = object + offset + (D+8, D+$A); angle = start +
+  atan2 towards the player (`$F774` picks the player).
+- Kind $10 (`$EBF2`, type 7, turrets): origin = object + offset + (cos, sin)(heading &
+  $F8) x (D+$A) / 16; angle = start + heading & $F8.
+- Kinds 8 (`$EB80`, attached sub-object) and $C (`$EBAA`, fixed angle) are not used in
+  stage 1.
+- Each of the `count` shots (at least 1; angle += step): velocity = (cos, sin)(angle) x
+  (speed << 8) / 65536, position = origin + (cos, sin) x distance / 16, +$33 =
+  acceleration frames (speed += acceleration << 8 per frame while > 0).
+- Per frame (`$ED36`): v += vel v, u += vel u + lateral camera motion: **no camera motion
+  along v**, shots keep their screen course. Removed beyond the floor side limits
+  (a6+$A7E per row) or the screen ((v-u)/2 + $300 >= $E00, u+v + $80 >= $1500). Player
+  hit (`$BB46`/`$BD02`): half boxes from the table `$18200` (v.w u.w per graphic: player
+  80/64, shot graphic $37 16/16): -96 < player.v - v < 96, (64+16) ^ $FFF0 = -96 <
+  player.u - u < 80. Collision and limits are tested on alternate slots (`$5AAE` toggles
+  per slot); the port tests both every frame.
+- Stage 1 shooters: turrets $24 (type 7 every 180 frames), saucers $0A param 1 (type 0
+  at frames 21 and 313). Speed at difficulty 1: 38 (2.4 px per frame).
+
+### Lateral camera (checked against MAME frame by frame)
+
+Order per frame: `$66AC` (camera: a6+$A16 = a6+$CE8 << 11, so a6+$A1C = $CE8 / 2;
+a6+$A1A = 16 x scroll position; a6+$A0A/$A0C = per-frame deltas), then the player
+(`$8AA4`: +$64 = u; `$95B2`: stick -> (dv, du) from `$95F2`/`$9602`: 15, or 21
+on diagonals; `$979E`: world u = u + du + $A1C clamped to the floor side limits of
+the row, at most $40 per frame; `$98D2`: v in [$80, $1180]), `$9AB0` (camera follow:
+inside the box x16 = u+v in [$300, $1100], y8 = (v-u)/2 in [-$100, $900] the camera
+accumulator follows u; when the player is ahead of it, the player stops and $CE8
+moves 3 x du until it catches up; outside the box, the excess along u (x - 2 y)
+pushes the player back and moves the camera), `$9968` ($CE8 += +$68).
+Floor side limits: area descriptor + 6 = list `pos.w lo.w hi.w` ($FFxx: scroll speed
+commands), copied ahead into the ring a6+$A7E (rows of 8 pos). Stage 1: -1792..1664
+with a narrower part at pos 2416-2688. Floor image: x = pos + $A1C / 16, row on line 0
+= Y0 - (pos - $A1C / 16) / 2. Reference: `tools-py/vp_camera.py` (573 frames
+identical to a MAME log of the player moving, pushing and catching up).
 
 ### Player ship and shots (measured in MAME)
 

@@ -60,8 +60,50 @@ repeated in `CLAUDE.md` (Architecture decisions).
   spawn with three player positions (102 cases x 600 frames) and writes the state per
   frame; `tools-py/vmt_compare.py` finds it identical to `vp_paths.py`. Cost under Hatari:
   ~780 cycles per object and original frame (~3 % of a tick with 10 enemies).
-- Still open: shot spawns (opcode 6 / `$F5`) reach `vm_spawn_shot`, which does nothing yet;
-  formation flags and stage flags read as 0; difficulty fixed at 1.
+- Still open: formation flags and stage flags read as 0; difficulty fixed at 1.
+
+## 2026-11-21: enemy shots from the original spawner
+- `vm_spawn_shot` (vp.s) follows `$EA0A` for kinds 4 (aimed) and $10 (along the heading)
+  with the definitions read from the ROM copy; shots use the enemy slot layout (32 slots,
+  `eshot_data`) so the animator of `pathvm.i` plays their script; `eshot_frame` follows
+  `$ED36` (no camera motion along v, side and screen limits, player boxes from `$18200`:
+  `VP_HIT_*`). Graphic $37 is a sprite set (`VP_ESHOT`, +4 colour merges at 6 planes).
+- A hit destroys the ship (explosion at the anchor, a life lost, invulnerability) like an
+  air enemy collision. Collision and limits run every frame (the original alternates
+  slots). Sound, impact animations and kinds 8/$C are not handled.
+- Check: counters in a test build (spawns per kind, hits) over a full stage; `VMT.PRG`
+  now records the spawn word + 1 so type 0 shots (saucers $0A/1) are compared too.
+
+## 2026-11-21: player in (v, u), lateral camera of the original
+- The player moves in v/u per original frame like the original (stick table, floor side
+  limits, v range) and the camera follows with `$9AB0` (`tools-py/vp_camera.py`, checked
+  against MAME). The floor view adds the lateral camera (x16 = cam16 + lat16, row16 =
+  16 Y0 - (cam16 - lat16) / 2); objects and shots get u -= delta once per tick; spawns
+  are relative to it. The ring of the pre-shifted floor is built in four directions
+  (window [clo, chi] x [rlo, rhi], 3 cells per tick).
+- Falcon change: the lower edge of the camera box is raised (PL_BOX_Y0) so the ship stays
+  above the HUD band (the original screen has 28 more lines at the bottom).
+- Test variant `VPS.PRG` (`-DSTICKTEST -DINVULN`): scripted stick, invulnerable ship.
+
+## 2026-11-21: composites, $FF rings, original object rules
+- Each op-0 script is a part (kind_table entry, 64 bytes): composites (tank, cannons,
+  boss) are chains of parts (state 3 rule: offsets from the first part), the $FF rings are
+  expanded into one wave entry per member (with its heading). Waves give kind, param,
+  mirror flag and heading; the path start is computed at spawn time from the part.
+- Found on the way and fixed (in `vp_paths.py` and `pathvm.i`, `VMT.PRG` identical on all
+  204 cases): only ground objects follow the scroll along v (flying enemies were 30 %
+  too fast); hit points come from the gid table (the byte used before is the state
+  handler: turrets had 9 hits instead of 3); record conditions (difficulty 1 records were
+  dropped, difficulty 0 exact ones kept); u & 3 = 1 records and the bit 2 mirror; skip
+  lengths from the ROM tables; pc not stored by $20/$27/$28/$29; $28 without snap;
+  opcodes $0E-$18, $23, $25, $2B, $2F, $32-$35 and tests $11, $12, $15, $16; animation
+  frames are the low byte of the frame word; removal by the ranges of the state handlers
+  (instead of "left the screen").
+- Enemy shots of kind $C (tank, boss: angle given by the script). Contact with the ship
+  destroys only one-hit enemies. The stage does not loop while the boss lives.
+- Not handled yet: the $FF gates (states 5/6) and item capsules (states 7/8, they need
+  the weapon system), records relative to the player, the entry invulnerability. The
+  extra palettes cost colours: 138 merges at 6 planes (88 before).
 
 ## 2026-11-21: 6 planes, opaque HUD band at the bottom
 - Context: with the stage 1 object graphics, 22 palettes (145 distinct colours) must share

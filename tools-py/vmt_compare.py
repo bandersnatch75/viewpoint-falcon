@@ -3,7 +3,7 @@
 
 Cases: build/data/vmt_cases.json (written by make_vp.py).  Per original frame
 the Falcon writes v, u, vel_v, vel_u, frame field (1-based, 0 none) and the
-first shot spawn word (0 none).  Prints the first difference of each case.
+first shot spawn word + 1 (0 none).  Prints the first difference of each case.
 
 Usage: vmt_compare.py [VMT.OUT]
 """
@@ -24,8 +24,9 @@ def s16(w):
     return w - 0x10000 if w & 0x8000 else w
 
 
-def expected(p, c):
-    o = vp_paths.make_object(p, c["type"], c["param"], (c["pv"], c["pu"]), (c["u"], c["v"]))
+def expected(p, c, limits):
+    o = vp_paths.make_object(p, c["type"], c["param"], (c["pv"], c["pu"]), (c["u"], c["v"]),
+                             c["angle"], c["script"], limits, c["pos16"])
     rows = []
     for f in range(c["frames"]):
         o.frame = f
@@ -33,7 +34,7 @@ def expected(p, c):
         vp_paths.frame_step(o, True)
         sp = [e for e in o.events[n:] if e[1] in ("spawn", "anim-spawn")]
         rows.append((s16(o.v), s16(o.u), s16(o.vel_v), s16(o.vel_u), o.shown_frame() + 1,
-                     s16(sp[0][2][0]) if sp else 0))
+                     s16(sp[0][2][0] + 1) if sp else 0))
     return rows
 
 
@@ -42,15 +43,17 @@ def main():
     cases = json.load(open(os.path.join(ROOT, "build", "data", "vmt_cases.json")))
     data = open(out, "rb").read()
     p = vp_waves.load_prom()
+    import vp_camera
+    limits = vp_camera.area_limits(p, 1)
     pos, bad = 0, 0
     names = ("v", "u", "vel_v", "vel_u", "field", "spawn")
     for i, c in enumerate(cases):
-        exp = expected(p, c)
+        exp = expected(p, c, limits)
         for f, e in enumerate(exp):
             got = struct.unpack_from(">6h", data, pos + f * 12)
             if tuple(got) != e:
                 diff = ", ".join(f"{n} {g} != {x}" for n, g, x in zip(names, got, e) if g != x)
-                print(f"case {i} type {c['type']:#04x}/{c['param']} player {c['pv']},{c['pu']}: "
+                print(f"case {i} kind {c['kind']} type {c['type']:#04x}/{c['param']} player {c['pv']},{c['pu']}: "
                       f"frame {f}: {diff}")
                 bad += 1
                 break

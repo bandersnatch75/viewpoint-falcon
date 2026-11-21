@@ -23,6 +23,18 @@ TRIG = 0x11494
 ATAN = 0x11036                      # $10FC6: ratio table; base angles at ATAN - 16
 CAMERA_DV = 8                       # a6+$CF0 = $8000: 0.5 px per frame along v
 DIFFICULTY = 1                      # a6+$A during stage 1 (measured in MAME)
+LEN_OPS, LEN_CMDS, LEN_TESTS = 0xF126, 0xF11E, 0xF7C4   # skip length tables
+FORM_FLAGS = [0] * 256              # formation flags a6+$5AB0 (shared by the objects)
+
+
+def limits_at(limits, pos):
+    """(lo, hi) of world u for the floor row at pos (rounded down to 8)."""
+    pos &= ~7
+    lo, hi = -0x4000, 0x3FFF
+    for p, l, h in limits:
+        if p <= pos:
+            lo, hi = l, h
+    return lo, hi
 
 
 def s8(b):
@@ -65,6 +77,8 @@ class Obj:
         self.t6a = 0
         self.vars = [0] * 8     # +$76
         self.player_v, self.player_u = player_vu
+        self.limits = []            # floor side limits [(pos, lo, hi)] (a6+$A7E)
+        self.pos16 = 0              # camera a6+$A1A (16 x scroll position)
         self.events = []
         self.frame = 0
         self.c68 = 0
@@ -78,12 +92,17 @@ class Obj:
         self.field = 0              # displayed frame field (1-based, 0 = none)
         self.flags0 = 0             # object flags (+$0): bit 0 = animation ended
         self.dir_frame = None       # directional animation entry (negative frame)
+        self.f43 = 0                # object byte +$43 (a6+$5AAA while it runs)
+        self.hp = 1                 # +$3E (constant here: no hits)
+        self.t78 = 0                # +$78: half-health threshold
+        self.form = FORM_FLAGS      # formation flags a6+$5AB0 (shared)
 
     # -- animation ($5AC0) and behaviours ($E51A / $E54C) --
     def init_script(self, s):
         self.beh = self.b(s + 5)
         self.anim_tab = struct.unpack_from(">I", self.p, s + 8)[0] & 0xFFFFFF
         self.field = self.b(s + 2)
+        self.flags1 = self.b(s + 7) & 0x1F     # +$1: bit 0 = moves with the floor
         if self.beh in (6, 0x0A):
             self.set_anim(self.field)
         elif self.beh == 1:
@@ -100,6 +119,7 @@ class Obj:
             self.flags0 &= 0xDE
         else:
             self.dir_frame = idx
+            self.flags0 |= 0x20
 
     def _fetch_loop(self, depth=0):
         a = self.anim_ptr
@@ -173,28 +193,33 @@ class Obj:
     def beh_update(self):
         if self.beh in (None, 0):
             return
+        if self.beh == 4:                   # $E64A: frame by heading (64 directions)
+            idx = ((self.angle >> 8) & 0xFC) >> 1
+            self.field = self.b(self.anim_tab + idx + 1)
+            self.dir_frame = None
+            return
         c, f, d1 = self.anim_tick()
         if self.beh == 1:
             if f and not c:
-                self.field = f
+                self.field = f & 0xFF           # move.b d0,$3(a0)
         elif self.beh == 6:
             if c:
                 if f:
-                    self.field = f
+                    self.field = f & 0xFF
                 self.apply_move(d1)
             elif f:
-                self.field = f
+                self.field = f & 0xFF
         elif self.beh == 0x0A:
             if c:
                 if f:
                     self.dir_frame = f if f < 0 else None
                     if f > 0:
-                        self.field = f
+                        self.field = f & 0xFF
                 self.apply_move(d1)
             elif f:
                 self.dir_frame = f if f < 0 else None
                 if f > 0:
-                    self.field = f
+                    self.field = f & 0xFF
 
     def shown_frame(self):
         """0-based graphic frame displayed now, or -1."""
@@ -244,6 +269,17 @@ class Obj:
         base = s16(self.w(ATAN - 16 + d3))
         d0 = (base - t) if base < 0 else (base + t)
         return ((d0 & 0xFFF) >> 4) & 0xFF
+
+    def mirror_angle(self, d0):
+        """$FA5A: angle byte mirrored by +$75 bits 0-1."""
+        m = self.mirror & 3
+        if m == 1:
+            d0 = -(d0 + 0x40) - 0x80
+        elif m == 2:
+            d0 = -d0
+        elif m == 3:
+            d0 = d0 + 0x80
+        return d0 & 0xFF
 
     def sincos(self, ang):
         """$11438: (sin, cos) x 256 of the angle byte."""
@@ -452,16 +488,20 @@ class Obj:
             r = w()
             d = (pv - self.v) ** 2 + (pu - self.u) ** 2
             return d <= r * r, a + 2
-        if n in (9, 10):                    # near the side limits of the floor (default
-            lo, hi = -0x600, 0x700          # bounds; the per-row table a6+$A7E is not used)
-            lim = w()
+        if n in (9, 10):                    # near the floor side limits ($F8F4 / $F938):
+            lim = w()                       # row a6+$A7E, or -$600..$700 from v >= $1400
+            if s16(self.v) < 0x1400:
+                lo, hi = limits_at(self.limits, (s16(self.v) + self.pos16) >> 4)
+            else:
+                lo, hi = -0x600, 0x700
+            u = self.u                      # (+ a6+$A1C: lateral camera 0 here)
             if n == 10 and self.vel_u:
                 if self.vel_u > 0:
-                    return hi - self.u <= lim, a + 2
-                return self.u - lo <= -lim, a + 2
-            if self.u >= 0 and hi - self.u <= lim:
+                    return hi - u <= lim, a + 2
+                return u - lo <= -lim, a + 2
+            if (n == 10 or u >= 0) and hi - u <= lim:
                 return True, a + 2
-            return self.u - lo <= lim, a + 2
+            return u - lo <= lim, a + 2
         if n == 11:
             return True, a
         if n in (12, 13):
@@ -472,37 +512,44 @@ class Obj:
             return DIFFICULTY >= prm, a
         if n == 0x10:
             return True, a
-        if n == 0x11:                       # object event flags (hit...): none here
-            return False, a
-        if n == 0x12:
-            return False, a + 2
+        if n == 0x11:                       # object flags +$0 & param, cleared when set
+            r = (self.flags0 & prm) != 0
+            if r:
+                self.flags0 &= (~prm | 0xF0) & 0xFF
+            return r, a
+        if n == 0x12:                       # +$43 & b == b2
+            return (self.f43 & self.b(a)) == self.b(a + 1), a + 2
         if n == 0x13:
             return self.vars[s8(prm) & 7] == self.b(a + 1), a + 2
         if n == 0x14:
             return self.vars[s8(prm) & 7] < self.b(a + 1), a + 2
-        if n == 0x16:                       # formation flag compare
-            return False, a + 2
+        if n == 0x15:                       # +$78 >= hp: half-health trigger
+            if self.hp and self.t78 >= self.hp:
+                self.t78 >>= 1
+                return True, a
+            return False, a
+        if n == 0x16:                       # formation flag a6+$5AB0[b] compare
+            v, f = self.b(a + 1), self.form[self.b(a)]
+            k = prm & 0xFF
+            r = v >= f if k == 0 else v == f if k == 4 else (v & f) != 0
+            return r, a + 2
         if n == 0x17:                       # global stage flags a6+$5B30
             return False, a + 2             # no stage flag set here
         raise PathError(f"test {n:#x} at ${a - 2:06X}")
 
-    TEST_EXTRA = {0: 2, 1: 2, 2: 2, 3: 2, 4: 2, 5: 0, 6: 2, 7: 2, 8: 2, 9: 2, 10: 2,
-                  11: 0, 12: 0, 13: 0, 0x0E: 0, 0x0F: 0,
-                  0x10: 0, 0x11: 0, 0x12: 2, 0x13: 2, 0x14: 2, 0x16: 2, 0x17: 2}
-
     def insn_len(self, a):
+        """Skip length of the instruction at a: the ROM tables of $F0D6 (opcodes
+        $F126, motion commands $F11E, tests $F7C4; $2F followed by $FF at +9:
+        +4).  They do not always match the bytes an opcode reads."""
         op = self.b(a)
-        if op == 0xFF:
-            return 4
         if op & 0x80:
-            extra = self.TEST_EXTRA.get(op & 0x3F)
-            return None if extra is None else 4 + extra
+            return self.b(LEN_TESTS + (op & 0x7F))
         if op == 0:
-            return {0: 2, 1: 8, 2: 8, 3: 12, 4: 12, 5: 14, 6: 14}.get(self.b(a + 1))
-        return {1: 2, 2: 2, 3: 4, 5: 2, 6: 10, 7: 2, 0x19: 2, 0x20: 4, 0x21: 4, 0x22: 1,
-                0x24: 2, 0x26: 2, 0x27: 4,
-                0x28: 2, 0x29: 2, 0x2A: 2, 0x2B: 2, 0x2C: 2, 0x2D: 4, 0x2E: 4,
-                0x2F: 2, 0x30: 6, 0x31: 2, 0x32: 4}.get(op)
+            return self.b(LEN_CMDS + (self.b(a + 1) & 0x7F))
+        n = self.b(LEN_OPS + op)
+        if op == 0x2F and self.b(a + 9) == 0xFF:
+            n += 4
+        return n
 
     # -- one frame ($F06C) --
     def tick(self):
@@ -568,6 +615,66 @@ class Obj:
             elif op == 7:
                 self.pc = a + 1
                 return self.step()
+            elif 0x0E <= op <= 0x16:        # immediate moves (pc not stored)
+                m = self.mirror
+                b = s8(self.b(a))
+                if op == 0x0E:
+                    self.v += -b if m & 1 else b
+                    self.u += self.vel_u
+                    a += 1
+                elif op == 0x0F:
+                    self.u += -b if m & 2 else b
+                    self.v += self.vel_v
+                    a += 1
+                elif op == 0x10:
+                    self.vel_v = s16(self.vel_v + (-b if m & 1 else b))
+                    self.v += self.vel_v
+                    self.u += self.vel_u
+                    a += 1
+                elif op == 0x11:
+                    self.vel_u = s16(self.vel_u + (-b if m & 2 else b))
+                    self.v += self.vel_v
+                    self.u += self.vel_u
+                    a += 1
+                elif op == 0x12:            # accelerate along an angle (both on v)
+                    ang = self.mirror_angle(b)
+                    sn, cs = self.sincos(ang)
+                    w = s16(self.w(a + 1))
+                    self.vel_v = s16(self.vel_v + ((cs * w) >> 16))
+                    self.vel_u = s16(self.vel_u + ((sn * w) >> 16))
+                    self.v += self.vel_v + self.vel_u
+                    a += 3
+                elif op == 0x13:
+                    self.v += b if self.player_v >= self.v else -b
+                    a += 1
+                elif op == 0x14:
+                    self.u += b if self.player_u >= self.u else -b
+                    a += 1
+                elif op == 0x15:
+                    ang = self.atan2(self.player_v - self.v, self.player_u - self.u)
+                    sn, cs = self.sincos(ang)
+                    sn = s16((sn & 0xFF00) | ((sn + self.b(a)) & 0xFF))   # add.b to sin
+                    w = s16(self.w(a + 1))
+                    self.v += (cs * w) >> 8
+                    self.u += (sn * w) >> 8
+                    a += 3
+                else:                       # $16: target player (one player game)
+                    a += 1
+                continue
+            elif op == 0x17:                # +$43 |= b
+                self.f43 |= self.b(a)
+                a += 1
+            elif op == 0x18:                # +$43 &= ~b
+                self.f43 &= ~self.b(a) & 0xFF
+                a += 1
+            elif op == 0x23:                # +$68 = b (no yield)
+                self.c68 = self.b(a)
+                a += 1
+            elif op == 0x25:                # animation by heading: angle x n / 256 + base
+                n = s8(self.b(a)) & 0xFFFF
+                idx = (((self.angle >> 8) << 8) * n) >> 16
+                self.set_anim(s16(idx + self.w(a + 1)))
+                a += 3
             elif op == 0x19:
                 d1 = self.b(a)
                 a += 1
@@ -575,8 +682,9 @@ class Obj:
                     self.mirror &= 0xF8
                 else:
                     self.mirror ^= d1
-            elif op == 0x20:                # goto
+            elif op == 0x20:                # goto (pc not stored, like tests)
                 a = a + 1 + s16(self.w(a + 1))
+                continue
             elif op == 0x21:                # gosub (3 levels, +$6C/+$6E)
                 off = s16(self.w(a + 1))
                 if len(self.stack) >= 3:
@@ -606,32 +714,38 @@ class Obj:
                 m, v = self.b(a + 1), self.b(a + 2)
                 if (self.flags0 & m & 15) == (v & 15):
                     a += 3
-                else:
-                    return self.step()
+                    continue                # (pc not stored)
+                return self.step()
             elif op == 0x28:
                 lim = self.b(a)
                 a += 1
                 want = self.atan2(self.player_v - self.v, self.player_u - self.u)
                 cur = self.angle >> 8
-                if lim == 0:
+                if lim == 0:                # $F62E: a full step, none when closer
                     cur = want
                 else:
                     diff = s8(want - cur)
                     if diff > 0:
-                        cur = cur + min(diff, lim)
+                        cur = cur + lim if s8(want - cur - lim) >= 0 else cur
                     elif diff < 0:
-                        cur = cur - min(-diff, lim)
+                        cur = cur - lim if s8(want - cur + lim) < 0 else cur
                 self.angle = ((cur & 0xFF) << 8) | (self.angle & 0xFF)
+                continue                    # (pc not stored)
             elif op == 0x29:
                 self.count = 1
                 a += 1
+                continue                    # (pc not stored)
             elif op == 0x2A:
                 t = self.b(a)
                 a += 1
                 if t:
                     self.pc = a
                 return self.step()
-            elif op == 0x2B:
+            elif op == 0x2B:                # +$1 bit 0 (moves with the floor) = (b == 0)
+                if self.b(a):
+                    self.flags1 &= 0xFE
+                else:
+                    self.flags1 |= 1
                 a += 1
             elif op == 0x2C:
                 if self.running:
@@ -650,15 +764,30 @@ class Obj:
                 v = s8(self.b(a)) & 7
                 self.vars[v] = (self.vars[v] + self.w(a + 1)) & 0xFF
                 a += 3
-            elif op == 0x2F:
-                a += 1
+            elif op == 0x2F:                # $DFCE: spawn the record (8 bytes) later
+                self.events.append((self.frame, "record", a + 1))
+                a += 9
+                if self.b(a - 1) == 0xFF:
+                    a += 2
             elif op == 0x30:
                 a += 5
             elif op == 0x31:
                 self.pc = a + 1
                 return None
-            elif op == 0x32:
+            elif op == 0x32:                # formation flag op: set, add, or, and, eor
+                k, i, v = self.b(a), self.b(a + 1), self.b(a + 2)
+                f = self.form
+                f[i] = {0: v, 4: f[i] + v, 8: f[i] | v, 12: f[i] & v, 16: f[i] ^ v}.get(k, f[i]) & 0xFF
                 a += 3
+            elif op == 0x33:                # +$1 |= b
+                self.flags1 |= self.b(a)
+                a += 1
+            elif op == 0x34:                # +$1 &= b
+                self.flags1 &= self.b(a)
+                a += 1
+            elif op == 0x35:                # $E860: debris / explosion of the graphic
+                self.events.append((self.frame, "debris", 0))
+                a += 1
             else:
                 raise PathError(f"opcode {op:#04x} at ${a - 1:06X}")
             self.pc = a
@@ -676,30 +805,63 @@ def path_addr(p, typ, param):
     return path
 
 
-def make_object(p, typ, param, player_vu=(1296, 1264), start=(0, 0)):
-    """Object of type typ (path param), as spawned at camera-relative (u, v)."""
-    s = vp_waves.type_script(p, typ)
-    has_path = p[s + 6] or (struct.unpack_from(">I", p, s + 12)[0] & 0xFFFFFF) != 0xFFFFFF
-    o = Obj(p, path_addr(p, typ, param) if has_path else 0, player_vu)
-    o.has_path = has_path
+def script_hp(p, s):
+    """Hit points of an op-0 script ($606E / $E404), 0 = not destroyed."""
+    g = p[s + 1]
+    g = g - 256 if g & 0x80 else g
+    hp = struct.unpack_from(">h", p, struct.unpack_from(">I", p, 0x20010)[0] + 2 * g)[0]
+    if hp < -16:
+        hp = (2 * hp) & 0xFFFF
+        hp = 0xFFE0 if hp >= 0xFFF0 else hp
+        hp = hp if hp < 0x8000 else 0
+    return max(0, min(hp, 0x7FFF))
+
+
+def script_path(p, s, param):
+    """Start of the path of the op-0 script s for the record param (0 = none)."""
+    path = struct.unpack_from(">I", p, s + 12)[0] & 0xFFFFFF
+    if p[s + 6]:
+        a = path + param * 2
+        return a + struct.unpack_from(">h", p, a)[0]
+    return 0 if path == 0xFFFFFF else path
+
+
+def make_object(p, typ, param, player_vu=(1296, 1264), start=(0, 0), angle=0, script=None,
+                limits=(), pos16=0):
+    """Object of type typ (path param), as spawned at camera-relative (u, v).
+
+    script: address of the op-0 script (a part of a composite type) instead
+    of the type's own script."""
+    s = vp_waves.type_script(p, typ) if script is None else script
+    pc = script_path(p, s, param)
+    o = Obj(p, pc, player_vu)
+    o.has_path = pc != 0
     o.u, o.v = start
+    o.limits, o.pos16 = list(limits), pos16
+    FORM_FLAGS[:] = [0] * 256
+    o.hp = script_hp(p, s)
+    o.t78 = o.hp >> 1
     o.init_script(s)
+    o.angle = angle & 0xFFFF
     return o
 
 
 def frame_step(o, drift=True):
-    """One original frame: behaviour, path, then the camera motion."""
+    """One original frame: behaviour, path, then the camera motion (objects
+    flagged +$1 bit 0 move with the floor; the others only follow the lateral
+    camera, not modelled here)."""
+    o.pos16 += CAMERA_DV                # $66AC: the camera moves first
     o.beh_update()
     if o.has_path:
         o.tick()
-    if drift:
+    if drift and o.flags1 & 1:
         o.v -= CAMERA_DV
 
 
 def simulate(p, typ, param, frames, player_vu=(1328, 1232), with_frames=False,
-             start=(0, 0), drift=False):
+             start=(0, 0), drift=False, angle=0, script=None, limits=(), pos16=0):
     """[(v, u, vel_v, vel_u[, frame])] per frame after its update."""
-    o = make_object(p, typ, param, player_vu, start)
+    o = make_object(p, typ, param, player_vu, start, angle, script, limits, pos16)
     out = []
     for f in range(frames):
         o.frame = f

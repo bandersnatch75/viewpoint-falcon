@@ -26,6 +26,15 @@ SHOT_SPAWN_X	equ	VP_SHIP_AX+8	; from the ship box (orig: ship anchor + 8,-4 px)
 SHOT_SPAWN_Y	equ	VP_SHIP_AY-4
 SHOT_IMPACT	equ	18		; original frames of the impact (frames 2-7, 3 each)
 PROJ_COOL	equ	12		; ticks between shots (orig 14 at 59Hz)
+PL_V0		equ	1280		; player start v (u = 0), measured in MAME
+PL_V_MIN	equ	$80		; player v range ($98D2)
+PL_V_MAX	equ	$1180
+PL_LIMIT_STEP	equ	$40		; floor side limits: at most $40 per frame
+PL_BOX_X0	equ	$300		; camera box ($9AB0): x16 = u+v
+PL_BOX_X1	equ	$1100
+PL_BOX_Y0	equ	(VP_SCREEN_Y0+12-PLAY_H)*16	; y8 = (v-u)/2; orig -$100, raised
+PL_BOX_Y1	equ	$900		; so the ship stays above the HUD band
+ESHOT_MAX	equ	32		; enemy shot slots (orig pool a6+$4CFE, 32 x $40)
 PROJ_ENTRY	equ	6		; x.w y.w (anchor), state.w (0 free, -1 flying, n impact)
 
 TILT_MAX	equ	1024		; ship roll (orig +$46)
@@ -33,10 +42,9 @@ TILT_ACCEL	equ	4		; per original frame: 4 x lateral speed
 TILT_DECAY	equ	32		; per original frame without lateral move
 SHIP_DU		equ	15		; orig lateral speed per frame (21 on diagonals)
 
-ENEMY_MAX	equ	24		; slot layout: E_* in pathvm.i
-; kind_table entry (generated, vpkinds.i, 32 bytes): set.l, box x y w h (from the
-; anchor), class (0 air, 1 ground, 2 scenery), hit points, animation table.l
-; (ROM address, 0 none), behaviour.b, initial frame field.b
+ENEMY_MAX	equ	40		; slot layout: E_* in pathvm.i
+; kind_table entry (generated, vpkinds.i, 64 bytes): one per op-0 script part,
+; see KT_* below
 KT_SET		equ	0
 KT_BX		equ	4
 KT_BY		equ	6
@@ -44,17 +52,30 @@ KT_BW		equ	8
 KT_BH		equ	10
 KT_CLASS	equ	12
 KT_HP		equ	14
-KT_ATAB		equ	16
-KT_BEH		equ	20
-KT_FIELD	equ	21
-KT_SHIFT	equ	5
+KT_ATAB		equ	16		; animation table (ROM address, 0 none)
+KT_BEH		equ	20		; behaviour (+$1B / 4)
+KT_FIELD	equ	21		; frame field at the start (+$3)
+KT_PATH		equ	22		; path (ROM address, 0 none)
+KT_PIDX		equ	26		; path table indexed by the record param
+KT_FLAGS	equ	27		; object flags (+$1)
+KT_NEXT		equ	28		; next part of a composite (-1 none)
+KT_OFFV		equ	30		; its offset v, u from the first part
+KT_OFFU		equ	32
+KT_STATE	equ	34		; state handler (+$42 / 4)
+KT_UCHK		equ	35		; removal: world u range checked
+KT_VMIN		equ	36		; removal: v range
+KT_VMAX		equ	38
+KT_NFR		equ	40		; frames of the graphic (set size)
+KT_SHIFT	equ	6		; 64 bytes per kind
 KIND_GROUND	equ	1
 KIND_SCENERY	equ	2
-ENEMY_LIFE	equ	3000		; ticks before a slot is reclaimed anyway
 NG_RATE		equ	59185		; original frames per 1000 s (59.185 Hz)
 CAMERA_DV	equ	8		; camera moves +8 v units per original frame
 HIT_MARGIN	equ	4		; shot centre may miss the sprite box by this much
-WAVE_ENTRY	equ	12		; tick.w u.w v.w kind.w path.l (generated, VP_WAVES)
+WAVE_ENTRY	equ	16		; tick.w u.w v.w kind.w param.w flags.w angle.w pad.w (VP_WAVES)
+WF_MIRROR	equ	0		; wave flag: record u bit 2 (mirrored on the player side)
+REC_A		equ	1		; record conditions: a6+$A (difficulty), a6+$3 (MAME)
+REC_3		equ	1
 WAVE_PAUSE	equ	250		; ticks after the last spawn before the stage loops
 
 EXPL_MAX	equ	8
@@ -72,7 +93,7 @@ CHARGE_TIME	equ	64		; charge shot threshold (orig 75 at 59Hz)
 FLOOR_LINE	equ	52*16		; ring line: 32 groups + 20 repeated (copies stay contiguous)
 FLOOR_SHIFT	equ	FLOOR_LINE*256	; one pre-shifted ring buffer (256 lines)
 FLOOR_TILE	equ	16*VP_NPLANES*2	; bytes per floor tile (planes only)
-FLOOR_BUDGET	equ	2		; floor cells built per tick while scrolling
+FLOOR_BUDGET	equ	3		; floor cells built per tick while scrolling
 PLAY_H		equ	184		; lines 0-183: game; 184-199: opaque HUD band
 HUD_Y		equ	189
 
@@ -133,8 +154,8 @@ main:
 	clr.l	cur_page
 	bsr	set_palette
 	ifd	RENDER_MODE
-	move.w	#VP_PL_OX,player_x
-	move.w	#VP_PL_OY,player_y
+	move.w	#PL_V0,pl_v		; player start (measured in MAME)
+	clr.w	pl_u
 	move.l	buffer,d0
 	add.l	#VP_FLOOR_MAP,d0
 	move.l	d0,floor_map_ptr
@@ -239,6 +260,17 @@ logic:
 	else
 	bsr	controls_read
 	endc
+	ifd	STICKTEST
+	move.l	tick,d1			; scripted stick (test of the camera)
+	lea	stick_script,a1
+.sts:	cmp.w	(a1),d1
+	blo.s	.stg
+	addq.l	#4,a1
+	bra.s	.sts
+.stg:	move.w	2(a1),d1
+	and.w	#$FFF0,d0
+	or.w	d1,d0
+	endc
 .cmd:
 	tst.b	keys+KEY_ESC
 	beq.s	.noesc
@@ -320,45 +352,65 @@ logic:
 	sub.w	d2,d3			; base + 2 - anim/4
 .tlfix:	move.w	d3,ship_frame
 
-	; --- Player movement + auto-scroll (RENDER_MODE) ---
-	btst	#JOY_RIGHT,d0
-	beq.s	.pnr
-	addq.w	#PLAYER_SPEED,player_x
-.pnr:	btst	#JOY_LEFT,d0
-	beq.s	.pnl
-	subq.w	#PLAYER_SPEED,player_x
-.pnl:	btst	#JOY_UP,d0
-	beq.s	.pnu
-	subq.w	#PLAYER_SPEED,player_y
-.pnu:	btst	#JOY_DOWN,d0
-	beq.s	.pnd
-	addq.w	#PLAYER_SPEED,player_y
-.pnd:
-	; Clamp player to screen (ship is ~80x64 tiles)
-	tst.w	player_x
-	bge.s	.pxok
-	clr.w	player_x
-.pxok:	cmp.w	#SCR_W-80,player_x
-	ble.s	.pxok2
-	move.w	#SCR_W-80,player_x
-.pxok2:	tst.w	player_y
-	bge.s	.pyok
-	clr.w	player_y
-.pyok:	cmp.w	#PLAY_H-48,player_y
-	ble.s	.pyok2
-	move.w	#PLAY_H-48,player_y
-.pyok2:
-	; Camera: scroll position in 1/16 px, +8 per original frame (a6+$A12); the
-	; floor image is at x = pos, row Y0 - pos/2 on line 0 (calibrated in MAME)
-	move.w	ng_frames,d2
-	ext.l	d2
-	lsl.l	#3,d2
-	add.l	d2,cam16
-	move.l	d0,-(sp)		; (d0: controls, still needed by the fire button)
-	bsr	floor_view
+	; --- Player motion and camera, per original frame (tools-py/vp_camera.py) ---
+	move.w	lat16,lat_tick		; lateral camera at the start of the tick
+	moveq	#0,d2			; stick -> index in pl_stick ($95F2 / $9602)
+	btst	#JOY_UP,d0
+	beq.s	.su
+	bset	#0,d2
+.su:	btst	#JOY_DOWN,d0
+	beq.s	.sd
+	bset	#1,d2
+.sd:	btst	#JOY_LEFT,d0
+	beq.s	.sl
+	bset	#2,d2
+.sl:	btst	#JOY_RIGHT,d0
+	beq.s	.sr
+	bset	#3,d2
+.sr:	lea	pl_stick_idx,a1
+	move.b	(a1,d2.w),d2
+	lea	pl_stick,a1
+	movem.w	(a1,d2.w),d6-d7		; d6 = dv, d7 = du
+	move.l	d0,-(sp)
+	move.w	ng_frames,d4
+	bra	.plin
+.plfr:	bsr	player_frame
+.plin:	dbra	d4,.plfr
+	move.w	pl_u,d2			; ship anchor X = (u+v)/16, Y = Y0 - (v-u)/32
+	move.w	pl_v,d3
+	move.w	d3,vm_pv
+	move.w	d2,vm_pu
+	move.w	d3,d4
+	add.w	d2,d4
+	asr.w	#4,d4
+	sub.w	#VP_SHIP_AX,d4
+	move.w	d4,player_x
+	sub.w	d2,d3
+	asr.w	#1,d3
+	neg.w	d3
+	add.w	#VP_SCREEN_Y0*16,d3
+	asr.w	#4,d3
+	sub.w	#VP_SHIP_AY,d3
+	move.w	d3,player_y
+	; objects follow the lateral camera (u += a6+$A0C each frame)
+	move.w	lat_tick,d2
+	sub.w	lat16,d2
+	beq.s	.nolat
+	lea	enemy_data,a1
+	moveq	#ENEMY_MAX-1,d3
+.latc:	add.w	d2,E_U(a1)
+	lea	ENEMY_ENTRY(a1),a1
+	dbra	d3,.latc
+	lea	eshot_data,a1
+	moveq	#ESHOT_MAX-1,d3
+.lats:	add.w	d2,E_U(a1)
+	lea	ENEMY_ENTRY(a1),a1
+	dbra	d3,.lats
+.nolat:	bsr	floor_view
 	move.l	d3,cam_fy16
-	move.l	(sp)+,d0
+	move.l	d2,cam_fx16
 	bsr	floor_update
+	move.l	(sp)+,d0		; (d0: controls, still needed by the fire button)
 	; --- Projectile logic ---
 	; Shots fly along +v (isometric forward); after a hit they play the impact
 	lea	proj_data,a0
@@ -412,42 +464,68 @@ logic:
 	; --- Enemy logic ---
 	move.w	ng_frames,d5
 
-	; Player (v, u) for the path tests: inverse of the anchor projection,
-	; v = 8 X + 16 (Y0 - Y), u = 8 X - 16 (Y0 - Y)
-	move.w	player_x,d2
-	add.w	#VP_SHIP_AX,d2
-	lsl.w	#3,d2
-	move.w	#VP_SCREEN_Y0-VP_SHIP_AY,d3
-	sub.w	player_y,d3
-	lsl.w	#4,d3
-	move.w	d2,d4
-	add.w	d3,d4
-	move.w	d4,vm_pv
-	sub.w	d3,d2
-	move.w	d2,vm_pu
-
-	; Run each enemy's original scripts (behaviour, path) once per original frame
+	; Run the objects once per original frame: each first part, then its parts
+	; (composites, state 3 $D3B4: parts kept at an offset from the first part)
 	lea	enemy_data,a0
 	moveq	#ENEMY_MAX-1,d1
 .emov:	tst.w	E_ACT(a0)
 	beq	.enxt
+	tst.l	E_PARENT(a0)
+	bne	.enxt
 	move.w	d5,d3
 	bra.s	.ein
 .estp:	bsr	vm_frame
+	tst.l	E_CHILD(a0)
+	beq.s	.ein
+	bsr	run_parts
 .ein:	dbra	d3,.estp
-	bsr	vm_shown		; frame field (1-based) -> set index ($FF none)
-	subq.b	#1,d0
-	move.b	d0,E_FRAME(a0)
-
-	; screen anchor X = (u+v)/16, Y = Y0 - (v-u)/32, rounded relative to the
-	; floor camera ((pos16 + floor16) / 16 - floor16 / 16): a still object keeps
-	; the same offset in pixels from the floor
+	move.w	E_KIND(a0),d2		; removal ($CF62): v range of the state handler,
+	lsl.w	#KT_SHIFT,d2		; world u in -$1000..$1000 (states 1, 3)
+	lea	kind_table,a2
+	add.w	d2,a2
+	move.w	E_V(a0),d2
+	cmp.w	KT_VMIN(a2),d2
+	blt.s	.ekill
+	cmp.w	KT_VMAX(a2),d2
+	bge.s	.ekill
+	tst.b	KT_UCHK(a2)
+	beq.s	.enxt
 	move.w	E_U(a0),d2
+	add.w	lat16,d2
+	cmp.w	#-$1000,d2
+	blt.s	.ekill
+	cmp.w	#$1000,d2
+	blt.s	.enxt
+.ekill:	bsr	kill_chain
+.enxt:	lea	ENEMY_ENTRY(a0),a0
+	dbra	d1,.emov
+
+	; Display of every part: frame (set index; frames outside the graphic keep
+	; the last one) and anchor X = (u+v)/16, Y = Y0 - (v-u)/32, rounded relative
+	; to the floor camera ((pos16 + floor16) / 16 - floor16 / 16): a still object
+	; keeps the same offset in pixels from the floor
+	lea	enemy_data,a0
+	moveq	#ENEMY_MAX-1,d1
+.edsp:	tst.w	E_ACT(a0)
+	beq	.ednx
+	move.w	E_KIND(a0),d2
+	lsl.w	#KT_SHIFT,d2
+	lea	kind_table,a2
+	add.w	d2,a2
+	bsr	vm_shown		; frame field (1-based, 0 none)
+	subq.w	#1,d0
+	bmi.s	.enof
+	cmp.w	KT_NFR(a2),d0
+	bhs.s	.epos
+	move.b	d0,E_FRAME(a0)
+	bra.s	.epos
+.enof:	st	E_FRAME(a0)
+.epos:	move.w	E_U(a0),d2
 	move.w	E_V(a0),d3
 	move.w	d3,d4
 	add.w	d2,d4			; x16 = u+v
 	ext.l	d4
-	move.l	cam16,d6
+	move.l	cam_fx16,d6
 	add.l	d6,d4
 	asr.l	#4,d4
 	asr.l	#4,d6
@@ -464,77 +542,33 @@ logic:
 	sub.l	d6,d3
 	move.w	d4,E_X(a0)
 	move.w	d3,E_Y(a0)
-	; mark seen once its box is on screen; reclaim once it has left (or too old)
-	move.w	E_KIND(a0),d2
-	lsl.w	#KT_SHIFT,d2
-	lea	kind_table,a2
-	add.w	d2,a2
-	add.w	KT_BX(a2),d4
-	add.w	KT_BY(a2),d3
-	cmp.w	#SCR_W,d4
-	bge.s	.eoff
-	add.w	KT_BW(a2),d4
-	ble.s	.eoff
-	cmp.w	#PLAY_H,d3
-	bge.s	.eoff
-	add.w	KT_BH(a2),d3
-	ble.s	.eoff
-	move.w	#2,E_ACT(a0)
-	bra.s	.eage
-.eoff:	cmp.w	#2,E_ACT(a0)
-	beq.s	.ekill
-.eage:	addq.w	#1,E_AGE(a0)
-	cmp.w	#ENEMY_LIFE,E_AGE(a0)
-	blo.s	.enxt
-.ekill:	clr.w	E_ACT(a0)
-.enxt:	lea	ENEMY_ENTRY(a0),a0
-	dbra	d1,.emov
+.ednx:	lea	ENEMY_ENTRY(a0),a0
+	dbra	d1,.edsp
 
 	; Stage waves: spawn every entry whose tick has come (orig: $DF5E)
 	move.l	wave_ptr,a1
 .wnext:	move.w	(a1),d2
 	cmp.w	#$7FFF,d2
 	bne.s	.wlive
-	move.w	stage_tick,d2		; end of table: loop the stage after a pause
+	lea	enemy_data,a0		; end of table: wait for the end of the boss
+	moveq	#ENEMY_MAX-1,d1
+.wboss:	tst.w	E_ACT(a0)
+	beq.s	.wbn
+	cmp.w	#VP_BOSS_KIND,E_KIND(a0)
+	bne.s	.wbn
+	move.w	#VP_WAVE_LAST,stage_tick
+	bra	.wdone
+.wbn:	lea	ENEMY_ENTRY(a0),a0
+	dbra	d1,.wboss
+	move.w	stage_tick,d2		; then loop the stage after a pause
 	cmp.w	#VP_WAVE_LAST+WAVE_PAUSE,d2
 	blo	.wdone
 	bsr	stage_start
 	bra	.wend
 .wlive:	cmp.w	stage_tick,d2
 	bhi	.wdone
-	lea	enemy_data,a0
-	moveq	#ENEMY_MAX-1,d1
-.efnd:	tst.w	E_ACT(a0)
-	beq.s	.espn
-	lea	ENEMY_ENTRY(a0),a0
-	dbra	d1,.efnd
-	bra.s	.wskip			; no free slot: this spawn is lost
-.espn:	move.l	a0,a2			; clear the slot
-	moveq	#ENEMY_ENTRY/2-1,d2
-.eclr:	clr.w	(a2)+
-	dbra	d2,.eclr
-	move.w	2(a1),E_U(a0)
-	move.w	4(a1),E_V(a0)
-	move.w	6(a1),d2
-	move.w	d2,E_KIND(a0)
-	lsl.w	#KT_SHIFT,d2
-	lea	kind_table,a2
-	add.w	d2,a2
-	move.b	KT_HP+1(a2),E_HP(a0)
-	move.l	8(a1),d2		; path (ROM address, 0 none)
-	beq.s	.enop
-	add.l	vm_rombias,d2
-.enop:	move.l	d2,E_PC(a0)
-	move.l	KT_ATAB(a2),d2
-	beq.s	.enoa
-	add.l	vm_rombias,d2
-.enoa:	move.l	d2,E_ATAB(a0)
-	bsr	vm_init
-	st	E_FRAME(a0)		; nothing shown until its first frame
-	move.w	#-1000,E_X(a0)
-	move.w	#-1000,E_Y(a0)
-	move.w	#1,E_ACT(a0)		; active, not yet seen
-.wskip:	lea	WAVE_ENTRY(a1),a1
+	bsr	spawn_wave
+	lea	WAVE_ENTRY(a1),a1
 	bra	.wnext
 .wdone:	move.l	a1,wave_ptr
 	addq.w	#1,stage_tick
@@ -574,10 +608,11 @@ logic:
 	bhs.s	.ecnx
 	; hit: the shot plays its impact; the enemy loses a hit point
 	move.w	#1,4(a0)
-	subq.b	#1,E_HP(a1)
-	bhi.s	.pcnx
-	bsr	expl_enemy		; destroyed: explosion, score + extra life
-	clr.w	E_ACT(a1)
+	tst.w	E_HP(a1)		; 0: not destroyed by shots
+	beq.s	.pcnx
+	subq.w	#1,E_HP(a1)
+	bne.s	.pcnx
+	bsr	destroy_part		; destroyed: explosion, score + extra life
 	add.l	#SCORE_INC,score
 	move.l	score,d2
 	cmp.l	next_life,d2
@@ -627,8 +662,13 @@ logic:
 	cmp.w	d4,d2
 	bhs.s	.penx
 	move.l	a0,a1
-	bsr	expl_enemy
-	clr.w	E_ACT(a0)
+	cmp.w	#1,E_HP(a0)		; small enemies are destroyed by the contact
+	bne.s	.pebig
+	bsr	destroy_part
+.pebig:
+	ifd	INVULN
+	bra.s	.nogo
+	endc
 	subq.w	#1,lives
 	bne.s	.nogo
 	move.w	#1,quit
@@ -641,6 +681,35 @@ logic:
 	beq.s	.iend
 	subq.w	#1,invuln
 .iend:
+	; --- Enemy shots (orig $ECA6), once per original frame ---
+	lea	eshot_data,a0
+	moveq	#ESHOT_MAX-1,d1
+.sht:	tst.w	E_ACT(a0)
+	beq.s	.shnx
+	move.w	ng_frames,d3
+	bra.s	.shin
+.shst:	bsr	eshot_frame
+	tst.w	E_ACT(a0)
+	beq.s	.shnx
+.shin:	dbra	d3,.shst
+	move.b	E_FIELD(a0),d0		; frame field (1-based) -> set index
+	subq.b	#1,d0
+	move.b	d0,E_FRAME(a0)
+	move.w	E_U(a0),d2		; anchor X = (u+v)/16, Y = Y0 - (v-u)/32
+	move.w	E_V(a0),d3
+	move.w	d3,d4
+	add.w	d2,d4
+	asr.w	#4,d4
+	move.w	d4,E_X(a0)
+	sub.w	d2,d3
+	asr.w	#1,d3
+	neg.w	d3
+	add.w	#VP_SCREEN_Y0*16,d3
+	asr.w	#4,d3
+	move.w	d3,E_Y(a0)
+.shnx:	lea	ENEMY_ENTRY(a0),a0
+	dbra	d1,.sht
+
 	; --- Explosion timers ---
 	lea	expl_data,a0
 	moveq	#EXPL_MAX-1,d1
@@ -820,6 +889,23 @@ draw:
 .eskp:	lea	ENEMY_ENTRY(a4),a4
 	dbra	d6,.edr
 	dbra	d5,.edpass
+
+	; Pass 4b: enemy shots, over the enemies
+	lea	eshot_data,a4
+	moveq	#ESHOT_MAX-1,d6
+.sdr:	tst.w	E_ACT(a4)
+	beq.s	.sskp
+	moveq	#0,d2
+	move.b	E_FRAME(a4),d2
+	cmp.b	#$FF,d2
+	beq.s	.sskp
+	move.w	E_X(a4),render_ox
+	move.w	E_Y(a4),render_oy
+	move.l	buffer,a3
+	add.l	#VP_ESHOT,a3
+	bsr	draw_set
+.sskp:	lea	ENEMY_ENTRY(a4),a4
+	dbra	d6,.sdr
 
 	; Pass 5: draw explosions (12-frame animation around the anchor)
 	lea	expl_data,a4
@@ -1310,13 +1396,29 @@ draw_set:
 
 ; stage_start: rewind the stage wave table and the camera, rebuild the floor
 stage_start:
+	lea	form_flags,a0
+	moveq	#256/4-1,d0
+.cff:	clr.l	(a0)+
+	dbra	d0,.cff
+	lea	enemy_data,a0		; no object left
+	move.w	#ENEMY_MAX*ENEMY_ENTRY/2-1,d0
+.cle:	clr.w	(a0)+
+	dbra	d0,.cle
+	lea	eshot_data,a0
+	move.w	#ESHOT_MAX*ENEMY_ENTRY/2-1,d0
+.clr:	clr.w	(a0)+
+	dbra	d0,.clr
 	move.l	buffer,a0
 	add.l	#VP_WAVES,a0
 	move.l	a0,wave_ptr
 	clr.w	stage_tick
 	move.l	#VP_SCROLL_START*16,cam16
+	clr.w	ce8
+	clr.w	lat16
+	clr.w	lat_tick
 	bsr	floor_view
 	move.l	d3,cam_fy16
+	move.l	d2,cam_fx16
 	bra	floor_init
 
 ; --------------------------------------------------------------------------
@@ -1328,10 +1430,16 @@ stage_start:
 ; --------------------------------------------------------------------------
 
 ; floor_view: d0.l = image x on screen column 0, d1.l = image row on line 0
-; (not wrapped), d3.l = that row in 1/16 px.
+; (not wrapped), d2.l = that x in 1/16 px, d3.l = that row in 1/16 px:
+; x16 = cam16 + lat16, row16 = 16 Y0 - (cam16 - lat16) / 2.
 floor_view:
+	move.w	lat16,d2			; lateral camera a6+$A1C (1/16 px of u)
+	ext.l	d2
 	move.l	cam16,d0
 	move.l	d0,d3
+	sub.l	d2,d3
+	add.l	d2,d0
+	move.l	d0,d2
 	asr.l	#4,d0
 	asr.l	#1,d3
 	neg.l	d3
@@ -1421,17 +1529,24 @@ floor_cell:
 	movem.l	(sp)+,d0-d7/a0-a6
 	rts
 
-; floor_init: build the whole window (columns col0..col0+20, rows r0-1..r0+12)
+; The ring holds the built cells [fl_clo, fl_chi] x [fl_rlo, fl_rhi] (at most
+; 32 columns x 16 rows); the view needs columns col0..col0+20 and rows
+; row0-1..row0+12.
+
+; floor_init: build the whole window
 floor_init:
 	movem.l	d0-d7,-(sp)
 	bsr	floor_view
 	asr.l	#4,d0
 	asr.l	#4,d1
+	move.w	d0,fl_clo
 	move.w	d0,d6
 	add.w	#20,d6
 	move.w	d6,fl_chi
 	subq.w	#1,d1
 	move.w	d1,fl_rlo
+	add.w	#13,d1
+	move.w	d1,fl_rhi
 	clr.w	fl_job
 	move.w	d0,d4			; d4: column, d5: row
 .col:	move.w	fl_rlo,d5
@@ -1447,69 +1562,113 @@ floor_init:
 	movem.l	(sp)+,d0-d7
 	rts
 
-; floor_update: build up to FLOOR_BUDGET cells of the next column (right) or
-; row (top) the camera will need.
+; floor_update: build up to FLOOR_BUDGET cells of the next column (right or
+; left) or row (top or bottom) the view needs.
 floor_update:
 	movem.l	d0-d7,-(sp)
 	bsr	floor_view
 	asr.l	#4,d0
 	asr.l	#4,d1
-	move.w	d0,fl_col0
-	move.w	d1,fl_row0
-	moveq	#FLOOR_BUDGET-1,d7
+	move.w	d0,d4			; d4..d5: columns needed, d6..d7: rows
+	move.w	d0,d5
+	add.w	#20,d5
+	move.w	d1,d6
+	subq.w	#1,d6
+	move.w	d1,d7
+	add.w	#12,d7
+	moveq	#FLOOR_BUDGET-1,d3
 .cell:	tst.w	fl_job
 	bne	.run
-	move.w	fl_col0,d0		; next column needed?
-	add.w	#20,d0
-	cmp.w	fl_chi,d0
-	ble.s	.tryrow
-	move.w	fl_chi,d0		; column job: rows r0-1 .. r0+12
+	cmp.w	fl_chi,d5		; column on the right?
+	ble.s	.left
+	bsr	.rows_fit
+	move.w	fl_chi,d0
 	addq.w	#1,d0
 	move.w	d0,fl_chi
-	move.w	d0,fl_jc
-	move.w	fl_row0,d0
+	sub.w	#31,d0
+	cmp.w	fl_clo,d0
+	ble.s	.cjob
+	move.w	d0,fl_clo
+	bra.s	.cjob
+.left:	cmp.w	fl_clo,d4		; column on the left?
+	bge.s	.top
+	bsr	.rows_fit
+	move.w	fl_clo,d0
 	subq.w	#1,d0
-	move.w	d0,fl_jr
-	add.w	#13,d0
-	move.w	d0,fl_jend
+	move.w	d0,fl_clo
+	add.w	#31,d0
+	cmp.w	fl_chi,d0
+	bge.s	.cjobl
+	move.w	d0,fl_chi
+.cjobl:	move.w	fl_clo,fl_jc
+	bra.s	.cj2
+.cjob:	move.w	fl_chi,fl_jc		; column job: rows rlo..rhi
+.cj2:	move.w	fl_rlo,fl_jr
+	move.w	fl_rhi,fl_jend
 	move.w	#1,fl_job
-	bra.s	.run
-.tryrow:
-	move.w	fl_row0,d0		; next row needed?
-	subq.w	#1,d0
-	cmp.w	fl_rlo,d0
-	bge	.done
-	move.w	fl_rlo,d0		; row job: built columns from col0
+	bra	.run
+.top:	cmp.w	fl_rlo,d6		; row at the top?
+	bge.s	.bottom
+	bsr	.cols_fit
+	move.w	fl_rlo,d0
 	subq.w	#1,d0
 	move.w	d0,fl_rlo
 	move.w	d0,fl_jr
-	move.w	fl_col0,fl_jc
-	move.w	fl_col0,d0
-	add.w	#20,d0
-	cmp.w	fl_chi,d0
-	ble.s	.rend
-	move.w	fl_chi,d0
-.rend:	move.w	d0,fl_jend
+	add.w	#15,d0
+	cmp.w	fl_rhi,d0
+	bge.s	.rjob
+	move.w	d0,fl_rhi
+	bra.s	.rjob
+.bottom:	cmp.w	fl_rhi,d7		; row at the bottom?
+	ble	.done
+	bsr	.cols_fit
+	move.w	fl_rhi,d0
+	addq.w	#1,d0
+	move.w	d0,fl_rhi
+	move.w	d0,fl_jr
+	sub.w	#15,d0
+	cmp.w	fl_rlo,d0
+	ble.s	.rjob
+	move.w	d0,fl_rlo
+.rjob:	move.w	fl_clo,fl_jc		; row job: columns clo..chi
+	move.w	fl_chi,fl_jend
 	move.w	#2,fl_job
 .run:	move.w	fl_jc,d0
 	move.w	fl_jr,d1
 	bsr	floor_cell
 	cmp.w	#1,fl_job
-	bne.s	.rjob
+	bne.s	.rj
 	move.w	fl_jr,d0		; column job: next row
 	cmp.w	fl_jend,d0
 	bge.s	.jdone
 	addq.w	#1,fl_jr
 	bra.s	.next
-.rjob:	move.w	fl_jc,d0		; row job: next column
+.rj:	move.w	fl_jc,d0		; row job: next column
 	cmp.w	fl_jend,d0
 	bge.s	.jdone
 	addq.w	#1,fl_jc
 	bra.s	.next
 .jdone:	clr.w	fl_job
-.next:	dbra	d7,.cell
+.next:	dbra	d3,.cell
 .done:	movem.l	(sp)+,d0-d7
 	rts
+; keep only the rows (columns) the view needs before a column (row) job
+.rows_fit:
+	cmp.w	fl_rlo,d6
+	ble.s	.rf1
+	move.w	d6,fl_rlo
+.rf1:	cmp.w	fl_rhi,d7
+	bge.s	.rf2
+	move.w	d7,fl_rhi
+.rf2:	rts
+.cols_fit:
+	cmp.w	fl_clo,d4
+	ble.s	.cf1
+	move.w	d4,fl_clo
+.cf1:	cmp.w	fl_chi,d5
+	bge.s	.cf2
+	move.w	d5,fl_chi
+.cf2:	rts
 
 ; draw_floor: copy the play area from the buffer of the current shift to the
 ; screen a6.  Preserves all registers.
@@ -1544,21 +1703,632 @@ draw_floor:
 	movem.l	(sp)+,d0-d7/a0-a6
 	rts
 
-; vm_spawn_shot: hook of the scripts' shot spawns (opcode 6, animation $F5):
-; d0.w type << 8 | count, d1.w offset, d2.w distance, d3.w spread.  Preserves
-; all other registers.  (Enemy shots: not handled yet.)
+; spawn_wave: spawn the wave entry a1 ($E000 + $E10C, then the parts of a
+; composite, $E49E).  Preserves all registers.
+spawn_wave:
+	movem.l	d0-d5,-(sp)
+	move.w	2(a1),d2		; u (mirrored when the player is on the left side)
+	moveq	#0,d5
+	btst	#WF_MIRROR,11(a1)
+	beq.s	.nom
+	tst.w	pl_u
+	bpl.s	.nom
+	neg.w	d2
+	moveq	#6,d5
+.nom:	sub.w	lat16,d2		; relative to the lateral camera (a6+$A1C)
+	move.w	4(a1),d3
+	move.w	6(a1),d0
+	move.w	8(a1),d1
+	move.w	12(a1),d4
+	bsr	spawn_kind
+	movem.l	(sp)+,d0-d5
+	rts
+
+; spawn_kind: spawn the object of first part d0.w (kind): record param d1.w,
+; u d2.w, v d3.w (camera-relative), heading d4.w, mirror bits d5.b, then the
+; other parts of a composite ($E49E).  Preserves all registers.
+spawn_kind:
+	movem.l	d0-d7/a0-a4,-(sp)
+	bsr	free_slot
+	beq	.out			; no free slot: this spawn is lost
+	bsr	part_init
+	move.l	a0,a3			; a3: first part, a4: previous part
+	move.l	a0,a4
+.part:	move.w	E_KIND(a4),d0
+	lsl.w	#KT_SHIFT,d0
+	lea	kind_table,a2
+	add.w	d0,a2
+	move.w	KT_NEXT(a2),d0
+	bmi.s	.out
+	bsr	free_slot
+	beq.s	.out
+	lsl.w	#KT_SHIFT,d0
+	lea	kind_table,a2
+	add.w	d0,a2
+	lsr.w	#KT_SHIFT,d0
+	move.w	E_U(a3),d2
+	add.w	KT_OFFU(a2),d2
+	move.w	E_V(a3),d3
+	add.w	KT_OFFV(a2),d3
+	bsr	part_init
+	move.l	a3,E_PARENT(a0)
+	move.l	a0,E_CHILD(a4)
+	bset	#VF_CHILD,E_VFLAGS(a0)
+	move.w	KT_OFFV(a2),E_OFFV(a0)
+	move.w	KT_OFFU(a2),E_OFFU(a0)
+	btst	#3,KT_FLAGS(a2)		; parts without +$1 bit 3 are not destroyed
+	bne.s	.dest			; on their own
+	clr.w	E_HP(a0)
+.dest:	move.l	a0,a4
+	bra.s	.part
+.out:	movem.l	(sp)+,d0-d7/a0-a4
+	rts
+
+; free_slot: a0 = a free enemy slot (Z set when none).  Uses d7.
+free_slot:
+	lea	enemy_data,a0
+	moveq	#ENEMY_MAX-1,d7
+.f:	tst.w	E_ACT(a0)
+	beq.s	.got
+	lea	ENEMY_ENTRY(a0),a0
+	dbra	d7,.f
+	moveq	#0,d7
+	rts
+.got:	moveq	#1,d7
+	rts
+
+; part_init: start the part d0.w (kind) in the slot a0: record param d1.w,
+; u d2.w, v d3.w (camera-relative), heading d4.w, mirror bits d5.b ($E3A2;
+; path: + param x 2 + relative word when indexed).  Preserves all registers.
+part_init:
+	movem.l	d0-d7/a1-a4,-(sp)
+	move.l	a0,a1
+	moveq	#ENEMY_ENTRY/2-1,d6
+.clr:	clr.w	(a1)+
+	dbra	d6,.clr
+	move.w	d0,E_KIND(a0)
+	lsl.w	#KT_SHIFT,d0
+	lea	kind_table,a2
+	add.w	d0,a2
+	move.w	KT_HP(a2),E_HP(a0)
+	move.w	d2,E_U(a0)
+	move.w	d3,E_V(a0)
+	move.b	d5,E_MIRROR(a0)
+	move.l	KT_PATH(a2),d6
+	beq.s	.nop
+	add.l	vm_rombias,d6
+	move.l	d6,a1
+	tst.b	KT_PIDX(a2)
+	beq.s	.pset
+	add.w	d1,a1
+	add.w	d1,a1
+	add.w	(a1),a1
+.pset:	move.l	a1,d6
+.nop:	move.l	d6,E_PC(a0)
+	move.l	KT_ATAB(a2),d6
+	beq.s	.noa
+	add.l	vm_rombias,d6
+.noa:	move.l	d6,E_ATAB(a0)
+	bsr	vm_init
+	move.w	d4,E_ANGLE(a0)
+	st	E_FRAME(a0)		; nothing shown until its first frame
+	move.w	#-1000,E_X(a0)
+	move.w	#-1000,E_Y(a0)
+	move.w	#1,E_ACT(a0)
+	movem.l	(sp)+,d0-d7/a1-a4
+	rts
+
+; run_parts: one original frame of the parts of the first part a0 ($D460):
+; each is placed at the first part + its offset, runs its scripts, and keeps
+; its new offset.  Preserves all registers.
+run_parts:
+	movem.l	d0/a0-a1,-(sp)
+	move.l	a0,a1
+.p:	move.l	E_CHILD(a0),d0
+	beq.s	.out
+	move.l	d0,a0
+	move.w	E_V(a1),d0
+	add.w	E_OFFV(a0),d0
+	move.w	d0,E_V(a0)
+	move.w	E_U(a1),d0
+	add.w	E_OFFU(a0),d0
+	move.w	d0,E_U(a0)
+	bsr	vm_frame
+	move.w	E_V(a0),d0
+	sub.w	E_V(a1),d0
+	move.w	d0,E_OFFV(a0)
+	move.w	E_U(a0),d0
+	sub.w	E_U(a1),d0
+	move.w	d0,E_OFFU(a0)
+	bra.s	.p
+.out:	movem.l	(sp)+,d0/a0-a1
+	rts
+
+; kill_chain: remove the first part a0 and its parts.  Preserves all registers.
+kill_chain:
+	movem.l	d0/a0,-(sp)
+.k:	clr.w	E_ACT(a0)
+	move.l	E_CHILD(a0),d0
+	clr.l	E_CHILD(a0)
+	clr.l	E_PARENT(a0)
+	move.l	d0,a0
+	tst.l	d0
+	bne.s	.k
+	movem.l	(sp)+,d0/a0
+	rts
+
+; destroy_part: the part a1 is destroyed: explosion; a first part takes its
+; parts with it, a part leaves the chain.  Preserves all registers.
+destroy_part:
+	movem.l	d0/a0-a2,-(sp)
+	move.l	E_PARENT(a1),d0
+	bne.s	.child
+.all:	bsr	expl_enemy		; first part: all the parts explode
+	clr.w	E_ACT(a1)
+	move.l	E_CHILD(a1),d0
+	clr.l	E_CHILD(a1)
+	move.l	d0,a1
+	tst.l	d0
+	bne.s	.all
+	bra.s	.out
+.child:	move.l	d0,a0			; unlink from the chain of its first part
+.find:	move.l	E_CHILD(a0),d0
+	beq.s	.gone
+	cmp.l	d0,a1
+	beq.s	.unl
+	move.l	d0,a0
+	bra.s	.find
+.unl:	move.l	E_CHILD(a1),E_CHILD(a0)
+.gone:	bsr	expl_enemy
+	clr.w	E_ACT(a1)
+	clr.l	E_CHILD(a1)
+	clr.l	E_PARENT(a1)
+.out:	movem.l	(sp)+,d0/a0-a2
+	rts
+
+; vm_spawn_record ($2F -> $DFCE, $E000): spawn the record a1 (flags.w u.w v.w
+; param.b type.b) for the object a0; u & 3 = 3: relative to it ($E0B6, then
+; mode 0 of $E10C).  Preserves all registers.
+vm_spawn_record:
+	ifnd	VMTEST
+	movem.l	d0-d5/a2,-(sp)
+	move.w	(a1),d0			; condition (difficulty 1, a6+$3 = 1)
+	move.w	d0,d1
+	and.w	#3,d1
+	move.w	d0,d2
+	lsr.w	#4,d2
+	and.w	#15,d2
+	tst.w	d0
+	bmi.s	.exact
+	cmp.w	#REC_A,d1
+	bhi.s	.out
+	tst.w	d2
+	beq.s	.ok
+	cmp.w	#REC_3,d2
+	bhi.s	.out
+	bra.s	.ok
+.exact:	cmp.w	#REC_A,d1
+	bne.s	.out
+	tst.w	d2
+	beq.s	.ok
+	cmp.w	#REC_3,d2
+	bne.s	.out
+.ok:	move.w	2(a1),d2		; u
+	move.w	4(a1),d3		; v
+	move.w	d2,d0
+	and.w	#3,d0
+	beq.s	.m0
+	cmp.w	#3,d0
+	bne.s	.out			; (modes 1, 2: not used by these records)
+	move.w	E_U(a0),d0		; relative to the object
+	add.w	lat16,d0
+	and.w	#$FFF0,d0
+	asr.w	#1,d0
+	add.w	d0,d2
+	move.w	E_V(a0),d0
+	lsr.w	#4,d0
+	add.w	d0,d3
+.m0:	and.w	#$FFF8,d2		; mode 0: u = 2 u - a6+$A1C, v = 16 v
+	add.w	d2,d2
+	sub.w	lat16,d2
+	lsl.w	#4,d3
+	moveq	#0,d0
+	move.b	7(a1),d0
+	lea	type_kind,a2
+	move.b	(a2,d0.w),d0
+	cmp.b	#$FF,d0
+	beq.s	.out			; type not handled
+	moveq	#0,d1
+	move.b	6(a1),d1
+	moveq	#0,d4
+	moveq	#0,d5
+	bsr	spawn_kind
+.out:	movem.l	(sp)+,d0-d5/a2
+	endc
+	rts
+
+; vm_debris ($E860, opcode $35): debris of the object a0: an explosion
+vm_debris:
+	ifnd	VMTEST
+	movem.l	d0-d2/a1-a2,-(sp)
+	move.l	a0,a1
+	bsr	expl_enemy
+	movem.l	(sp)+,d0-d2/a1-a2
+	endc
+	rts
+
+; player_frame: one original frame of the player and the camera (d6 = dv, d7 =
+; du of the stick), see tools-py/vp_camera.py: $66AC (a6+$A1C = $CE8 / 2, scroll
+; +0.5 px), $979E/$98D2 (move, floor side limits, v range), $9AB0 + $9968
+; (camera follow).  Preserves all registers.
+player_frame:
+	movem.l	d0-d5,-(sp)
+	move.w	ce8,d0
+	asr.w	#1,d0
+	move.w	d0,lat16
+	add.l	#CAMERA_DV,cam16
+	move.w	pl_u,d4			; d4: u at the frame start (+$64)
+	move.w	pl_v,d0
+	add.w	d6,d0
+	move.w	d4,d1
+	add.w	d7,d1
+	add.w	lat16,d1		; d1: world u
+	move.w	d0,d2			; floor row of the new v
+	ext.l	d2
+	add.l	cam16,d2
+	asr.l	#4,d2
+	bsr	floor_limits
+	cmp.w	d2,d1
+	bge.s	.lo_ok
+	move.w	d2,d5			; below lo: at most +$40
+	sub.w	d1,d5
+	cmp.w	#PL_LIMIT_STEP,d5
+	ble.s	.lo_set
+	add.w	#PL_LIMIT_STEP,d1
+	bra.s	.lim_ok
+.lo_set:	move.w	d2,d1
+	bra.s	.lim_ok
+.lo_ok:	cmp.w	d3,d1
+	ble.s	.lim_ok
+	move.w	d1,d5			; above hi: at most -$40
+	sub.w	d3,d5
+	cmp.w	#PL_LIMIT_STEP,d5
+	ble.s	.hi_set
+	sub.w	#PL_LIMIT_STEP,d1
+	bra.s	.lim_ok
+.hi_set:	move.w	d3,d1
+.lim_ok:	cmp.w	#PL_V_MIN,d0
+	bge.s	.v1
+	move.w	#PL_V_MIN,d0
+.v1:	cmp.w	#PL_V_MAX,d0
+	ble.s	.v2
+	move.w	#PL_V_MAX,d0
+.v2:	sub.w	lat16,d1
+	move.w	d0,pl_v
+	move.w	d1,pl_u
+	; camera follow ($9AB0): d0 = v, d1 = u, d4 = u at the frame start
+	move.w	d0,d2			; y8 = (v-u)/2, x16 = u+v
+	sub.w	d1,d2
+	asr.w	#1,d2
+	move.w	d0,d3
+	add.w	d1,d3
+	moveq	#0,d5			; excess y8
+	cmp.w	#PL_BOX_Y0,d2
+	bge.s	.y1
+	sub.w	#PL_BOX_Y0,d2
+	move.w	d2,d5
+	bra.s	.y2
+.y1:	cmp.w	#PL_BOX_Y1,d2
+	ble.s	.y2
+	sub.w	#PL_BOX_Y1,d2
+	move.w	d2,d5
+.y2:	moveq	#0,d2			; excess x16
+	cmp.w	#PL_BOX_X0,d3
+	bge.s	.x1
+	sub.w	#PL_BOX_X0,d3
+	move.w	d3,d2
+	bra.s	.x2
+.x1:	cmp.w	#PL_BOX_X1,d3
+	ble.s	.x2
+	sub.w	#PL_BOX_X1,d3
+	move.w	d3,d2
+.x2:	move.w	d2,d3
+	or.w	d5,d3
+	beq.s	.inside
+	add.w	d5,d5			; outside: the excess along u pushes the
+	sub.w	d5,d2			; player back and moves the camera
+	sub.w	d2,pl_u
+	add.w	d1,d2
+	sub.w	d4,d2
+	add.w	d2,ce8
+	bra.s	.done
+.inside:	move.w	d1,d3		; d3 = u motion
+	sub.w	d4,d3
+	beq.s	.done
+	move.w	ce8,d2
+	add.w	d3,d2			; d2 = $CE8 + du
+	move.w	d1,d5
+	sub.w	d2,d5			; d5 = u - d2
+	tst.w	d3
+	bmi.s	.neg
+	tst.w	d5
+	ble.s	.follow
+	cmp.w	d3,d5
+	bge.s	.frz
+	bra.s	.part
+.neg:	tst.w	d5
+	bge.s	.follow
+	cmp.w	d3,d5
+	ble.s	.frz
+.part:	move.w	d3,d1			; partial: u moves by du - d5
+	sub.w	d5,d1
+	move.w	d5,d3
+	bra.s	.catch
+.frz:	moveq	#0,d1			; the player stays, the camera catches up
+.catch:	add.w	d3,d3
+	add.w	d3,d2
+	add.w	d4,d1
+	move.w	d1,pl_u
+.follow:	move.w	d2,ce8		; $CE8 += d2 - $CE8
+.done:	movem.l	(sp)+,d0-d5
+	rts
+
+; floor_limits: d2.w = floor row (scroll position units) -> d2.w lo, d3.w hi:
+; side limits of world u (area limit list, a6+$A7E rows of 8)
+floor_limits:
+	move.l	a1,-(sp)
+	and.w	#$FFF8,d2
+	lea	floor_limit_list,a1
+	move.w	#-$4000,d3
+	swap	d3
+	move.w	#$3FFF,d3		; d3 = lo << 16 | hi
+.next:	cmp.w	(a1),d2
+	blo.s	.end
+	move.l	2(a1),d3
+	addq.l	#6,a1
+	bra.s	.next
+.end:	move.l	d3,d2
+	swap	d2
+	move.l	(sp)+,a1
+	rts
+
+; vm_spawn_shot ($EA0A): shot spawns of the scripts (opcode 6, animation $F5)
+; for the object a0: d0.w = type << 8 | count, d1.w = offset (v.b u.b, x 16),
+; d2.w = distance, d3.w = spread (start angle.b, step.b).  Definitions: table
+; at ($2000C), per type: sound.w, kind.b, flags.b, speed.b x 4 (difficulty),
+; acceleration.b, frames.b, offset v.w u.w (kind 4) or muzzle.w (kind $10 at +$A),
+; animation (relative word at +$C).  Kinds 4 (aimed at the player, $EA50) and
+; $10 (along the object heading, $EBF2) are handled.  Preserves d4-d7/a0-a6.
 vm_spawn_shot:
 	ifd	VMTEST
 	tst.w	vmt_spawn
 	bne.s	.rts
 	move.w	d0,vmt_spawn
-.rts:
+	addq.w	#1,vmt_spawn	; (+1: type 0 count 0 is not 0)
+.rts:	rts
+	else
+	movem.l	d4-d7/a1-a4,-(sp)
+	move.w	d0,d7
+	and.w	#$FF,d7
+	move.w	d7,sh_cnt
+	move.l	vm_rombias,a2		; definition: (($2000C) + type * 2).w + 2
+	add.l	#$2000C,a2
+	move.l	(a2),d4
+	add.l	vm_rombias,d4
+	move.l	d4,a2
+	lsr.w	#8,d0
+	add.w	d0,d0
+	add.w	d0,a2
+	add.w	(a2),a2
+	addq.l	#2,a2
+	move.l	a2,sh_def
+	move.w	d2,sh_dist
+	move.w	d3,d4			; step: low byte as angle byte
+	lsl.w	#8,d4
+	move.w	d4,sh_step
+	moveq	#0,d4
+	move.b	2+VM_DIFFICULTY(a2),d4
+	lsl.w	#8,d4
+	move.w	d4,sh_spd
+	and.w	#$FF00,d3
+	move.w	d3,sh_ang
+	move.w	d1,d5			; origin = object + offset (v.b, u.b) x 16
+	and.w	#$FF00,d5
+	asr.w	#4,d5
+	ext.w	d1
+	lsl.w	#4,d1
+	add.w	E_V(a0),d5
+	add.w	E_U(a0),d1
+	move.b	(a2),d0
+	cmp.b	#4,d0
+	beq.s	.aim
+	cmp.b	#$0C,d0
+	beq.s	.fix
+	cmp.b	#$10,d0
+	bne	.out
+	move.b	E_ANGLE(a0),d0		; kind $10: heading & $F8, muzzle offset
+	and.w	#$F8,d0
+	add.b	d0,sh_ang
+	move.w	d1,d6
+	bsr	vm_sincos		; d0 sin, d1 cos
+	move.l	sh_def,a2
+	move.w	10(a2),d2
+	muls.w	d2,d1
+	muls.w	d2,d0
+	asr.l	#4,d1
+	asr.l	#4,d0
+	add.w	d1,d5
+	add.w	d6,d0
+	move.w	d0,d1
+	bra.s	.org
+.fix:	add.w	6(a2),d5		; kind $C ($EBAA): offset, angle of the script
+	add.w	8(a2),d1
+	bra.s	.org
+.aim:	add.w	8(a2),d5		; kind 4: fixed offset, aimed at the player
+	add.w	10(a2),d1
+	move.w	d1,d6
+	move.w	vm_pv,d1
+	sub.w	d5,d1
+	move.w	vm_pu,d2
+	sub.w	d6,d2
+	bsr	vm_atan2
+	add.b	d0,sh_ang
+	move.w	d6,d1
+.org:	move.w	d5,sh_v
+	move.w	d1,sh_u
+.one:	lea	eshot_data,a1		; a free slot
+	moveq	#ESHOT_MAX-1,d0
+.find:	tst.w	E_ACT(a1)
+	beq.s	.got
+	lea	ENEMY_ENTRY(a1),a1
+	dbra	d0,.find
+	bra	.out
+.got:	move.l	a1,a2
+	moveq	#ENEMY_ENTRY/2-1,d0
+.clr:	clr.w	(a2)+
+	dbra	d0,.clr
+	move.w	sh_ang,E_ANGLE(a1)
+	move.b	sh_ang,d0
+	bsr	vm_sincos		; d0 sin, d1 cos
+	move.w	d0,d4
+	move.w	d1,d5
+	move.w	sh_spd,d2		; velocity = (cos, sin) x speed.w / 65536
+	muls.w	d2,d1
+	muls.w	d2,d0
+	swap	d1
+	swap	d0
+	move.w	d1,E_VELV(a1)
+	move.w	d0,E_VELU(a1)
+	move.w	sh_dist,d2		; position = origin + (cos, sin) x distance / 16
+	muls.w	d2,d5
+	muls.w	d2,d4
+	asr.l	#4,d5
+	asr.l	#4,d4
+	add.w	sh_v,d5
+	add.w	sh_u,d4
+	move.w	d5,E_V(a1)
+	move.w	d4,E_U(a1)
+	move.w	sh_spd,E_RADIUS(a1)	; speed.w
+	move.l	sh_def,a2
+	move.l	a2,E_ATAB(a1)		; definition
+	moveq	#0,d0
+	move.b	7(a2),d0
+	move.w	d0,E_COUNT(a1)		; acceleration frames
+	lea	12(a2),a3		; animation: graphic.w then the script
+	add.w	(a3),a3
+	addq.l	#2,a3
+	move.l	a3,E_APTR(a1)
+	move.b	#1,E_TIMER(a1)
+	move.b	#1,E_RATE(a1)
+	st	E_FRAME(a1)
+	move.w	#-1000,E_X(a1)
+	move.w	#1,E_ACT(a1)
+	move.w	sh_step,d0
+	add.w	d0,sh_ang
+	subq.w	#1,sh_cnt
+	bgt	.one
+.out:	movem.l	(sp)+,d4-d7/a1-a4
+	rts
 	endc
+
+; eshot_frame ($ED36): one original frame of the enemy shot a0: acceleration,
+; motion (no camera motion along v: shots keep their screen course), floor side
+; limits and screen limits, player hit ($BB46/$BD02), animation ($5AC0).
+; Preserves all registers.
+eshot_frame:
+	movem.l	d0-d7/a1-a4,-(sp)
+	tst.w	E_COUNT(a0)
+	beq.s	.mv
+	subq.w	#1,E_COUNT(a0)		; speed += acceleration << 8
+	move.b	E_ANGLE(a0),d0
+	bsr	vm_sincos
+	move.l	E_ATAB(a0),a2
+	move.b	6(a2),d2
+	ext.w	d2
+	lsl.w	#8,d2
+	add.w	E_RADIUS(a0),d2
+	move.w	d2,E_RADIUS(a0)
+	muls.w	d2,d0
+	muls.w	d2,d1
+	swap	d0
+	swap	d1
+	move.w	d0,E_VELU(a0)
+	move.w	d1,E_VELV(a0)
+.mv:	move.w	E_V(a0),d0
+	add.w	E_VELV(a0),d0
+	move.w	d0,E_V(a0)
+	move.w	E_U(a0),d1
+	add.w	E_VELU(a0),d1
+	move.w	d1,E_U(a0)
+	cmp.w	#-$600,d1		; floor side limits (default bounds)
+	ble	.kill
+	cmp.w	#$700,d1
+	bge	.kill
+	move.w	d0,d2			; screen: (v-u)/2 + $300 < $E00, u+v + $80 < $1500
+	sub.w	d1,d2
+	asr.w	#1,d2
+	add.w	#$300,d2
+	cmp.w	#$E00,d2
+	bhs	.kill
+	move.w	d0,d2
+	add.w	d1,d2
+	add.w	#$80,d2
+	cmp.w	#$1500,d2
+	bhs	.kill
+	tst.w	invuln			; player hit: boxes of the player and the shot
+	bne.s	.anim
+	tst.w	quit
+	bne.s	.anim
+	move.w	vm_pu,d2
+	sub.w	d1,d2
+	bmi.s	.un
+	cmp.w	#VP_HIT_U,d2
+	bge.s	.anim
+	bra.s	.uv
+.un:	cmp.w	#VP_HIT_UN,d2
+	ble.s	.anim
+.uv:	move.w	vm_pv,d2
+	sub.w	d0,d2
+	bpl.s	.vp
+	neg.w	d2
+.vp:	cmp.w	#VP_HIT_V,d2
+	bge.s	.anim
+	bsr	player_hit
+	bra.s	.kill
+.anim:	bsr	vm_anim_tick
+	btst	#OF_ANIMEND,E_OFLAGS(a0)
+	bne.s	.kill
+	tst.w	d1
+	beq.s	.done
+	move.b	d1,E_FIELD(a0)
+.done:	movem.l	(sp)+,d0-d7/a1-a4
+	rts
+.kill:	clr.w	E_ACT(a0)
+	bra.s	.done
+
+; player_hit: the ship is destroyed (explosion), a life is lost.  Preserves all
+; registers.
+player_hit:
+	movem.l	d0-d2/a2,-(sp)
+	move.w	player_x,d0
+	add.w	#VP_SHIP_AX,d0
+	move.w	player_y,d1
+	add.w	#VP_SHIP_AY,d1
+	bsr	spawn_expl
+	ifd	INVULN
+	bra.s	.live
+	endc
+	subq.w	#1,lives
+	bne.s	.live
+	move.w	#1,quit
+	bra.s	.out
+.live:	move.w	#INVULN_TIME,invuln
+.out:	movem.l	(sp)+,d0-d2/a2
 	rts
 
 	ifd	VMTEST
 ; vm_selftest: run the VM on the cases of vmt.i and write per original frame
-; v.w u.w vel_v.w vel_u.w field.w spawn.w to VMT.OUT (tools-py/vmt_compare.py)
+; v.w u.w vel_v.w vel_u.w field.w spawn.w (+1) to VMT.OUT (tools-py/vmt_compare.py)
 vm_selftest:
 	move.w	#3,-(sp)
 	move.l	#VMT_RECORDS*12+4,-(sp)
@@ -1572,32 +2342,21 @@ vm_selftest:
 	move.l	$4ba.w,vmt_time
 	lea	vmt_cases,a3
 	move.w	#VMT_NCASES-1,d7
-.case:	lea	enemy_data,a0
-	move.l	a0,a2
-	moveq	#ENEMY_ENTRY/2-1,d2
-.clr:	clr.w	(a2)+
-	dbra	d2,.clr
-	move.w	(a3)+,d2
-	move.w	d2,E_KIND(a0)
-	lsl.w	#KT_SHIFT,d2
-	lea	kind_table,a2
-	add.w	d2,a2
-	move.l	(a3)+,d2
-	beq.s	.nop
-	add.l	vm_rombias,d2
-.nop:	move.l	d2,E_PC(a0)
-	move.w	(a3)+,E_U(a0)
-	move.w	(a3)+,E_V(a0)
+.case:	lea	form_flags,a0
+	moveq	#256/4-1,d0
+.cff:	clr.l	(a0)+
+	dbra	d0,.cff
+	lea	enemy_data,a0
+	movem.w	(a3)+,d0-d4		; kind, param, u, v, angle
+	moveq	#0,d5
+	bsr	part_init
 	move.w	(a3)+,vm_pv
 	move.w	(a3)+,vm_pu
 	move.w	(a3)+,d6
-	move.l	KT_ATAB(a2),d2
-	beq.s	.noa
-	add.l	vm_rombias,d2
-.noa:	move.l	d2,E_ATAB(a0)
-	bsr	vm_init
+	move.l	(a3)+,cam16		; camera (a6+$A1A) at the spawn
 	subq.w	#1,d6
 .fr:	clr.w	vmt_spawn
+	add.l	#CAMERA_DV,cam16		; the camera moves first ($66AC)
 	bsr	vm_frame
 	move.w	E_V(a0),(a4)+
 	move.w	E_U(a0),(a4)+
@@ -1671,6 +2430,10 @@ expl_enemy:
 hud_bg_group:	dc.w	-(VP_HUD_BG&1),-((VP_HUD_BG>>1)&1),-((VP_HUD_BG>>2)&1)
 		dc.w	-((VP_HUD_BG>>3)&1),-((VP_HUD_BG>>4)&1),-((VP_HUD_BG>>5)&1)
 		dc.w	-((VP_HUD_BG>>6)&1),-((VP_HUD_BG>>7)&1)
+	ifd	STICKTEST
+; tick limit.w, stick bits.w (up 1, down 2, left 4, right 8) until it
+stick_script:	dc.w	0,0,300,0,450,8,750,4,900,8,1000,1,1100,2,1200,9,1300,6,$7FFF,0
+	endc
 tilt_step:	dc.w	-TILT_ACCEL*21,-TILT_ACCEL*SHIP_DU,0
 		dc.w	TILT_ACCEL*SHIP_DU,TILT_ACCEL*21
 ; ship frame per roll band -4..4 ($80 + base: base..base+2 engine cycle)
@@ -1718,14 +2481,20 @@ cam_fy16:	ds.l	1		; floor image row on line 0, 1/16 px (not wrapped)
 floor_buf:	ds.l	1		; 16 pre-shifted floor ring buffers
 floor_map_ptr:	ds.l	1
 floor_tiles_ptr:	ds.l	1
-fl_col0:	ds.w	1		; floor window: first column, first row of the view
-fl_row0:	ds.w	1
-fl_chi:		ds.w	1		; last column built, first row built
+fl_clo:		ds.w	1		; built cells: columns clo..chi, rows rlo..rhi
+fl_chi:		ds.w	1
 fl_rlo:		ds.w	1
+fl_rhi:		ds.w	1
 fl_job:		ds.w	1		; 0 none, 1 column, 2 row being built
 fl_jc:		ds.w	1
 fl_jr:		ds.w	1
 fl_jend:	ds.w	1
+pl_v:		ds.w	1		; player v, u (1/16 px, camera-relative: +$16, +$18)
+pl_u:		ds.w	1
+ce8:		ds.w	1		; camera accumulator (a6+$CE8)
+lat16:		ds.w	1		; lateral camera (a6+$A1C = $CE8 / 2)
+lat_tick:	ds.w	1		; lat16 at the start of the tick
+cam_fx16:	ds.l	1		; floor image x on column 0, 1/16 px
 player_x:	ds.w	1
 player_y:	ds.w	1
 render_ox:	ds.w	1
@@ -1737,6 +2506,16 @@ vm_rombias:	ds.l	1		; buffer + VP_ROM - VP_ROM_BASE: ROM address -> copy
 vm_trig:	ds.l	1		; buffer + VP_TRIG
 vm_pv:		ds.w	1		; player v, u (path tests)
 vm_pu:		ds.w	1
+eshot_data:	ds.b	ESHOT_MAX*ENEMY_ENTRY	; enemy shots (E_* fields)
+form_flags:	ds.b	256		; formation flags (a6+$5AB0)
+sh_def:		ds.l	1		; vm_spawn_shot: definition, origin, distance,
+sh_v:		ds.w	1		; angle, step, speed, count
+sh_u:		ds.w	1
+sh_dist:	ds.w	1
+sh_ang:		ds.w	1
+sh_step:	ds.w	1
+sh_spd:		ds.w	1
+sh_cnt:		ds.w	1
 ng_acc:		ds.l	1		; original-frame accumulator (1/50000 units)
 ng_frames:	ds.w	1		; original frames run by this tick (1 or 2)
 ng_count:	ds.w	1		; original frames since start (animation phase)

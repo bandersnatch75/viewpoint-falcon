@@ -48,12 +48,20 @@ E_CNT28		equ	79		; animation loop counter (+$28)
 E_FIELD		equ	80		; frame shown (1-based, 0 none)
 E_DIR		equ	81		; directional entry (negative animation index)
 E_FRAME		equ	82		; set index drawn ($FF none)
-E_HP		equ	83		; hit points
-ENEMY_ENTRY	equ	84
+E_FLAGS1	equ	83		; object flags +$1 (bit 0: moves with the floor)
+E_HP		equ	84		; hit points (word; 0: not destroyed by shots)
+E_OFFV		equ	86		; part of a composite: offset v, u from the
+E_OFFU		equ	88		; first part (+$2A, +$2C)
+E_PARENT	equ	90		; first part (0: this is one)
+E_CHILD		equ	94		; next part (+$44)
+E_F43		equ	98		; object byte +$43 (a6+$5AAA while it runs)
+E_T78		equ	100		; half-health threshold (+$78)
+ENEMY_ENTRY	equ	102
 
 VM_DIFFICULTY	equ	1		; a6+$A during stage 1 (measured in MAME)
 
 VF_DIR		equ	1		; E_VFLAGS: directional frame (E_DIR) shown
+VF_CHILD	equ	2		; part of a composite (placed by its first part)
 VF_RUN		equ	6		; motion running (orig +$1 bit 6)
 VF_RAMPEND	equ	7		; ramp end ends the motion (orig +$1 bit 7)
 OF_ANIMEND	equ	0		; E_OFLAGS (orig +$0): animation ended
@@ -70,8 +78,12 @@ vm_frame:
 	tst.l	E_PC(a0)
 	beq	.np
 	bsr	vm_tick
-.np:	subq.w	#CAMERA_DV,E_V(a0)
-	movem.l	(sp)+,d0-d7/a1-a4
+.np:	btst	#VF_CHILD,E_VFLAGS(a0)	; ground objects move with the floor
+	bne	.nd			; (flying ones only follow the lateral
+	btst	#0,E_FLAGS1(a0)		; camera, handled by the caller)
+	beq	.nd
+	subq.w	#CAMERA_DV,E_V(a0)
+.nd:	movem.l	(sp)+,d0-d7/a1-a4
 	rts
 
 ; vm_init: start the object a0 (cleared slot, E_U/E_V/E_PC/E_ATAB set) of the
@@ -79,6 +91,10 @@ vm_frame:
 vm_init:
 	movem.l	d0-d7/a1-a4,-(sp)
 	move.w	#1,E_COUNT(a0)
+	move.b	KT_FLAGS(a2),E_FLAGS1(a0)
+	move.w	KT_HP(a2),d0
+	lsr.w	#1,d0
+	move.w	d0,E_T78(a0)
 	move.b	KT_BEH(a2),E_BEH(a0)
 	move.b	KT_FIELD(a2),d0
 	move.b	d0,E_FIELD(a0)
@@ -139,6 +155,7 @@ vm_set_anim:
 	rts
 .dir:	move.b	d0,E_DIR(a0)
 	bset	#VF_DIR,E_VFLAGS(a0)
+	bset	#5,E_OFLAGS(a0)
 	rts
 
 ; vm_anim_tick: d4.b = carry (move or end), d1.w = new frame (0 none),
@@ -267,6 +284,8 @@ vm_apply_move:
 vm_beh:
 	move.b	E_BEH(a0),d0
 	beq	.rts
+	cmp.b	#4,d0
+	beq	.b4
 	bsr	vm_anim_tick
 	move.b	E_BEH(a0),d0
 	cmp.b	#1,d0
@@ -296,6 +315,14 @@ vm_beh:
 .b10p:	bclr	#VF_DIR,E_VFLAGS(a0)
 	move.b	d1,E_FIELD(a0)
 	bra	.b6m
+.b4:	moveq	#0,d0			; 4 ($E64A): frame by heading, 64 directions
+	move.b	E_ANGLE(a0),d0
+	and.w	#$FC,d0
+	lsr.w	#1,d0
+	move.l	E_ATAB(a0),a1
+	move.b	1(a1,d0.w),E_FIELD(a0)
+	bclr	#VF_DIR,E_VFLAGS(a0)
+	rts
 
 ; --------------------------------------------------------------------------
 ; Trigonometry of the ROM
@@ -391,20 +418,22 @@ vm_tick:
 .op:	moveq	#0,d0
 	move.b	(a1),d0
 	bmi	.test
-	cmp.w	#$32,d0
+	cmp.w	#$35,d0
 	bhi	.halt
 	add.w	d0,d0
 	move.w	.jt(pc,d0.w),d0
 	jmp	.jt(pc,d0.w)
 .jt:	dc.w	.op00-.jt,.op01-.jt,.op02-.jt,.op03-.jt,.halt-.jt,.op05-.jt
 	dc.w	.op06-.jt,.op07-.jt
-	dcb.w	$19-8,.halt-.jt
+	dcb.w	$0E-8,.halt-.jt
+	dc.w	.op0e-.jt,.op0f-.jt,.op10-.jt,.op11-.jt,.op12-.jt,.op13-.jt
+	dc.w	.op14-.jt,.op15-.jt,.op16-.jt,.op17-.jt,.op18-.jt
 	dc.w	.op19-.jt
 	dcb.w	$20-$1A,.halt-.jt
-	dc.w	.op20-.jt,.op21-.jt,.op22-.jt,.halt-.jt,.op24-.jt,.halt-.jt
+	dc.w	.op20-.jt,.op21-.jt,.op22-.jt,.op23-.jt,.op24-.jt,.op25-.jt
 	dc.w	.op26-.jt,.op27-.jt,.op28-.jt,.op29-.jt,.op2a-.jt,.op2b-.jt
 	dc.w	.op2c-.jt,.op2d-.jt,.op2e-.jt,.op2f-.jt,.op30-.jt,.op31-.jt
-	dc.w	.op32-.jt
+	dc.w	.op32-.jt,.op33-.jt,.op34-.jt,.op35-.jt
 
 .next:	move.l	a1,E_PC(a0)		; continue with the next opcode
 .cont:	dbra	d7,.op			; (tests and $FF jumps keep E_PC: a yield
@@ -456,9 +485,9 @@ vm_tick:
 	bra	.next
 .o19x:	eor.b	d0,E_MIRROR(a0)
 	bra	.next
-.op20:	move.w	2(a1),d0		; goto
+.op20:	move.w	2(a1),d0		; goto (pc not stored, like tests)
 	lea	2(a1,d0.w),a1
-	bra	.next
+	bra	.cont
 .op21:	moveq	#0,d0			; gosub (3 levels)
 	move.b	E_SP(a0),d0
 	cmp.w	#3*4,d0
@@ -497,7 +526,7 @@ vm_tick:
 	cmp.b	d1,d0
 	bne	.yield
 	addq.l	#4,a1
-	bra	.next
+	bra	.cont			; (pc not stored)
 .op28:	move.w	vm_pv,d1		; turn towards the player (max step)
 	sub.w	E_V(a0),d1
 	move.w	vm_pu,d2
@@ -508,35 +537,37 @@ vm_tick:
 	moveq	#0,d1
 	move.b	1(a1),d1		; lim
 	addq.l	#2,a1
-	move.b	E_ANGLE(a0),d2
+	move.b	E_ANGLE(a0),d2		; $F62E: a full step, none when closer
 	tst.b	d1
 	beq	.o28s
-	sub.b	d2,d0			; diff = want - cur (signed byte)
+	cmp.b	d2,d0
 	beq	.o28n
 	bmi	.o28m
-	cmp.b	d1,d0
-	bls	.o28a
-	move.b	d1,d0
-.o28a:	add.b	d0,d2
+	add.b	d1,d2
+	cmp.b	d2,d0
+	bmi	.o28n
 	move.b	d2,d0
 	bra	.o28s
-.o28m:	neg.b	d0
-	cmp.b	d1,d0
-	bls	.o28b
-	move.b	d1,d0
-.o28b:	sub.b	d0,d2
+.o28m:	sub.b	d1,d2
+	cmp.b	d2,d0
+	bpl	.o28n
 	move.b	d2,d0
 .o28s:	move.b	d0,E_ANGLE(a0)
-.o28n:	bra	.next
+.o28n:	bra	.cont			; (pc not stored)
 .op29:	move.w	#1,E_COUNT(a0)		; end the motion
 	addq.l	#2,a1
-	bra	.next
+	bra	.cont			; (pc not stored)
 .op2a:	tst.b	1(a1)			; yield (stay if 0)
 	beq	.yield
 	addq.l	#2,a1
 	move.l	a1,E_PC(a0)
 	bra	.yield
-.op2b:	addq.l	#2,a1
+.op2b:	tst.b	1(a1)			; +$1 bit 0 (moves with the floor) = (b == 0)
+	seq	d0
+	and.b	#1,d0
+	and.b	#$FE,E_FLAGS1(a0)
+	or.b	d0,E_FLAGS1(a0)
+	addq.l	#2,a1
 	bra	.next
 .op2c:	btst	#VF_RUN,E_VFLAGS(a0)	; wait for the end of the motion
 	beq	.o2cs
@@ -558,14 +589,180 @@ vm_tick:
 	add.b	d1,E_VARS(a0,d0.w)
 	addq.l	#4,a1
 	bra	.next
-.op2f:	addq.l	#2,a1
+.op2f:	addq.l	#2,a1			; $DFCE: spawn a record (8 bytes)
+	movem.l	d7/a1,-(sp)
+	bsr	vm_spawn_record
+	movem.l	(sp)+,d7/a1
+	addq.l	#8,a1
+	cmp.b	#$FF,-1(a1)
+	bne	.next
+	addq.l	#2,a1
 	bra	.next
 .op30:	addq.l	#6,a1			; event script pointer (ignored)
 	bra	.next
 .op31:	addq.l	#2,a1			; stop: no motion step this frame
 	move.l	a1,E_PC(a0)
 	rts
-.op32:	addq.l	#4,a1			; formation flag (ignored)
+.op33:	move.b	1(a1),d0		; +$1 |= b
+	or.b	d0,E_FLAGS1(a0)
+	addq.l	#2,a1
+	bra	.next
+.op34:	move.b	1(a1),d0		; +$1 &= b
+	and.b	d0,E_FLAGS1(a0)
+	addq.l	#2,a1
+	bra	.next
+.op35:	addq.l	#2,a1			; $E860: debris of the graphic
+	move.l	a1,-(sp)
+	bsr	vm_debris
+	move.l	(sp)+,a1
+	bra	.next
+.op32:	moveq	#0,d0			; formation flag op: set, add, or, and, eor
+	move.b	2(a1),d0
+	lea	form_flags,a2
+	add.w	d0,a2
+	move.b	3(a1),d1
+	move.b	1(a1),d0
+	addq.l	#4,a1
+	cmp.b	#4,d0
+	beq	.o32a
+	bhi	.o32b
+	move.b	d1,(a2)
+	bra	.next
+.o32a:	add.b	d1,(a2)
+	bra	.next
+.o32b:	cmp.b	#12,d0
+	beq	.o32n
+	bhi	.o32e
+	or.b	d1,(a2)
+	bra	.next
+.o32n:	and.b	d1,(a2)
+	bra	.next
+.o32e:	cmp.b	#16,d0
+	bne	.next
+	eor.b	d1,(a2)
+	bra	.next
+; immediate moves $0E-$16 (pc not stored)
+.op0e:	move.b	1(a1),d0		; v += b, u += vel u
+	ext.w	d0
+	btst	#0,E_MIRROR(a0)
+	beq	.o0e
+	neg.w	d0
+.o0e:	add.w	d0,E_V(a0)
+	move.w	E_VELU(a0),d0
+	add.w	d0,E_U(a0)
+	addq.l	#2,a1
+	bra	.cont
+.op0f:	move.b	1(a1),d0		; u += b, v += vel v
+	ext.w	d0
+	btst	#1,E_MIRROR(a0)
+	beq	.o0f
+	neg.w	d0
+.o0f:	add.w	d0,E_U(a0)
+	move.w	E_VELV(a0),d0
+	add.w	d0,E_V(a0)
+	addq.l	#2,a1
+	bra	.cont
+.op10:	move.b	1(a1),d0		; vel v += b, move
+	ext.w	d0
+	btst	#0,E_MIRROR(a0)
+	beq	.o10
+	neg.w	d0
+.o10:	add.w	d0,E_VELV(a0)
+	bra	.omove
+.op11:	move.b	1(a1),d0		; vel u += b, move
+	ext.w	d0
+	btst	#1,E_MIRROR(a0)
+	beq	.o11
+	neg.w	d0
+.o11:	add.w	d0,E_VELU(a0)
+.omove:	move.w	E_VELV(a0),d0
+	add.w	d0,E_V(a0)
+	move.w	E_VELU(a0),d0
+	add.w	d0,E_U(a0)
+	addq.l	#2,a1
+	bra	.cont
+.op12:	move.b	1(a1),d0		; accelerate along an angle (both on v)
+	ext.w	d0
+	bsr	vm_mirror_angle
+	move.l	a1,-(sp)
+	bsr	vm_sincos
+	move.l	(sp)+,a1
+	move.w	2(a1),d2
+	muls.w	d2,d1
+	muls.w	d2,d0
+	swap	d1
+	swap	d0
+	add.w	E_VELV(a0),d1
+	add.w	E_VELU(a0),d0
+	move.w	d1,E_VELV(a0)
+	move.w	d0,E_VELU(a0)
+	add.w	d1,E_V(a0)
+	add.w	d0,E_V(a0)
+	addq.l	#4,a1
+	bra	.cont
+.op13:	move.b	1(a1),d0		; v +- b towards the player
+	ext.w	d0
+	move.w	vm_pv,d1
+	cmp.w	E_V(a0),d1
+	bge	.o13
+	neg.w	d0
+.o13:	add.w	d0,E_V(a0)
+	addq.l	#2,a1
+	bra	.cont
+.op14:	move.b	1(a1),d0		; u +- b towards the player
+	ext.w	d0
+	move.w	vm_pu,d1
+	cmp.w	E_U(a0),d1
+	bge	.o14
+	neg.w	d0
+.o14:	add.w	d0,E_U(a0)
+	addq.l	#2,a1
+	bra	.cont
+.op15:	move.w	vm_pv,d1		; move towards the player by w / 256
+	sub.w	E_V(a0),d1
+	move.w	vm_pu,d2
+	sub.w	E_U(a0),d2
+	move.l	a1,-(sp)
+	bsr	vm_atan2
+	bsr	vm_sincos
+	move.l	(sp)+,a1
+	add.b	1(a1),d0		; (add.b to the sine, as the original)
+	move.w	2(a1),d2
+	muls.w	d2,d0
+	muls.w	d2,d1
+	asr.l	#8,d0
+	asr.l	#8,d1
+	add.w	d1,E_V(a0)
+	add.w	d0,E_U(a0)
+	addq.l	#4,a1
+	bra	.cont
+.op16:	addq.l	#2,a1			; target player (one player game)
+	bra	.cont
+.op17:	move.b	1(a1),d0		; +$43 |= b
+	or.b	d0,E_F43(a0)
+	addq.l	#2,a1
+	bra	.next
+.op18:	move.b	1(a1),d0		; +$43 &= ~b
+	not.b	d0
+	and.b	d0,E_F43(a0)
+	addq.l	#2,a1
+	bra	.next
+.op23:	move.b	1(a1),E_C68(a0)		; +$68 = b (no yield)
+	addq.l	#2,a1
+	bra	.next
+.op25:	moveq	#0,d0			; animation by heading: angle x n / 256 + base
+	move.b	E_ANGLE(a0),d0
+	lsl.w	#8,d0
+	move.b	1(a1),d1
+	ext.w	d1
+	mulu.w	d1,d0
+	swap	d0
+	add.w	2(a1),d0
+	addq.l	#4,a1
+	move.l	a1,-(sp)
+	bsr	vm_set_anim
+	move.l	(sp)+,a1
+	bra	.next
 	bra	.next
 
 .test:	cmp.b	#$FF,d0
@@ -599,42 +796,31 @@ vm_tick:
 	add.w	d0,a1
 	bra	.cont
 
-; vm_insn_len: d0.w = length of the instruction at a1 (2 when unknown)
+; vm_insn_len: d0.w = skip length of the instruction at a1: the ROM tables
+; of $F0D6 (vm_len_*, generated), indexed by the byte & $7F as in the original
 vm_insn_len:
+	move.l	a2,-(sp)
 	moveq	#0,d0
 	move.b	(a1),d0
-	cmp.b	#$FF,d0
-	bne	.c
-	moveq	#4,d0
-	rts
-.c:	tst.b	d0
 	bpl	.op
-	and.w	#$3F,d0
-	cmp.w	#$17,d0
-	bhi	.unk
-	move.b	.tlen(pc,d0.w),d0
-	rts
-.tlen:	dc.b	6,6,6,6,6,4,6,6,6,6,6,4,4,4,4,4,4,4,6,6,6,0,6,6
-.op:	tst.b	d0
-	bne	.o1
-	moveq	#0,d0			; 00 cmd: by motion command
+	lea	vm_len_tests,a2		; tests (and $FF)
+	bra	.tab
+.op:	bne	.o1
+	lea	vm_len_cmds,a2		; 00 cmd: by motion command
 	move.b	1(a1),d0
-	cmp.w	#6,d0
-	bhi	.unk
-	move.b	.mlen(pc,d0.w),d0
+	bra	.tab
+.o1:	lea	vm_len_ops,a2
+	cmp.b	#$2F,d0
+	bne	.tab
+	cmp.b	#$FF,9(a1)		; $2F followed by $FF at +9: 4 more
+	bne	.tab
+	move.b	(a2,d0.w),d0
+	addq.w	#4,d0
+	bra	.rts
+.tab:	and.w	#$7F,d0
+	move.b	(a2,d0.w),d0
+.rts:	move.l	(sp)+,a2
 	rts
-.mlen:	dc.b	2,8,8,12,12,14,14,0
-.o1:	cmp.w	#$32,d0
-	bhi	.unk
-	move.b	.olen(pc,d0.w),d0
-	bne	.rts
-.unk:	moveq	#2,d0
-.rts:	rts
-.olen:	dc.b	2,2,2,4,0,2,10,2,0,0,0,0,0,0,0,0	; $00-$0F
-	dc.b	0,0,0,0,0,0,0,0,0,2,0,0,0,0,0,0		; $10-$1F
-	dc.b	4,4,1,0,2,0,2,4,2,2,2,2,2,4,4,2		; $20-$2F
-	dc.b	6,2,4,0
-	even
 
 ; vm_test: d0.w = test number, d1.b = parameter, a1 -> test bytes; returns
 ; d0.b = 1 if true, a1 after the test bytes.  Uses d2-d5, a2.
@@ -646,8 +832,8 @@ vm_test:
 	jmp	.tt(pc,d0.w)
 .tt:	dc.w	.t00-.tt,.t01-.tt,.t02-.tt,.t03-.tt,.t04-.tt,.t05-.tt,.t06-.tt
 	dc.w	.t07-.tt,.t08-.tt,.t09-.tt,.t10-.tt,.true-.tt,.false-.tt,.false-.tt
-	dc.w	.t0e-.tt,.t0f-.tt,.true-.tt,.false-.tt,.false2-.tt,.t13-.tt
-	dc.w	.t14-.tt,.false-.tt,.false2-.tt,.false2-.tt
+	dc.w	.t0e-.tt,.t0f-.tt,.true-.tt,.t11-.tt,.t12-.tt,.t13-.tt
+	dc.w	.t14-.tt,.t15-.tt,.t16-.tt,.false2-.tt
 .true:	moveq	#1,d0
 	rts
 .false2:
@@ -722,34 +908,89 @@ vm_test:
 	muls.w	d3,d3
 	cmp.l	d3,d2
 	bra	.le
-.t09:	move.w	(a1)+,d4		; near the side limits (default bounds)
-	move.w	E_U(a0),d2
+.t09:	move.w	(a1)+,d4		; near the floor side limits ($F8F4)
+	bsr	.limits			; d2 = world u, d3 = lo, d5 = hi
+	tst.w	d2
 	bmi	.t09l
-.t09h:	move.w	#$700,d3
-	sub.w	d2,d3
-	cmp.w	d4,d3
+.t09h:	sub.w	d2,d5			; hi - u <= lim: true
+	cmp.w	d4,d5
 	ble	.true
-.t09l:	move.w	d2,d3
-	add.w	#$600,d3
-	cmp.w	d4,d3
+.t09l:	sub.w	d3,d2			; u - lo <= lim
+	cmp.w	d4,d2
 	bra	.le
-.t10:	move.w	(a1)+,d4		; same, in the direction of the motion
-	move.w	E_U(a0),d2
+.t10:	move.w	(a1)+,d4		; same, in the direction of the motion ($F938)
+	bsr	.limits
 	tst.w	E_VELU(a0)
-	beq	.t09x
+	beq	.t09h
 	bmi	.t10m
-	move.w	#$700,d3
-	sub.w	d2,d3
-	cmp.w	d4,d3
+	sub.w	d2,d5
+	cmp.w	d4,d5
 	bra	.le
 .t10m:	neg.w	d4
-	move.w	d2,d3
-	add.w	#$600,d3
-	cmp.w	d4,d3
+	sub.w	d3,d2
+	cmp.w	d4,d2
 	bra	.le
-.t09x:	tst.w	d2
-	bmi	.t09l
-	bra	.t09h
+; limits of the object row (a6+$A7E; -$600..$700 from v >= $1400)
+.limits:
+	move.w	E_V(a0),d2
+	cmp.w	#$1400,d2
+	bge	.ldef
+	ext.l	d2
+	add.l	cam16,d2
+	asr.l	#4,d2
+	bsr	floor_limits
+	move.w	d3,d5
+	move.w	d2,d3
+	bra	.lu
+.ldef:	move.w	#-$600,d3
+	move.w	#$700,d5
+.lu:	move.w	E_U(a0),d2
+	add.w	lat16,d2
+	rts
+.t11:	move.b	E_OFLAGS(a0),d0		; flags +$0 & param, cleared when set
+	and.b	d1,d0
+	sne	d0
+	beq	.t11f
+	move.b	d1,d2
+	not.b	d2
+	or.b	#$F0,d2
+	and.b	d2,E_OFLAGS(a0)
+.t11f:	and.b	#1,d0
+	rts
+.t12:	move.b	E_F43(a0),d0		; +$43 & b == b2
+	and.b	(a1)+,d0
+	cmp.b	(a1)+,d0
+	seq	d0
+	and.b	#1,d0
+	rts
+.t15:	tst.w	E_HP(a0)		; +$78 >= hp: half-health trigger
+	beq	.false
+	move.w	E_T78(a0),d0
+	cmp.w	E_HP(a0),d0
+	blo	.false
+	lsr.w	E_T78(a0)
+	bra	.true
+.t16:	moveq	#0,d2			; formation flag a6+$5AB0[b] compare
+	move.b	(a1)+,d2
+	lea	form_flags,a2
+	move.b	(a2,d2.w),d2
+	move.b	(a1)+,d3
+	tst.b	d1
+	bne	.t16e
+	cmp.b	d2,d3			; 0: b2 >= flag
+	shs	d0
+	and.b	#1,d0
+	rts
+.t16e:	cmp.b	#4,d1
+	bne	.t16a
+	cmp.b	d2,d3			; 4: b2 == flag
+	seq	d0
+	and.b	#1,d0
+	rts
+.t16a:	and.b	d2,d3			; 8: b2 & flag
+	sne	d0
+	and.b	#1,d0
+	rts
 .t0e:	tst.b	d1			; timer +$69 (param 0) or +$6A elapsed
 	bne	.t0e6
 	tst.b	E_T69(a0)
@@ -816,6 +1057,23 @@ vm_read_angle_speed:
 	cmp.w	#$8000,d0
 	beq	.rts
 	move.b	d0,E_SPEED(a0)
+.rts:	rts
+
+; vm_mirror_angle ($FA5A): d0.w angle byte mirrored by +$75 bits 0-1.  Uses d1.
+vm_mirror_angle:
+	moveq	#3,d1
+	and.b	E_MIRROR(a0),d1
+	beq	.rts
+	cmp.b	#2,d1
+	beq	.m2
+	bhi	.m3
+	add.w	#$40,d0
+	neg.w	d0
+	sub.w	#$80,d0
+	rts
+.m2:	neg.w	d0
+	rts
+.m3:	add.b	#$80,d0
 .rts:	rts
 
 ; vm_setup: d0.w = motion command, a1 -> parameters; returns a1 after them
