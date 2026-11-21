@@ -487,8 +487,29 @@ where it depends on the player).
 
 Animation scripts (+$22, stepper `$5AC0`): `dur | flag<<8` + frame word, or commands
 `$F000` end, `$F1` jump, `$F2nn` move (v += hi x 16, u += lo x 16, wait nn), `$F3/$F4`
-counted loop, `$F5` call `$EA0A`, `$F6` palette, `$F7` sound. Discs and saucers only
-spin (13 and 6 frames); their motion is the path.
+counted loop, `$F5` call `$EA0A`, `$F6` palette, `$F7` sound (frames 1-based). Discs and saucers only
+spin (12 and 6 frames, one per frame; the disc script starts with one invisible frame); their motion is the path.
+
+### Player ship and shots (measured in MAME)
+
+The frame field of objects (+$3, and the low byte of "tile code" words such as
+`$0501`) is **1-based**: 0 = no sprite, n = frame n-1 of the graphic (`$6160`). The
+"tile code $501" of the normal shot is graphic `$05`, frame 0, not a C-ROM tile.
+
+- Ship: graphic `$01` (all frames 2x2 tiles, anchor (20,21)). Displayed frame from the
+  roll +$46 (-1024..1024): band k = (roll+128) >> 8 in -4..4; k = 4: frames 0-2,
+  3: 3, 2: 4, 1: 5, 0: frames 6-8, -1: 9, -2: 10, -3: 11, -4: frames 12-14. Bands
+  0 and +-4 cycle the engine flames: frame = base + 2 - (+$48 >> 2), +$48 counting
+  0..11 (4 frames per image). Frames 24-35 (large ship) and 36-39 are not used in
+  flight.
+- Roll: += 4 x the lateral speed u of the stick (15, 21 on diagonals; right/down
+  positive, left/up negative), clamped to +-1024; without lateral input it returns to
+  0 by 32 per frame.
+- Normal shot: graphic `$05`, frames 0/1 alternating every frame in flight (dot,
+  short streak), spawned at the ship anchor + (8, -4) px and moving +96 v units per
+  frame (x +6, y -3 px). On impact: frames 2-7 (star, then rings), about 3 frames
+  each. Frames 26-32 (growing beam), 33-39 (comet) and 40-45 (rings) belong to the
+  other weapons / charge shot (`$0522`-`$052E` seen in the demo).
 
 ### Explosions
 

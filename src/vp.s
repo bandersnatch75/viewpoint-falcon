@@ -20,10 +20,18 @@ MAX_TICKS	equ	4
 PLAYER_SPEED	equ	2		; px/tick (orig ~1.2 at 50Hz; 2 for prototype)
 
 PROJ_MAX	equ	8		; max simultaneous projectiles
-PROJ_DX		equ	5		; pixels/tick rightward
-PROJ_DY		equ	-3		; pixels/tick upward (isometric forward)
+SHOT_DX		equ	6		; px per original frame (orig +96 v units: x+6, y-3)
+SHOT_DY		equ	-3
+SHOT_SPAWN_X	equ	VP_SHIP_AX+8	; from the ship box (orig: ship anchor + 8,-4 px)
+SHOT_SPAWN_Y	equ	VP_SHIP_AY-4
+SHOT_IMPACT	equ	18		; original frames of the impact (frames 2-7, 3 each)
 PROJ_COOL	equ	12		; ticks between shots (orig 14 at 59Hz)
-PROJ_ENTRY	equ	6		; bytes per projectile (x.w, y.w, active.w)
+PROJ_ENTRY	equ	6		; x.w y.w (anchor), state.w (0 free, -1 flying, n impact)
+
+TILT_MAX	equ	1024		; ship roll (orig +$46)
+TILT_ACCEL	equ	4		; per original frame: 4 x lateral speed
+TILT_DECAY	equ	32		; per original frame without lateral move
+SHIP_DU		equ	15		; orig lateral speed per frame (21 on diagonals)
 
 ENEMY_MAX	equ	8
 ; enemy slot: x.w y.w (sprite top-left on screen), active.w (0 free, 1 not yet
@@ -38,6 +46,7 @@ E_RUN		equ	16
 E_DU		equ	18
 E_DV		equ	19
 E_AGE		equ	20
+E_ANIM		equ	22		; animation frame (byte)
 ENEMY_LIFE	equ	3000		; ticks before a slot is reclaimed anyway
 NG_RATE		equ	59185		; original frames per 1000 s (59.185 Hz)
 CAMERA_DV	equ	8		; camera moves +8 v units per original frame
@@ -109,7 +118,6 @@ main:
 	move.w	#INIT_LIVES,lives
 	clr.l	score
 	move.l	#EXTRA_LIFE_1,next_life
-	move.w	#$7FFF,tile1_end
 	endc
 	bsr	clock50
 	move.l	d0,last
@@ -200,6 +208,81 @@ logic:
 	move.w	#1,quit
 .noesc:
 	ifd	RENDER_MODE
+	; Original frames to run this tick (59.185 Hz values on 50 Hz ticks)
+	move.l	ng_acc,d2
+	add.l	#NG_RATE,d2
+	moveq	#0,d5
+.ngl:	cmp.l	#50000,d2
+	blo.s	.ngd
+	sub.l	#50000,d2
+	addq.w	#1,d5
+	bra.s	.ngl
+.ngd:	move.l	d2,ng_acc
+	move.w	d5,ng_frames
+	add.w	d5,ng_count
+
+	; --- Ship roll (orig +$46): driven by the lateral (u) component of the stick ---
+	moveq	#0,d3			; lateral direction: right/down +1, left/up -1
+	btst	#JOY_RIGHT,d0
+	beq.s	.tl1
+	addq.w	#1,d3
+.tl1:	btst	#JOY_DOWN,d0
+	beq.s	.tl2
+	addq.w	#1,d3
+.tl2:	btst	#JOY_LEFT,d0
+	beq.s	.tl3
+	subq.w	#1,d3
+.tl3:	btst	#JOY_UP,d0
+	beq.s	.tl4
+	subq.w	#1,d3
+.tl4:	add.w	d3,d3
+	lea	tilt_step,a1
+	move.w	4(a1,d3.w),d3		; 4 x lateral speed (0, +-60, +-84)
+	move.w	d5,d4
+	bra.s	.tlin
+.tlfr:	move.w	tilt,d2
+	tst.w	d3
+	bne.s	.tlacc
+	tst.w	d2			; no lateral move: back towards level
+	beq.s	.tlset
+	bmi.s	.tlneg
+	sub.w	#TILT_DECAY,d2
+	bpl.s	.tlset
+	moveq	#0,d2
+	bra.s	.tlset
+.tlneg:	add.w	#TILT_DECAY,d2
+	bmi.s	.tlset
+	moveq	#0,d2
+	bra.s	.tlset
+.tlacc:	add.w	d3,d2
+	cmp.w	#TILT_MAX,d2
+	ble.s	.tlc1
+	move.w	#TILT_MAX,d2
+.tlc1:	cmp.w	#-TILT_MAX,d2
+	bge.s	.tlset
+	move.w	#-TILT_MAX,d2
+.tlset:	move.w	d2,tilt
+	addq.b	#1,ship_anim		; engine cycle (orig +$48): 0..11
+	cmp.b	#12,ship_anim
+	blo.s	.tlin
+	clr.b	ship_anim
+.tlin:	dbra	d4,.tlfr
+	; frame: roll band (tilt+128)/256 in -4..4; level and full bands cycle the engine
+	move.w	tilt,d2
+	add.w	#128,d2
+	asr.w	#8,d2
+	lea	ship_tilt_frames+4,a1
+	moveq	#0,d3
+	move.b	(a1,d2.w),d3
+	bpl.s	.tlfix
+	and.w	#$7F,d3
+	moveq	#0,d2
+	move.b	ship_anim,d2
+	lsr.w	#2,d2
+	addq.w	#2,d3
+	sub.w	d2,d3			; base + 2 - anim/4
+.tlfix:	move.w	d3,ship_frame
+
 	; --- Player movement + auto-scroll (RENDER_MODE) ---
 	btst	#JOY_RIGHT,d0
 	beq.s	.pnr
@@ -243,17 +326,27 @@ logic:
 	sub.w	#VP_BG_PY,cam_y
 .nscr:
 	; --- Projectile logic ---
-	; Move active projectiles diagonally (right+up = isometric forward)
+	; Shots fly along +v (isometric forward); after a hit they play the impact
 	lea	proj_data,a0
 	moveq	#PROJ_MAX-1,d1
-.pmov:	tst.w	4(a0)
+	move.w	ng_frames,d3
+.pmov:	move.w	4(a0),d2
 	beq.s	.pnxt
-	add.w	#PROJ_DX,(a0)
-	add.w	#PROJ_DY,2(a0)
-	cmp.w	#SCR_W,(a0)
+	bpl.s	.pimp
+	move.w	d3,d4			; flying: one step per original frame
+	bra.s	.pstin
+.pst:	addq.w	#SHOT_DX,(a0)
+	subq.w	#-SHOT_DY,2(a0)
+.pstin:	dbra	d4,.pst
+	cmp.w	#SCR_W+16,(a0)
 	bge.s	.pkill
 	cmp.w	#-16,2(a0)
 	bgt.s	.pnxt
+	bra.s	.pkill
+.pimp:	add.w	d3,d2			; impact: count original frames
+	move.w	d2,4(a0)
+	cmp.w	#SHOT_IMPACT,d2
+	bls.s	.pnxt
 .pkill:	clr.w	4(a0)
 .pnxt:	addq.l	#PROJ_ENTRY,a0
 	dbra	d1,.pmov
@@ -273,26 +366,17 @@ logic:
 	dbra	d1,.ffind
 	bra.s	.fend			; no free slot
 .fspn:	move.w	player_x,d1
-	add.w	#28,d1
-	move.w	d1,(a0)			; proj x = ship nose (right)
+	add.w	#SHOT_SPAWN_X,d1
+	move.w	d1,(a0)
 	move.w	player_y,d1
-	subq.w	#2,d1
-	move.w	d1,2(a0)		; proj y = ship top (forward)
-	move.w	#-1,4(a0)		; active
+	add.w	#SHOT_SPAWN_Y,d1
+	move.w	d1,2(a0)
+	move.w	#-1,4(a0)		; flying
 	move.w	#PROJ_COOL,fire_cool
 .fend:
 
 	; --- Enemy logic ---
-	; Original frames to run this tick (59.185 Hz paths on 50 Hz ticks)
-	move.l	ng_acc,d2
-	add.l	#NG_RATE,d2
-	moveq	#0,d5
-.ngl:	cmp.l	#50000,d2
-	blo.s	.ngd
-	sub.l	#50000,d2
-	addq.w	#1,d5
-	bra.s	.ngl
-.ngd:	move.l	d2,ng_acc
+	move.w	ng_frames,d5
 
 	; Play each enemy's path: velocity runs (count, du, dv) per original frame
 	lea	enemy_data,a0
@@ -320,7 +404,15 @@ logic:
 	ext.w	d2
 	subq.w	#CAMERA_DV,d2
 	add.w	d2,E_V(a0)
-	tst.w	E_RUN(a0)
+	move.w	6(a0),d2		; spin animation, one frame per original frame
+	add.w	d2,d2
+	lea	enemy_frames,a2
+	addq.b	#1,E_ANIM(a0)
+	move.b	E_ANIM(a0),d4
+	cmp.b	(a2,d2.w),d4
+	blo.s	.eanok
+	clr.b	E_ANIM(a0)
+.eanok:	tst.w	E_RUN(a0)
 	bmi.s	.ein
 	subq.w	#1,E_RUN(a0)
 .ein:	dbra	d3,.estp
@@ -395,11 +487,12 @@ logic:
 	move.l	d2,E_PATH(a0)
 	clr.w	E_RUN(a0)
 	clr.w	E_AGE(a0)
+	clr.b	E_ANIM(a0)
 	move.w	#-100,(a0)		; off screen until its first move
 	move.w	#-100,2(a0)
 	move.w	#1,4(a0)		; active, not yet seen
 .wskip:	lea	WAVE_ENTRY(a1),a1
-	bra.s	.wnext
+	bra	.wnext
 .wdone:	move.l	a1,wave_ptr
 	addq.w	#1,stage_tick
 .wend:
@@ -407,13 +500,13 @@ logic:
 	; --- Projectile-enemy collision ---
 	lea	proj_data,a0
 	moveq	#PROJ_MAX-1,d1
-.pcol:	tst.w	4(a0)
-	beq	.pcnx
+.pcol:	cmp.w	#-1,4(a0)
+	bne	.pcnx
 	lea	enemy_data,a1
 	moveq	#ENEMY_MAX-1,d0
 .ecol:	tst.w	4(a1)
 	beq	.ecnx
-	; shot centre (proj + 8) inside the enemy box, widened by HIT_MARGIN
+	; shot anchor inside the enemy box, widened by HIT_MARGIN
 	move.w	6(a1),d4
 	add.w	d4,d4
 	lea	enemy_size,a2
@@ -421,16 +514,16 @@ logic:
 	add.w	#HIT_MARGIN*2,d4	; d4 = box size + margins
 	move.w	(a0),d2			; proj x
 	sub.w	(a1),d2			; dx = proj_x - enemy_x
-	add.w	#8+HIT_MARGIN,d2
+	add.w	#HIT_MARGIN,d2
 	cmp.w	d4,d2
 	bhs.s	.ecnx			; unsigned: dx < 0 or dx >= size
 	move.w	2(a0),d2		; proj y
 	sub.w	2(a1),d2		; dy = proj_y - enemy_y
-	add.w	#8+HIT_MARGIN,d2
+	add.w	#HIT_MARGIN,d2
 	cmp.w	d4,d2
 	bhs.s	.ecnx
-	; hit: deactivate both, spawn explosion, score + extra life
-	clr.w	4(a0)
+	; hit: shot plays its impact, enemy explodes, score + extra life
+	move.w	#1,4(a0)
 	bsr	expl_enemy
 	clr.w	4(a1)
 	add.l	#SCORE_INC,score
@@ -632,57 +725,68 @@ draw:
 	sub.w	#VP_BG_PY,bg_vy
 	dbra	d6,.bgvl
 
-	; Pass 2: draw player tiles (flash if invulnerable)
+	; Pass 2: draw the ship (roll frame), flashing while invulnerable
 	tst.w	invuln
 	beq.s	.pvis
 	move.l	tick,d0
 	btst	#1,d0
 	bne.s	.pflash
-.pvis:	move.w	player_x,render_ox
-	move.w	player_y,render_oy
-	move.l	buffer,a4
-	add.l	#VP_PL_CMDS,a4
-	bsr	draw_tiles
+.pvis:	move.w	player_x,d0
+	add.w	#VP_SHIP_AX,d0
+	move.w	d0,render_ox
+	move.w	player_y,d0
+	add.w	#VP_SHIP_AY,d0
+	move.w	d0,render_oy
+	move.l	buffer,a3
+	add.l	#VP_SHIP,a3
+	move.w	ship_frame,d2
+	bsr	draw_set
 .pflash:
 
-	; Pass 3: draw projectiles (tile-based)
+	; Pass 3: draw shots (flight frames 0/1 alternate, impact frames 2-7)
 	lea	proj_data,a4
 	moveq	#PROJ_MAX-1,d6
-.pdr:	tst.w	4(a4)
+.pdr:	move.w	4(a4),d2
 	beq.s	.pskp
-	move.w	(a4),tile1_cmd
-	move.w	2(a4),tile1_cmd+2
-	move.w	#VP_PROJ_TILE,tile1_cmd+4
-	clr.w	render_ox
-	clr.w	render_oy
-	movem.l	a4-a5/d6,-(sp)
-	lea	tile1_cmd,a4
-	bsr	draw_tiles
-	movem.l	(sp)+,a4-a5/d6
+	bpl.s	.pdimp
+	moveq	#1,d2
+	and.w	ng_count,d2
+	bra.s	.pddr
+.pdimp:	subq.w	#1,d2
+	ext.l	d2
+	divu.w	#3,d2
+	addq.w	#2,d2
+	cmp.w	#VP_SHOT_FRAMES-1,d2
+	bls.s	.pddr
+	moveq	#VP_SHOT_FRAMES-1,d2
+.pddr:	move.w	(a4),render_ox
+	move.w	2(a4),render_oy
+	move.l	buffer,a3
+	add.l	#VP_SHOT,a3
+	bsr	draw_set
 .pskp:	addq.l	#PROJ_ENTRY,a4
 	dbra	d6,.pdr
 
-	; Pass 4: draw enemies (disc: 1 tile, saucer: 2x2 command list)
+	; Pass 4: draw enemies (spinning frames around their anchor)
 	lea	enemy_data,a4
 	moveq	#ENEMY_MAX-1,d6
 .edr:	tst.w	4(a4)
 	beq.s	.eskp
-	movem.l	a4-a5/d6,-(sp)
-	tst.w	6(a4)
-	bne.s	.esauc
-	move.w	(a4),tile1_cmd
-	move.w	2(a4),tile1_cmd+2
-	move.w	#VP_ENEMY_TILE,tile1_cmd+4
-	clr.w	render_ox
-	clr.w	render_oy
-	lea	tile1_cmd,a4
-	bra.s	.edraw
-.esauc:	move.w	(a4),render_ox
-	move.w	2(a4),render_oy
-	move.l	buffer,a4
-	add.l	#VP_SAUCER_CMDS,a4
-.edraw:	bsr	draw_tiles
-	movem.l	(sp)+,a4-a5/d6
+	move.w	6(a4),d2
+	lsl.w	#2,d2
+	lea	enemy_anchor,a2
+	move.w	(a4),d0
+	add.w	(a2,d2.w),d0
+	move.w	d0,render_ox
+	move.w	2(a4),d0
+	add.w	2(a2,d2.w),d0
+	move.w	d0,render_oy
+	lea	enemy_sets,a2
+	move.l	(a2,d2.w),a3
+	add.l	buffer,a3
+	moveq	#0,d2
+	move.b	E_ANIM(a4),d2
+	bsr	draw_set
 .eskp:	lea	ENEMY_ENTRY(a4),a4
 	dbra	d6,.edr
 
@@ -695,16 +799,11 @@ draw:
 	sub.w	d0,d2			; age 0..EXPL_TIME-1
 	mulu.w	#VP_EXPL_FRAMES,d2
 	divu.w	#EXPL_TIME,d2		; frame
-	add.w	d2,d2
-	move.l	buffer,a3
-	add.l	#VP_EXPL,a3
-	add.w	(a3,d2.w),a3		; frame command list
 	move.w	(a4),render_ox
 	move.w	2(a4),render_oy
-	movem.l	a4-a5/d6,-(sp)
-	move.l	a3,a4
-	bsr	draw_tiles
-	movem.l	(sp)+,a4-a5/d6
+	move.l	buffer,a3
+	add.l	#VP_EXPL,a3
+	bsr	draw_set
 .xskp:	addq.l	#EXPL_ENTRY,a4
 	dbra	d6,.xdr
 
@@ -1155,6 +1254,17 @@ draw_lives:
 .done:	movem.l	(sp)+,d0-d4/a0
 	rts
 
+; draw_set: frame d2 of the sprite set a3 (offset table + command lists) at
+; render_ox/oy.  Preserves d6, a4, a5.
+draw_set:
+	movem.l	d6/a4-a5,-(sp)
+	add.w	d2,d2
+	add.w	(a3,d2.w),a3
+	move.l	a3,a4
+	bsr	draw_tiles
+	movem.l	(sp)+,d6/a4-a5
+	rts
+
 ; stage_start: rewind the stage wave table
 stage_start:
 	move.l	buffer,a0
@@ -1196,6 +1306,13 @@ expl_enemy:
 	ifd	RENDER_MODE
 enemy_size:	dc.w	16,32		; sprite box per enemy kind (disc, saucer)
 enemy_anchor:	dc.w	VP_DISC_AX,VP_DISC_AY,VP_SAUCER_AX,VP_SAUCER_AY
+enemy_sets:	dc.l	VP_DISC,VP_SAUCER	; sprite sets per kind (offsets in buffer)
+enemy_frames:	dc.b	VP_DISC_FRAMES,0,VP_SAUCER_FRAMES,0	; indexed by kind*2
+tilt_step:	dc.w	-TILT_ACCEL*21,-TILT_ACCEL*SHIP_DU,0
+		dc.w	TILT_ACCEL*SHIP_DU,TILT_ACCEL*21
+; ship frame per roll band -4..4 ($80 + base: base..base+2 engine cycle)
+ship_tilt_frames:	dc.b	$80+12,11,10,9,$80+6,5,4,3,$80+0
+	even
 digit_font:
 	dc.b	$60,$90,$90,$90,$60	; 0
 	dc.b	$20,$60,$20,$20,$70	; 1
@@ -1241,12 +1358,16 @@ player_x:	ds.w	1
 player_y:	ds.w	1
 render_ox:	ds.w	1
 render_oy:	ds.w	1
-tile1_cmd:	ds.w	3		; x, y, tile_idx (1-tile command list)
-tile1_end:	ds.w	1		; terminator ($7FFF, set at init)
 proj_data:	ds.b	PROJ_MAX*PROJ_ENTRY	; x.w, y.w, active.w per slot
 fire_cool:	ds.w	1
 enemy_data:	ds.b	ENEMY_MAX*ENEMY_ENTRY	; see ENEMY_ENTRY
 ng_acc:		ds.l	1		; original-frame accumulator (1/50000 units)
+ng_frames:	ds.w	1		; original frames run by this tick (1 or 2)
+ng_count:	ds.w	1		; original frames since start (animation phase)
+tilt:		ds.w	1		; ship roll, -TILT_MAX..TILT_MAX
+ship_frame:	ds.w	1
+ship_anim:	ds.b	1		; engine cycle 0..11
+	even
 wave_ptr:	ds.l	1		; next entry of the stage wave table
 stage_tick:	ds.w	1		; ticks since the stage (re)start
 expl_data:	ds.b	EXPL_MAX*EXPL_ENTRY	; x.w, y.w, timer.w per slot

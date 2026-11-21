@@ -733,28 +733,20 @@ def main_render():
                 attr = struct.unpack_from(">H", scb1, off + 2)[0]
                 if tn != 0:
                     used_pals.add((attr >> 8) & 0xFF)
-    # Ship palette (tiles 79-82 from C-ROM, not in active sprite list)
-    SHIP_PAL = 48
-    used_pals.add(SHIP_PAL)
-    # Projectile uses a custom tile with ship palette (no extra palette needed)
-    # Enemy: tile 707, palette 66 (disc saucer with red center)
-    ENEMY_PAL = 66
-    ENEMY_TILE = 707
-    used_pals.add(ENEMY_PAL)
-    # Green-dome saucer (type $0A): graphic $0C frame 0, palette from the P-ROM
+    # Object graphics from the P-ROM tables: frames relative to their anchor,
+    # each set with its own palette (see docs/analysis.md, "Object graphics")
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import vp_waves
     p_rom = vp_waves.load_prom()
-    SAUCER_GID = 0x0C
-    sc_cols, sc_rows, sc_tiles, sc_anchor, sc_pal = rom_graphic(p_rom, SAUCER_GID, 0)
-    # Red-eye disc: our tile 707 is the top (sprite) tile of graphic $0B frame 1
-    DISC_GID = 0x0B
-    _, _, disc_tiles, disc_anchor, _ = rom_graphic(p_rom, DISC_GID, 1)
-    assert disc_tiles[0] == ENEMY_TILE
-    # Small explosion: graphic $4E (12 frames), palette from the P-ROM
-    EXPL_GID = 0x4E
-    expl_frames = [rom_graphic(p_rom, EXPL_GID, f) for f in range(rom_frame_count(p_rom, EXPL_GID))]
-    ex_pal = expl_frames[0][4]
+    SPRITE_SETS = [                 # name, graphic id, frames (0-based)
+        ("SHIP", 0x01, range(15)),      # tilt: 0-2 / 12-14 full, 6-8 level (engine cycle)
+        ("SHOT", 0x05, range(8)),       # 0-1 in flight, 2-7 impact
+        ("DISC", 0x0B, range(12)),      # spin
+        ("SAUCER", 0x0C, range(6)),     # spin
+        ("EXPL", 0x4E, range(12)),      # small explosion
+    ]
+    sets = {name: (gid, [rom_graphic(p_rom, gid, f) for f in frames])
+            for name, gid, frames in SPRITE_SETS}
 
     # Assign palette slots (0-based, deduplicated by color data)
     ng_pal_key = {}
@@ -773,18 +765,15 @@ def main_render():
             key_to_slot[key] = slot
             slot_rgb.append([ng_to_rgb(w) for w in key])
         pal_slot[p] = key_to_slot[key]
-    sc_key = tuple(sc_pal)
-    if sc_key not in key_to_slot:
-        key_to_slot[sc_key] = len(key_to_slot)
-        slot_rgb.append([ng_to_rgb(w) for w in sc_key])
-    saucer_slot = key_to_slot[sc_key]
-    ex_key = tuple(ex_pal)
-    if ex_key not in key_to_slot:
-        key_to_slot[ex_key] = len(key_to_slot)
-        slot_rgb.append([ng_to_rgb(w) for w in ex_key])
-    expl_slot = key_to_slot[ex_key]
+    set_slot = {}
+    for name, (gid, frames) in sets.items():
+        key = tuple(frames[0][4])
+        if key not in key_to_slot:
+            key_to_slot[key] = len(key_to_slot)
+            slot_rgb.append([ng_to_rgb(w) for w in key])
+        set_slot[name] = key_to_slot[key]
     n_slots = len(key_to_slot)
-    print(f"Palette slots: {n_slots} (from {len(used_pals)} NG palettes + saucer + explosion)")
+    print(f"Palette slots: {n_slots} (from {len(used_pals)} floor palettes + sprite sets)")
 
     # Build Falcon palette and color remapping
     max_colors = (1 << n_planes) - 1  # non-zero indices available
@@ -912,58 +901,20 @@ def main_render():
                 if -15 <= y_scr < SCR_H and -15 <= x_pos < SCR_W:
                     bg_cmds.append((x_pos, y_scr, bank_idx))
 
-    # Player ship: tiles 79-82 from C-ROM, palette 48, 2x2 grid (32x32 px)
-    SHIP_TILES = [(79, 0, 0), (80, 0, 16), (81, 16, 0), (82, 16, 16)]
-    ship_slot = pal_slot[SHIP_PAL]
-    pl_cmds = []
-    for tile_code, dx, dy in SHIP_TILES:
-        bank_idx = add_tile(tile_code, ship_slot, 0, 0)
-        pl_cmds.append((dx, dy, bank_idx))
-    print(f"Ship: 4 tiles from C-ROM (codes 79-82, pal {SHIP_PAL})")
-
-    # Projectile: hand-drawn 6x6 diamond (bright white, ci=8 in ship palette)
-    # Centered in the 16x16 tile at (5,5)-(10,10)
-    proj_pix = np.zeros((16, 16), dtype=np.uint8)
-    diamond = [
-        (7, 5), (8, 5),
-        (6, 6), (7, 6), (8, 6), (9, 6),
-        (5, 7), (6, 7), (7, 7), (8, 7), (9, 7), (10, 7),
-        (5, 8), (6, 8), (7, 8), (8, 8), (9, 8), (10, 8),
-        (6, 9), (7, 9), (8, 9), (9, 9),
-        (7, 10), (8, 10),
-    ]
-    for x, y in diamond:
-        proj_pix[y, x] = 8  # ci=8 = white in palette 48
-    proj_bank_idx = len(tile_bank_map)
-    tile_bank_map[("proj_custom", 0, 0, 0)] = proj_bank_idx
-    for row in range(16):
-        bits = proj_pix[row]
-        mask_word = 0
-        for p in range(n_planes):
-            word = 0
-            for x in range(16):
-                ci = color_remap.get((pal_slot[SHIP_PAL], int(bits[x])), 0)
-                if (ci >> p) & 1:
-                    word |= 1 << (15 - x)
-            tile_bank_data += struct.pack(">H", word)
-        for x in range(16):
-            ci = color_remap.get((pal_slot[SHIP_PAL], int(bits[x])), 0)
-            if ci != 0:
-                mask_word |= 1 << (15 - x)
-        tile_bank_data += struct.pack(">H", mask_word)
-    print(f"Projectile: custom 6x6 diamond -> bank {proj_bank_idx}")
-
-    # Enemy tile (single 16x16 tile)
-    enemy_slot = pal_slot[ENEMY_PAL]
-    enemy_bank_idx = add_tile(ENEMY_TILE, enemy_slot, 0, 0)
-    print(f"Enemy: tile {ENEMY_TILE} pal {ENEMY_PAL} -> bank {enemy_bank_idx}")
-
-    saucer_cmds = []
-    for i, t in enumerate(sc_tiles):
-        c, r = divmod(i, sc_rows)
-        saucer_cmds.append((c * 16, r * 16, add_tile(t, saucer_slot, 0, 0)))
-    print(f"Saucer: gid {SAUCER_GID:#x} {sc_cols}x{sc_rows} tiles "
-          + " ".join(f"{t:#x}" for t in sc_tiles))
+    # Sprite sets: per frame, tiles relative to the frame anchor
+    set_lists = {}
+    for name, (gid, frames) in sets.items():
+        lists = []
+        for cols, rows, tiles, (ax, ay), _ in frames:
+            cmds = []
+            for i, t in enumerate(tiles):
+                if t:
+                    c, r = divmod(i, rows)
+                    cmds.append((c * 16 - ax, r * 16 - ay, add_tile(t, set_slot[name], 0, 0)))
+            lists.append(cmds)
+        set_lists[name] = lists
+        print(f"{name}: graphic {gid:#04x}, {len(lists)} frames, "
+              f"{sum(len(c) for c in lists)} tiles")
 
     waves = stage_waves(p_rom, 1)
     print(f"Stage 1 waves: {len(waves)} spawns, last at tick {waves[-1][0]}")
@@ -978,31 +929,18 @@ def main_render():
             path_data += path_stream(p_rom, *key)
     print(f"Paths: {len(path_off)} streams, {len(path_data)} bytes")
 
-    # Explosion frames: command lists relative to the anchor
-    expl_lists = []
-    for cols, rows, tiles, (ax, ay), _ in expl_frames:
-        cmds = []
-        for i, t in enumerate(tiles):
-            c, r = divmod(i, rows)
-            cmds.append((c * 16 - ax, r * 16 - ay, add_tile(t, expl_slot, 0, 0)))
-        expl_lists.append(cmds)
-    print(f"Explosion: gid {EXPL_GID:#x}, {len(expl_lists)} frames, "
-          f"{sum(len(c) for c in expl_lists)} tiles")
-
     n_bank = len(tile_bank_map)
-    n_cmds = len(bg_cmds) + len(pl_cmds)
+    n_cmds = len(bg_cmds)
     print(f"Tile bank: {n_bank} tiles, {len(tile_bank_data)} bytes "
           f"({len(tile_bank_data) // 1024} KB)")
     print(f"Render commands: {n_cmds} visible tiles")
 
-    # Player commands are already relative to (0,0) top-left
-    pl_cmds_rel = pl_cmds
-    # Place ship at center-bottom of screen initially
+    # Place ship at center-bottom of screen initially (top-left of its 32x32 box)
     pl_ox = (SCR_W - 32) // 2
     pl_oy = SCR_H - 48
 
     print(f"  Background: {len(bg_cmds)} tiles")
-    print(f"  Player: {len(pl_cmds_rel)} tiles, default pos ({pl_ox},{pl_oy})")
+    print(f"  Player: default pos ({pl_ox},{pl_oy})")
 
     # --- Pack command lists ---
     bg_data = bytearray()
@@ -1010,40 +948,34 @@ def main_render():
         bg_data += struct.pack(">hhH", x, y, idx)
     bg_data += struct.pack(">h", 0x7FFF)
 
-    pl_data = bytearray()
-    for x, y, idx in pl_cmds_rel:
-        pl_data += struct.pack(">hhH", x, y, idx)
-    pl_data += struct.pack(">h", 0x7FFF)
-
-    sc_data = bytearray()
-    for x, y, idx in saucer_cmds:
-        sc_data += struct.pack(">hhH", x, y, idx)
-    sc_data += struct.pack(">h", 0x7FFF)
+    # sprite sets: frame offset table (words, from the set start) then lists
+    set_data = {}
+    for name, lists in set_lists.items():
+        table = bytearray()
+        body = bytearray()
+        for cmds in lists:
+            table += struct.pack(">H", 2 * len(lists) + len(body))
+            for x, y, idx in cmds:
+                body += struct.pack(">hhH", x, y, idx)
+            body += struct.pack(">h", 0x7FFF)
+        set_data[name] = table + body
 
     wv_data = bytearray()
     for tick, u0, v0, kind, typ, param in waves:
         wv_data += struct.pack(">HhhHH", tick, u0, v0, kind, path_off[(typ, param)])
     wv_data += struct.pack(">H", 0x7FFF)
 
-    # explosion: offset table (words, relative to its start) then the lists
-    ex_data = bytearray()
-    ex_lists = bytearray()
-    for cmds in expl_lists:
-        ex_data += struct.pack(">H", 2 * len(expl_lists) + len(ex_lists))
-        for x, y, idx in cmds:
-            ex_lists += struct.pack(">hhH", x, y, idx)
-        ex_lists += struct.pack(">h", 0x7FFF)
-    ex_data += ex_lists
-
     # --- Write output ---
     pal_size = len(videl_pal)
     bank_size = len(tile_bank_data)
     bg_offset = pal_size + bank_size
-    pl_offset = bg_offset + len(bg_data)
-    sc_offset = pl_offset + len(pl_data)
-    wv_offset = sc_offset + len(sc_data)
-    ex_offset = wv_offset + len(wv_data)
-    pa_offset = ex_offset + len(ex_data)
+    set_offset = {}
+    off = bg_offset + len(bg_data)
+    for name in set_data:
+        set_offset[name] = off
+        off += len(set_data[name])
+    wv_offset = off
+    pa_offset = wv_offset + len(wv_data)
     tile_bytes = tile_row_bytes * 16
 
     raw_path = os.path.join(DATA, "vp.bin")
@@ -1051,10 +983,9 @@ def main_render():
         f.write(videl_pal)
         f.write(tile_bank_data)
         f.write(bg_data)
-        f.write(pl_data)
-        f.write(sc_data)
+        for name in set_data:
+            f.write(set_data[name])
         f.write(wv_data)
-        f.write(ex_data)
         f.write(path_data)
     raw_size = os.path.getsize(raw_path)
     print(f"Raw: {raw_size} bytes")
@@ -1081,21 +1012,17 @@ def main_render():
         f.write(f"VP_NPLANES\tequ\t{n_planes}\n")
         f.write(f"VP_BG_CMDS\tequ\t{bg_offset}\t\t; background command list\n")
         f.write(f"VP_BG_NCMDS\tequ\t{len(bg_cmds)}\t\t; background tile draws\n")
-        f.write(f"VP_PL_CMDS\tequ\t{pl_offset}\t\t; player command list (relative)\n")
-        f.write(f"VP_PL_NCMDS\tequ\t{len(pl_cmds)}\t\t; player tile draws\n")
-        f.write(f"VP_PL_OX\tequ\t{pl_ox}\t\t; player origin X\n")
+        f.write(f"VP_PL_OX\tequ\t{pl_ox}\t\t; player origin X (top-left of its box)\n")
         f.write(f"VP_PL_OY\tequ\t{pl_oy}\t\t; player origin Y\n")
         f.write(f"VP_CMDS\t\tequ\t{bg_offset}\t\t; (compat) first command list\n")
         f.write(f"VP_NCMDS\tequ\t{n_cmds}\t\t; total tile draws\n")
-        f.write(f"VP_PROJ_TILE\tequ\t{proj_bank_idx}\t\t; projectile bank index\n")
-        f.write(f"VP_ENEMY_TILE\tequ\t{enemy_bank_idx}\t\t; enemy bank index\n")
-        f.write(f"VP_SAUCER_CMDS\tequ\t{sc_offset}\t\t; saucer command list (relative)\n")
-        f.write(f"VP_DISC_AX\tequ\t{disc_anchor[0]}\t\t; disc anchor in its sprite\n")
-        f.write(f"VP_DISC_AY\tequ\t{disc_anchor[1]}\n")
-        f.write(f"VP_SAUCER_AX\tequ\t{sc_anchor[0]}\t\t; saucer anchor in its sprite\n")
-        f.write(f"VP_SAUCER_AY\tequ\t{sc_anchor[1]}\n")
-        f.write(f"VP_EXPL\t\tequ\t{ex_offset}\t\t; explosion: frame offsets.w then lists\n")
-        f.write(f"VP_EXPL_FRAMES\tequ\t{len(expl_lists)}\t\t; explosion frames\n")
+        for name, (gid, frames) in sets.items():
+            ax, ay = frames[0][3]
+            f.write(f"VP_{name}\t\tequ\t{set_offset[name]}\t\t; graphic {gid:#04x}: "
+                    f"frame offsets.w then lists\n")
+            f.write(f"VP_{name}_FRAMES\tequ\t{len(frames)}\n")
+            f.write(f"VP_{name}_AX\tequ\t{ax}\t\t; anchor in frame 0\n")
+            f.write(f"VP_{name}_AY\tequ\t{ay}\n")
         f.write(f"VP_PATHS\tequ\t{pa_offset}\t\t; path streams: count.b du.b dv.b\n")
         f.write(f"VP_WAVES\tequ\t{wv_offset}\t\t; stage 1 waves: tick.w u.w v.w kind.w path.w\n")
         f.write(f"VP_NWAVES\tequ\t{len(waves)}\t\t; spawns in stage 1\n")
