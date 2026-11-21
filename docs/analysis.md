@@ -733,10 +733,14 @@ entry points to `count.w` + count x (u.w, v.w, gid.w) sub-objects, and each fram
 count x 4 words `(?, ?, gid:frame, attr)`.
 
 Frame kinds (first word):
-- 0 / 4: `kind cols rows ntiles 0 anchor_x anchor_y` + cols x rows tile codes,
-  column-major (Neo Geo strips), anchor in 1/16 pixel (signed)
+- 0 / 4: `kind cols rows ntiles attr anchor_x anchor_y` + cols x rows tile codes,
+  column-major (Neo Geo strips), anchor in 1/16 pixel (signed); attr bit 0 = flipped
+  horizontally (columns in reverse order, tiles flipped), bit 1 = vertically. The
+  directional graphics share their tiles this way: turret $1F frames 6-20 are frames
+  4-1, 32-... flipped (the left half of the turn), also $0E, $1A, $1B, $35, $7D.
 - 8: `8 count` + count x `(dy, dx, gid:frame, attr)` (1/16 pixel): assembled from
-  other frames, possibly of another graphic
+  other frames (gid 0: the same graphic), attr bits 0/1 = flips (bomb W $58: four
+  flipped quarters)
 
 `tools-py/vp_types.py STAGE OUT.png` renders frame 0 of every type used in a stage.
 

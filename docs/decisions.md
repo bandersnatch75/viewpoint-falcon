@@ -131,6 +131,21 @@ repeated in `CLAUDE.md` (Architecture decisions).
   Falcon (owner's choice after seeing it); the 8-plane data (`make_vp.py --planes=8`)
   is for the accelerated Falcons (CT60 roadmap).
 
+## 2026-11-21: HUD of the original, flipped frames
+- HUD band laid out as the fix layer of the original (rows 26-27, measured in MAME):
+  "1UP" (yellow), spare lives (icon $3A0, 5 at most), "HIGH SCORE" (red) / score,
+  bomb stock (balls $3A1-$3A3), high score (50000 at start). Glyphs = 8 x 8 tiles of
+  the S1 ROM ($300 + ASCII) in the fix palettes of the P-ROM ($7A0E8), each colour
+  mapped to the closest game colour (no palette entry of their own), drawn in the 3
+  screens after a change only. "CREDIT nn" (row 28 in the MVS, written by the MVS BIOS
+  with the game's tiles $5A8-$5B7: not in the P-ROM; the AES BIOS shows nothing) at
+  the same columns on the second row, to keep the play area: key "5" adds a coin
+  (CREDITS_INIT, at most 99); credits are not used by the game yet (no title, start
+  or continue).
+- Frames of kinds 0/4 carry a flip attribute (word 4): the turret ($1F), the ring
+  members, the cog ring, the twin cannons... were half drawn facing the wrong side (the
+  turret shot left while showing its barrel on the right). Honoured by `make_vp.py`.
+
 ## 2026-11-21: 6 planes, opaque HUD band at the bottom
 - Context: with the stage 1 object graphics, 22 palettes (145 distinct colours) must share
   the global palette. At 5 planes (31 colours) 114 merges darkened the floor badly.

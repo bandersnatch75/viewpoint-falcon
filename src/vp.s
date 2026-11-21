@@ -109,16 +109,22 @@ FLOOR_SHIFT	equ	FLOOR_LINE*256	; one pre-shifted ring buffer (256 lines)
 FLOOR_TILE	equ	16*VP_NPLANES*2	; bytes per floor tile (planes only)
 FLOOR_BUDGET	equ	3		; floor cells built per tick while scrolling
 PLAY_H		equ	184		; lines 0-183: game; 184-199: opaque HUD band
-HUD_Y		equ	189
-HUD_BOMB_X	equ	104		; bomb stock balls (orig x 96, 104, 112 on 8 px tiles)
-HUD_BOMB_Y	equ	204		; (ball tile at anchor - 20: lines 184-199)
-HUD_BOMB_DX	equ	16
+HUD_ROW1	equ	PLAY_H		; HUD rows (fix map rows 26, 27), columns of 8 px
+HUD_ROW2	equ	PLAY_H+8
+HUD_LIVES_COL	equ	8		; spare lives (5 at most)
+HUD_SCORE_COL	equ	10		; score: last digit
+HUD_BOMB_COL	equ	12		; bomb stock
+HUD_HISCORE_COL	equ	23		; high score: last digit
+HISCORE_INIT	equ	50000		; (shown by the original at start)
+HUD_CREDIT_COL	equ	27		; CREDIT nn: columns 27-35 (fix row 28 in the MVS)
+CREDITS_INIT	equ	0		; credits at start
+CREDITS_MAX	equ	99
+KEY_COIN	equ	$06		; key "5" (as MAME): a coin
 
 	include	"pathvm.i"		; original object scripts (enemy slots: E_*)
 	include	"weapons.i"		; player weapons (PO_*)
 
 main:
-	move.w	#PLAY_H,clip_h
 	bsr	install_ikbd
 	move.l	#vp_controls,cmd_poll
 	ifd	START_PAL
@@ -215,6 +221,9 @@ main:
 	bsr	weapons_start
 	move.w	#INIT_LIVES,lives
 	clr.l	score
+	move.l	#HISCORE_INIT,hiscore
+	move.w	#CREDITS_INIT,credits
+	move.w	#3,hud_dirty
 	move.l	#EXTRA_LIFE_1,next_life
 	endc
 	bsr	clock50
@@ -400,7 +409,14 @@ logic:
 	tst.b	keys+KEY_ESC
 	beq.s	.noesc
 	move.w	#1,quit
-.noesc:
+.noesc:	move.b	keys+KEY_COIN,d1	; a coin: one credit more
+	beq.s	.nocoin
+	tst.b	coin_key
+	bne.s	.nocoin
+	cmp.w	#CREDITS_MAX,credits
+	bhs.s	.nocoin
+	addq.w	#1,credits
+.nocoin:	move.b	d1,coin_key
 	ifd	RENDER_MODE
 	; Original frames to run this tick (59.185 Hz values on 50 Hz ticks)
 	move.l	ng_acc,d2
@@ -963,17 +979,8 @@ draw:
 .xskp:	addq.l	#EXPL_ENTRY,a4
 	dbra	d6,.xdr
 
-	; Pass 6: HUD band, opaque in its own colours (no sprite reaches it)
-	move.l	a6,a0
-	add.l	#PLAY_H*LINE_BYTES,a0
-	movem.l	hud_bg_group,d1-d4
-	move.w	#(SCR_H-PLAY_H)*LINE_BYTES/16-1,d0
-.hbg:	movem.l	d1-d4,(a0)
-	lea	16(a0),a0
-	dbra	d0,.hbg
-	bsr	draw_score
-	bsr	draw_lives
-	bsr	draw_bombs
+	; Pass 6: HUD band, opaque (no sprite reaches it)
+	bsr	draw_hud
 
 .rdone:
 
@@ -1194,7 +1201,7 @@ draw_tiles:
 	bge.s	.cmd
 	cmp.w	#-15,d0
 	blt.s	.cmd
-	cmp.w	clip_h,d1
+	cmp.w	#PLAY_H,d1
 	bge.s	.cmd
 	cmp.w	#-15,d1
 	blt.s	.cmd
@@ -1216,9 +1223,9 @@ draw_tiles:
 	moveq	#0,d1
 .yt:	move.w	d1,d2
 	add.w	d7,d2
-	cmp.w	clip_h,d2
+	cmp.w	#PLAY_H,d2
 	ble.s	.yb
-	move.w	clip_h,d7
+	move.w	#PLAY_H,d7
 	sub.w	d1,d7
 	ble.s	.cmd
 .yb:
@@ -1397,163 +1404,155 @@ draw_tiles:
 .done:	rts
 
 ; --------------------------------------------------------------------------
-; draw_proj: 4x4 block in the HUD colour at d0=x, d1=y on screen a6.
-; AND+OR on every plane forces the exact colour regardless of the background.
+; draw_hud: the HUD band (lines 184-199) laid out as the fix layer of the
+; original (rows 26-27 of $7000, 8 x 8 glyphs, see make_vp.py): "1UP", spare
+; lives, "HIGH SCORE" / score, bomb stock ($AAC2), high score.  Drawn in each
+; of the 3 screens after a change only.  a6 = screen.
 ; --------------------------------------------------------------------------
-draw_proj:
-	tst.w	d0
-	bmi.s	.rts
-	cmp.w	#SCR_W-4,d0
-	bgt.s	.rts
-	tst.w	d1
-	bmi.s	.rts
-	cmp.w	#SCR_H-4,d1
-	bgt.s	.rts
-	move.w	d1,d2
-	mulu.w	#LINE_BYTES,d2
-	move.w	d0,d3
-	asr.w	#4,d3
-	lsl.w	#4,d3
-	ext.l	d3
-	add.l	d3,d2
-	lea	(a6,d2.l),a0
-	move.w	d0,d2
-	and.w	#$F,d2
-	cmp.w	#13,d2
-	bge.s	.rts		; skip if crossing group boundary
-	move.w	#$F000,d3
-	lsr.w	d2,d3		; 4-pixel mask at bit position
-	move.w	d3,d4
-	not.w	d4		; d4 = inverse mask (for AND clear)
-	moveq	#3,d2
-.row:	bsr.s	hud_pixels
-	lea	LINE_BYTES(a0),a0
-	dbra	d2,.row
-.rts:	rts
-
-; hud_pixels: write the pixels d3 (inverse mask d4) of the plane group a0 in
-; the HUD colour, on every plane.  Preserves all registers.
-hud_pixels:
-	movem.l	d6-d7/a0,-(sp)
-	move.w	#VP_HUD_COLOR,d7
-	moveq	#VP_NPLANES-1,d6
-.pl:	and.w	d4,(a0)
-	lsr.w	#1,d7
-	bcc.s	.pn
-	or.w	d3,(a0)
-.pn:	addq.l	#2,a0
-	dbra	d6,.pl
-	movem.l	(sp)+,d6-d7/a0
+draw_hud:
+	movem.l	d0-d7/a0-a3,-(sp)
+	lea	hud_shown,a0		; changed? (score, high score, lives,
+	move.l	score,d0		; bombs)
+	move.l	hiscore,d1
+	move.w	lives,d2
+	swap	d2
+	move.w	bomb_count,d2
+	move.l	bomb_types,d3
+	move.w	credits,d3		; (types: 3 bytes used)
+	cmp.l	(a0),d0
+	bne.s	.chg
+	cmp.l	4(a0),d1
+	bne.s	.chg
+	cmp.l	8(a0),d2
+	bne.s	.chg
+	cmp.l	12(a0),d3
+	beq.s	.same
+.chg:	movem.l	d0-d3,(a0)
+	move.w	#3,hud_dirty
+.same:	tst.w	hud_dirty
+	beq	.out
+	subq.w	#1,hud_dirty
+	move.l	a6,a0			; background
+	add.l	#PLAY_H*LINE_BYTES,a0
+	movem.l	hud_bg_group,d1-d4
+	move.w	#(SCR_H-PLAY_H)*LINE_BYTES/16-1,d0
+.hbg:	movem.l	d1-d4,(a0)
+	lea	16(a0),a0
+	dbra	d0,.hbg
+	lea	hud_text,a2		; "1UP", "HIGH SCORE"
+	move.w	#HUD_ROW1,d2
+.t:	moveq	#0,d0
+	move.b	(a2)+,d0
+	bmi.s	.td
+	moveq	#0,d1
+	move.b	(a2)+,d1
+	bsr	hud_glyph
+	bra.s	.t
+.td:	move.w	lives,d3		; spare lives (at most 5)
+	subq.w	#1,d3
+	ble.s	.nol
+	cmp.w	#5,d3
+	bls.s	.l5
+	moveq	#5,d3
+.l5:	moveq	#HUD_LIVES_COL,d0
+	moveq	#HG_LIFE,d1
+	subq.w	#1,d3
+.lv:	bsr	hud_glyph
+	addq.w	#1,d0
+	dbra	d3,.lv
+.nol:	move.w	#HUD_ROW2,d2
+	move.l	score,d4		; score, ending on column 10
+	moveq	#HUD_SCORE_COL,d0
+	bsr	hud_number
+	move.w	bomb_count,d3		; bombs: balls $3A0 + type
+	beq.s	.nob
+	lea	bomb_types,a3
+	moveq	#HUD_BOMB_COL,d0
+	subq.w	#1,d3
+.bb:	moveq	#0,d1
+	move.b	(a3)+,d1
+	add.w	#HG_BALL1-1,d1
+	bsr	hud_glyph
+	addq.w	#1,d0
+	dbra	d3,.bb
+.nob:	move.l	hiscore,d4		; high score, ending on column 23
+	moveq	#HUD_HISCORE_COL,d0
+	bsr	hud_number
+	moveq	#HUD_CREDIT_COL,d0	; CREDIT nn (fix row 28, on row 27 here)
+	moveq	#HG_CR0,d1
+	moveq	#4,d3
+.cr:	bsr	hud_glyph
+	addq.w	#1,d0
+	addq.w	#1,d1
+	dbra	d3,.cr
+	moveq	#0,d4			; two digits
+	move.w	credits,d4
+	divu	#10,d4
+	moveq	#HG_C0,d1
+	add.w	d4,d1
+	moveq	#HUD_CREDIT_COL+7,d0
+	bsr	hud_glyph
+	swap	d4
+	moveq	#HG_C0,d1
+	add.w	d4,d1
+	addq.w	#1,d0
+	bsr	hud_glyph
+.out:	movem.l	(sp)+,d0-d7/a0-a3
 	rts
 
-; --------------------------------------------------------------------------
-; draw_digit: draw digit d0 (0-9) at d1=x, d2=y in the HUD colour on screen a6.
-; Font is 4x5 pixels.  Trashes d0-d5, a0-a1.
-; --------------------------------------------------------------------------
-draw_digit:
-	lea	digit_font,a1
-	mulu	#5,d0
-	add.l	d0,a1
-	move.w	d2,d3
-	mulu.w	#LINE_BYTES,d3
-	move.w	d1,d4
-	asr.w	#4,d4
-	lsl.w	#4,d4
-	ext.l	d4
-	add.l	d4,d3
-	lea	(a6,d3.l),a0
-	move.w	d1,d3
-	and.w	#$F,d3
-	cmp.w	#13,d3
-	bge.s	.rts
-	moveq	#4,d4
-.row:	moveq	#0,d0
-	move.b	(a1)+,d0
-	lsl.w	#8,d0
-	lsr.w	d3,d0
-	movem.w	d3-d4,-(sp)		; shift and row counter
-	move.w	d0,d3
-	move.w	d0,d4
-	not.w	d4
-	bsr	hud_pixels
-	movem.w	(sp)+,d3-d4
-	lea	LINE_BYTES(a0),a0
-	dbra	d4,.row
-.rts:	rts
-
-; --------------------------------------------------------------------------
-; draw_score: 6-digit score at bottom-left.  Uses a6 = screen.
-; --------------------------------------------------------------------------
-draw_score:
-	movem.l	d0-d6/a0-a2,-(sp)
-	move.l	score,d6
-	lea	score_xpos,a2
-	add.w	#6*2,a2
-	moveq	#5,d5
-.dig:	divu	#10,d6
-	swap	d6
-	move.w	d6,d0
-	swap	d6
-	ext.l	d6
-	move.w	-(a2),d1
-	move.w	#HUD_Y,d2
-	movem.l	d5-d6/a2,-(sp)
-	bsr	draw_digit
-	movem.l	(sp)+,d5-d6/a2
-	dbra	d5,.dig
-	movem.l	(sp)+,d0-d6/a0-a2
+; hud_number: decimal d4.l (at least two digits) ending on column d0, line d2.
+; Uses d0-d1, d4-d5, a0-a1.
+hud_number:
+	moveq	#0,d5			; digits shown
+.d:	divul.l	#10,d1:d4		; d1 = digit, d4 = the rest
+	add.w	#HG_D0,d1
+	bsr	hud_glyph
+	subq.w	#1,d0
+	addq.w	#1,d5
+	tst.l	d4
+	bne.s	.d
+	cmp.w	#2,d5
+	blo.s	.d
 	rts
 
-; --------------------------------------------------------------------------
-; draw_lives: life indicators (4x4 cream blocks) at bottom-right.
-; --------------------------------------------------------------------------
-draw_lives:
-	movem.l	d0-d4/a0,-(sp)
-	move.w	lives,d4
-	beq.s	.done
-	subq.w	#1,d4
-	move.w	#SCR_W-8,d3
-.life:	move.w	d3,d0
-	move.w	#HUD_Y,d1
-	movem.l	d3-d4,-(sp)
-	bsr	draw_proj
-	movem.l	(sp)+,d3-d4
-	subq.w	#6,d3
-	dbra	d4,.life
-.done:	movem.l	(sp)+,d0-d4/a0
+; hud_glyph: glyph d1 at column d0 (8 px), line d2 of the screen a6 (planes
+; 0-5: byte of the column in each plane word).  Uses a0-a1.
+hud_glyph:
+	movem.l	d0-d1,-(sp)
+	move.w	d2,d1
+	mulu.w	#LINE_BYTES,d1
+	move.l	a6,a1
+	add.l	d1,a1
+	move.w	d0,d1
+	lsr.w	#1,d1
+	lsl.w	#4,d1
+	add.w	d1,a1
+	and.w	#1,d0
+	add.w	d0,a1
+	move.w	2+4(sp),d1		; (glyph from the stack: d1.w)
+	mulu.w	#HG_BYTES,d1
+	lea	hud_glyphs,a0
+	add.l	d1,a0
+	moveq	#7,d1
+.r:
+	ifne	VP_NPLANES-6
+	fail	"hud_glyph: 6 planes"
+	endc
+	move.b	(a0)+,(a1)
+	move.b	(a0)+,2(a1)
+	move.b	(a0)+,4(a1)
+	move.b	(a0)+,6(a1)
+	move.b	(a0)+,8(a1)
+	move.b	(a0)+,10(a1)
+	lea	LINE_BYTES(a1),a1
+	dbra	d1,.r
+	movem.l	(sp)+,d0-d1
 	rts
 
-; draw_bombs: the bomb stock in the HUD band ($AAC2: one ball per bomb, the
-; next one first; balls of the item graphic $56: W blue, F red, H green)
-draw_bombs:
-	movem.l	d0-d7/a0-a4,-(sp)
-	move.w	#SCR_H,clip_h
-	move.w	#VP_ITEM_BOMB,d0
-	lsl.w	#KT_SHIFT,d0
-	lea	kind_table,a2
-	move.l	KT_SET(a2,d0.w),d4
-	add.l	buffer,d4
-	lea	bomb_types,a4
-	move.w	#HUD_BOMB_X,d5
-	move.w	bomb_count,d6
-	bra.s	.in
-.b:	moveq	#0,d0
-	move.b	(a4)+,d0
-	lea	bomb_ball_frames,a0
-	moveq	#0,d2
-	move.b	(a0,d0.w),d2
-	move.w	d5,render_ox
-	move.w	#HUD_BOMB_Y,render_oy
-	move.l	d4,a3
-	movem.l	d4-d5,-(sp)
-	bsr	draw_set
-	movem.l	(sp)+,d4-d5
-	add.w	#HUD_BOMB_DX,d5
-.in:	dbra	d6,.b
-	move.w	#PLAY_H,clip_h
-	movem.l	(sp)+,d0-d7/a0-a4
-	rts
-bomb_ball_frames:	dc.b	0,54,58,56	; frames of graphic $56 by bomb type
+; HUD texts: column.b, glyph.b ... -1 (row 26 of the fix map)
+hud_text:	dc.b	4,HG_Y1,5,HG_YU,6,HG_YP
+		dc.b	15,HG_RH,16,HG_RI,17,HG_RG,18,HG_RH
+		dc.b	20,HG_RS,21,HG_RC,22,HG_RO,23,HG_RR,24,HG_RE,-1
 	even
 
 ; draw_po: the player objects a4 (d6 + 1 of them) with a frame field: set
@@ -2558,6 +2557,10 @@ score_add:
 	movem.l	d0-d1,-(sp)
 	add.l	d0,score
 	move.l	score,d1
+	cmp.l	hiscore,d1
+	bls.s	.nhi
+	move.l	d1,hiscore
+.nhi:
 	cmp.l	next_life,d1
 	blo.s	.out
 	cmp.w	#MAX_LIVES,lives
@@ -3193,20 +3196,6 @@ tilt_step:	dc.w	-TILT_ACCEL*21,-TILT_ACCEL*SHIP_DU,0
 ; ship frame per roll band -4..4 ($80 + base: base..base+2 engine cycle)
 ship_tilt_frames:	dc.b	$80+12,11,10,9,$80+6,5,4,3,$80+0
 	even
-digit_font:
-	dc.b	$60,$90,$90,$90,$60	; 0
-	dc.b	$20,$60,$20,$20,$70	; 1
-	dc.b	$60,$90,$30,$40,$F0	; 2  (adjusted for readability: .@@. @..@ ..@@ .@.. @@@@)
-	dc.b	$E0,$10,$60,$10,$E0	; 3
-	dc.b	$90,$90,$F0,$10,$10	; 4
-	dc.b	$F0,$80,$E0,$10,$E0	; 5
-	dc.b	$60,$80,$E0,$90,$60	; 6
-	dc.b	$F0,$10,$20,$40,$40	; 7
-	dc.b	$60,$90,$60,$90,$60	; 8
-	dc.b	$60,$90,$70,$10,$60	; 9
-	even
-score_xpos:
-	dc.w	2,7,18,23,34,39		; x for each digit (avoid group boundaries)
 	endc
 name_dat:	dc.b	"VP.DAT",0
 msg_memory:	dc.b	"Not enough memory",13,10,0
@@ -3291,7 +3280,12 @@ bomb_on:	ds.b	1		; bomb running: 1 W, 2 F, 4 H (a6+$13E4)
 hit_toggle:	ds.b	1		; alternate tests (a6+$5AAE)
 	even
 po_dx:		ds.w	1		; draw_po: x offset (px)
-clip_h:		ds.w	1		; sprites clipped below this line
+hud_shown:	ds.l	4		; HUD drawn for: score, high score, lives/bombs, types
+hud_dirty:	ds.w	1		; screens still to draw it in
+hiscore:	ds.l	1
+credits:	ds.w	1		; coins inserted (MVS credit count, $10FDB6 ...)
+coin_key:	ds.b	1		; key held last tick
+	even
 	ifd	PERF
 perf_mark:	ds.l	1		; PERF: 200 Hz counter at the start of a part
 perf_logic:	ds.l	1		; sums in the window: logic, draw (200 Hz)

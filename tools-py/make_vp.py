@@ -23,6 +23,17 @@ HD = os.path.join(ROOT, "emu", "hd")
 ROMS = os.path.join(ROOT, "emu", "mame", "roms", "viewpoin")
 C1_ROM = os.path.join(ROMS, "051-c1.c1")
 C2_ROM = os.path.join(ROMS, "051-c2.c2")
+S1_ROM = os.path.join(ROMS, "051-s1.s1")
+FIX_PALS = 0x7A0E8                  # fix layer palettes 0-15 in the P-ROM (32 bytes each)
+# HUD (fix layer, measured in MAME: rows 26-27 of the 40 x 32 map, 8 x 8 tiles
+# $300 + ASCII): glyph name -> (tile, fix palette)
+HUD_GLYPHS = ([(f"D{d}", 0x330 + d, 0) for d in range(10)] +
+              [(f"Y{c}", 0x300 + ord(c), 2) for c in "1UP"] +
+              [(f"R{c}", 0x300 + ord(c), 1) for c in "HIGSCORE"] +
+              [("LIFE", 0x3A0, 4), ("BALL1", 0x3A1, 5), ("BALL2", 0x3A2, 5), ("BALL3", 0x3A3, 5),
+               ("SPACE", 0x320, 0)] +
+              [(f"CR{i}", 0x5A8 + i, 0) for i in range(5)] +      # "CREDIT" (row 28, MVS)
+              [(f"C{d}", 0x5AE + d, 0) for d in range(10)])       # its digits
 P1_ROM = os.path.join(ROMS, "051-p1.p1")
 PALETTES_BIN = os.path.join(ROOT, "assets", "extracted", "palettes.bin")
 SCB1_BIN = os.path.join(ROOT, "assets", "extracted", "scb1.bin")
@@ -881,15 +892,19 @@ def frame_tiles(p_rom, gid, frame, pal_of, depth=0):
                 out.append((x + (dx >> 4), y - (dy >> 4), t, pal))
         return out
     kind = W(a)
-    if kind in (0, 4):
-        cols, rows = W(a + 2), W(a + 4)
+    if kind in (0, 4):                  # word 4: attribute, bit 0 h flip, bit 1 v flip
+        cols, rows, attr = W(a + 2), W(a + 4), W(a + 8)
         ax, ay = sw(a + 10) >> 4, sw(a + 12) >> 4
         pal = pal_of(gid)
         for i in range(cols * rows):
             t = W(a + 14 + i * 2)
             if t:
                 c, r = divmod(i, rows)
-                out.append((c * 16 - ax, r * 16 - ay, t, pal))
+                if attr & 1:            # columns in reverse order, tiles flipped
+                    c = cols - 1 - c
+                if attr & 2:
+                    r = rows - 1 - r
+                out.append((c * 16 - ax, r * 16 - ay, flip_tile(t, attr & 1, attr & 2), pal))
         return out
     if kind == 8 and depth < 4:         # parts: dy, dx, gid:frame (gid 0: same), flips
         for k in range(W(a + 2)):
@@ -1176,6 +1191,32 @@ def main_render():
     rgb256[hud_bg] = HUD_BG_RGB
     videl_pal = videl_palette(rgb256)
 
+    # HUD glyphs: fix tiles (S1 ROM, 8 x 8, 4 bits) in the fix palettes of the
+    # P-ROM, each colour as the closest game colour (no palette entry of their
+    # own); transparent pixels in the HUD background.  Per glyph, 8 rows of
+    # n_planes bytes (planes of the 8 pixels).
+    s1_data = open(S1_ROM, "rb").read()
+    fix_cols = [(16, 0), (16, 4), (24, 0), (24, 4), (0, 0), (0, 4), (8, 0), (8, 4)]
+    near_cache = {}
+
+    def nearest(rgb):
+        if rgb not in near_cache:
+            cands = list(range(1, max_colors + 1)) + [hud_color]
+            near_cache[rgb] = min(cands, key=lambda i: sum((a - b) ** 2
+                                                            for a, b in zip(rgb256[i], rgb)))
+        return near_cache[rgb]
+    hud_glyph_data = []
+    for name, tile, pal in HUD_GLYPHS:
+        b = s1_data[tile * 32:tile * 32 + 32]
+        pw = [struct.unpack_from(">H", p_rom, FIX_PALS + 32 * pal + 2 * i)[0] for i in range(16)]
+        rows = []
+        for y in range(8):
+            idx = [nearest(ng_to_rgb(pw[c])) if c else hud_bg
+                   for c in ((b[base + y] >> sh) & 15 for base, sh in fix_cols)]
+            rows.append([sum(((v >> pl) & 1) << (7 - x) for x, v in enumerate(idx))
+                         for pl in range(n_planes)])
+        hud_glyph_data.append((name, rows))
+
     # --- Build tile bank ---
     # Key: (tile_code, pal_slot, hflip, vflip) -> bank index
     tile_bank_map = {}
@@ -1453,6 +1494,15 @@ def main_render():
         f.write("type_kind:\n")
         for i in range(0, 256, 32):
             f.write("\tdc.b\t" + ",".join(str(x) for x in tk[i:i + 32]) + "\n")
+
+    # HUD glyphs (see above): HG_<name> = index, 8 rows x n_planes bytes each
+    with open(os.path.join(DATA, "vpkinds.i"), "a") as f:
+        f.write(f"HG_BYTES\tequ\t{8 * n_planes}\t\t; HUD glyph: 8 rows of plane bytes\n")
+        for i, (name, rows) in enumerate(hud_glyph_data):
+            f.write(f"HG_{name}\tequ\t{i}\n")
+        f.write("hud_glyphs:\n")
+        for name, rows in hud_glyph_data:
+            f.write("\tdc.b\t" + ",".join(str(v) for r in rows for v in r) + f"\t; {name}\n")
 
     # $FF gates ($E24A): fan kind, fan offset dv du, wall +$2A lo hi (world u where
     # its posts are shown), +$34 (limit of the wall world u, its sign gives the
