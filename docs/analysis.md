@@ -442,6 +442,61 @@ Type script (`$E372`), first byte = opcode:
 - 1 (`$E456`): `01 n` + n scripts, children chained by +$44, same world u/v
 - 2 (`$E49E`): `02 n` + n scripts, children placed at parent screen pos + extra
 
+### Object coordinates (measured in MAME)
+
+Objects of the $80 pool keep v (+$16) and u (+$18) in 1/16 pixel, relative to the
+camera; the camera moves +8 v units per frame (scroll 0.5 px/frame). Screen anchor of
+the sprite (Neo Geo 320x224): x = (u+v)/16, y = 181 - (v-u)/32 (y8 = (v-u)/2 is
+"up"). Measured on two saucers of the attract demo (frame 2790) to +-2 px. A spawn
+record (u, v) gives u = 2(u & ~7) - lateral camera (a6+$A1C), v = 16 v (turret at pos
+1856: record u=768 v=320 -> u=2341 with $A1C=-805, v=5120). Record v ~320-384
+places flying enemies just past the top/right edges.
+
+MAME tooling: `mame viewpoin -rompath emu/mame/roms -video none -sound none
+-nothrottle -autoboot_script X.lua`; the attract demo plays stage 1 from section 1
+(camera 1464) at frames ~1700-4500. Work RAM a6 = $108000.
+
+### Path bytecode (+$4A, interpreter `$F06C`)
+
+Run once per frame: executes opcodes until one yields, then the motion primitive
+selected by +$49 moves the object (`$F23C`). Simulated exactly by
+`tools-py/vp_paths.py` (velocities identical to MAME for saucer path $0A/$13 except
+where it depends on the player).
+
+- byte >= $80: test `op & $3F` (table `$F7DC`), bit 6 = negate, then a parameter
+  byte, test-specific bytes, an offset word: true -> jump (offset 0: continue),
+  false -> continue (offset 0: skip the next instruction). `$FF` = goto.
+  Test 4: player.u + w <= obj.u (w = word). Test $16: compare formation flag
+  a6+$5AB0[idx] (2 more bytes).
+- `00 cmd params`: wait for the current motion to end (+$52 counts down), then start
+  primitive `cmd` (`$FA82` table); `00 00` = stop reading, keep the motion for ever.
+  1: linear `dur dv du`; 2: acceleration `dur av au` (velocity clamped to +-$40);
+  3: `dur v0v v0u av au` ($8000 = keep); 4: polar `dur angle speed rampstep
+  ramptarget` (velocity = speed x (cos, sin) of angle / 256, angle byte 0 = +v,
+  $80 = towards the player; angle word $8000 = keep, $8001-$81FF = relative, else
+  absolute and mirrored by +$75); 5/6: arc `radius length angle speed rampstep
+  ramptarget` (angle += speed x ($28BE6/radius) / 256 per frame until length/16
+  angle units are done; 6 moves along the heading, 5 around a centre).
+- Others: $01 set +$68 (yields), $02 set +$69, $03 set +$6A, $05 sound, $06 spawn
+  (4 words, `$EA0A`: shots...), $19 mirror (+$75 ^= b), $26 animation, $27 wait for
+  object flags, $28 turn towards the player (max step b), $29 end motion, $2A yield,
+  $2B flag +$1 bit 0, $2C wait end of motion, $2D/$2E object variables, $30 event
+  script (+$4E), $31 stop, $32 formation flag op.
+- Trigonometry (`$11438`): (sin, cos) x 256 of the angle byte, quarter-wave table
+  at `$11494` (4096 = 1.0).
+
+Animation scripts (+$22, stepper `$5AC0`): `dur | flag<<8` + frame word, or commands
+`$F000` end, `$F1` jump, `$F2nn` move (v += hi x 16, u += lo x 16, wait nn), `$F3/$F4`
+counted loop, `$F5` call `$EA0A`, `$F6` palette, `$F7` sound. Discs and saucers only
+spin (13 and 6 frames); their motion is the path.
+
+### Explosions
+
+Small air enemies explode with graphic `$4E` (12 frames: fireball, ring, sparks),
+about 2 frames each at 59 Hz (matched on MAME snapshots of a saucer kill). The
+explosion is not an object of the $80 pool (the dead slot is just freed); where it
+lives is **to be found**. Graphic `$21` holds big explosions of several sizes.
+
 ### Object graphics
 
 `$040000.l` -> graphic table (`$0400BC`), one long per graphic id (signed byte:

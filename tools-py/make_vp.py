@@ -562,38 +562,45 @@ Y_CROP = 12  # crop 12 lines top+bottom: Neo Geo 224 -> Falcon 200
 def rom_graphic(p_rom, gid, frame):
     """Frame of a kind-4 graphic and its palette, from the P-ROM tables.
 
-    Returns (cols, rows, tiles column-major, 16 Neo Geo colour words).
+    Returns (cols, rows, tiles column-major, anchor (x, y) in pixels,
+    16 Neo Geo colour words).
     """
     L = lambda a: struct.unpack_from(">I", p_rom, a)[0]
     W = lambda a: struct.unpack_from(">H", p_rom, a)[0]
+    sw = lambda a: struct.unpack_from(">h", p_rom, a)[0]
     e = L(L(0x40000) + gid * 4) & 0xFFFFFF
     a = e + 2 + 2 * frame + W(e + 2 + 2 * frame)
-    assert W(a) == 4, f"gid {gid:#x} frame {frame}: kind {W(a)} not supported"
+    assert W(a) in (0, 4), f"gid {gid:#x} frame {frame}: kind {W(a)} not supported"
     cols, rows = W(a + 2), W(a + 4)
     tiles = [W(a + 14 + i * 2) for i in range(cols * rows)]
+    anchor = (sw(a + 10) >> 4, sw(a + 12) >> 4)
     pe = L(L(0x7A008) + gid * 4) & 0xFFFFFF
     pal = [W(pe + 2 + i * 2) for i in range(16)]
-    return cols, rows, tiles, pal
+    return cols, rows, tiles, anchor, pal
+
+
+def rom_frame_count(p_rom, gid):
+    L = lambda a: struct.unpack_from(">I", p_rom, a)[0]
+    W = lambda a: struct.unpack_from(">H", p_rom, a)[0]
+    return W(L(L(0x40000) + gid * 4) & 0xFFFFFF)
 
 
 # Stage spawn table -> Falcon wave list (see docs/analysis.md, "Stage spawn tables")
 WAVE_KINDS = {0x03: 0, 0x0A: 1}     # type -> enemy kind (0 = red-eye disc, 1 = saucer)
-WAVE_KIND_SIZE = {0: 16, 1: 32}
 SCROLL_START = 160                  # a6+$A12 at stage start (stage index > 0)
 SCROLL_SPEED = 0.5                  # units per original frame (a6+$CF0 = $8000)
 NG_HZ = 59.185
-WAVE_LANE_SCALE = 3 / 16            # px per u unit along the lateral axis
-WAVE_CENTER = (160, 100)            # screen point of lane u = 0
-ENEMY_STEP = (-2, 1)                # enemy motion per tick (vp.s ENEMY_DX/DY)
+PATH_FRAMES = 1500                  # simulated original frames per path (~25 s)
+PLAYER_VU = (1296, 1264)            # player (v, u) assumed by path tests: ship centre
+NG_SCREEN_Y0 = 181                  # object anchor y = 181 - (v-u)/32 (measured in MAME)
 
 
 def stage_waves(p_rom, stage):
-    """(tick, x, y, kind) per spawn, sorted by tick.
+    """(tick, u0, v0, kind, type, param) per spawn, sorted by tick.
 
-    Timing comes from the record pos (scroll counter at constant speed),
-    the lane from the lateral world coordinate u.  The spawn point is moved
-    back along the enemy motion until the sprite is off the top/right edge,
-    so it crosses its lane point L = centre + u * (1, 1/2) * scale.
+    Timing comes from the record pos (scroll counter at constant speed).
+    Spawn position as the original sets it ($E0A6, measured in MAME):
+    u = 2u, v = 16v in 1/16 pixel, relative to the camera (lateral camera 0).
     """
     import vp_waves
     _, _, recs = vp_waves.stage_records(p_rom, stage)
@@ -604,16 +611,33 @@ def stage_waves(p_rom, stage):
             continue
         frames = (r["pos"] - SCROLL_START) / SCROLL_SPEED
         tick = max(0, round(frames / NG_HZ * 50))
-        size = WAVE_KIND_SIZE[kind]
-        lx = WAVE_CENTER[0] + r["u"] * WAVE_LANE_SCALE - size // 2
-        ly = WAVE_CENTER[1] + r["u"] * WAVE_LANE_SCALE / 2 - size // 2
-        k = 0
-        while lx - ENEMY_STEP[0] * k < SCR_W and ly - ENEMY_STEP[1] * k > -size:
-            k += 1
-        out.append((tick, round(lx - ENEMY_STEP[0] * k),
-                    round(ly - ENEMY_STEP[1] * k), kind))
+        out.append((tick, 2 * (r["u"] & ~7), 16 * r["v"], kind, r["type"], r["param"]))
     out.sort(key=lambda w: w[0])
     return out
+
+
+def path_stream(p_rom, typ, param):
+    """Run-length (count, du, dv) per original frame; count 0 = forever."""
+    import vp_paths
+    out, _ = vp_paths.simulate(p_rom, typ, param, PATH_FRAMES, PLAYER_VU)
+    prev = (0, 0)
+    deltas = []
+    for v, u, _, _ in out:
+        d = (u - prev[1], v - prev[0])
+        assert -128 <= d[0] < 128 and -128 <= d[1] < 128, f"path {typ:#x}/{param:#x}: delta {d}"
+        deltas.append(d)
+        prev = (v, u)
+    runs = []
+    for d in deltas:
+        if runs and tuple(runs[-1][1:]) == d and runs[-1][0] < 255:
+            runs[-1][0] += 1
+        else:
+            runs.append([1, *d])
+    runs[-1][0] = 0                     # last velocity is kept for ever
+    data = bytearray()
+    for c, du, dv in runs:
+        data += struct.pack(">Bbb", c, du, dv)
+    return data
 
 
 def main_render():
@@ -722,7 +746,15 @@ def main_render():
     import vp_waves
     p_rom = vp_waves.load_prom()
     SAUCER_GID = 0x0C
-    sc_cols, sc_rows, sc_tiles, sc_pal = rom_graphic(p_rom, SAUCER_GID, 0)
+    sc_cols, sc_rows, sc_tiles, sc_anchor, sc_pal = rom_graphic(p_rom, SAUCER_GID, 0)
+    # Red-eye disc: our tile 707 is the top (sprite) tile of graphic $0B frame 1
+    DISC_GID = 0x0B
+    _, _, disc_tiles, disc_anchor, _ = rom_graphic(p_rom, DISC_GID, 1)
+    assert disc_tiles[0] == ENEMY_TILE
+    # Small explosion: graphic $4E (12 frames), palette from the P-ROM
+    EXPL_GID = 0x4E
+    expl_frames = [rom_graphic(p_rom, EXPL_GID, f) for f in range(rom_frame_count(p_rom, EXPL_GID))]
+    ex_pal = expl_frames[0][4]
 
     # Assign palette slots (0-based, deduplicated by color data)
     ng_pal_key = {}
@@ -746,8 +778,13 @@ def main_render():
         key_to_slot[sc_key] = len(key_to_slot)
         slot_rgb.append([ng_to_rgb(w) for w in sc_key])
     saucer_slot = key_to_slot[sc_key]
+    ex_key = tuple(ex_pal)
+    if ex_key not in key_to_slot:
+        key_to_slot[ex_key] = len(key_to_slot)
+        slot_rgb.append([ng_to_rgb(w) for w in ex_key])
+    expl_slot = key_to_slot[ex_key]
     n_slots = len(key_to_slot)
-    print(f"Palette slots: {n_slots} (from {len(used_pals)} NG palettes + saucer)")
+    print(f"Palette slots: {n_slots} (from {len(used_pals)} NG palettes + saucer + explosion)")
 
     # Build Falcon palette and color remapping
     max_colors = (1 << n_planes) - 1  # non-zero indices available
@@ -931,28 +968,26 @@ def main_render():
     waves = stage_waves(p_rom, 1)
     print(f"Stage 1 waves: {len(waves)} spawns, last at tick {waves[-1][0]}")
 
-    # Explosion: C-ROM starburst tile 1277, ci=1 remapped to ci=8 (white)
-    EXPL_TILE = 1277
-    expl_pix = decode_tile_mame(c1_data, c2_data, EXPL_TILE)
-    expl_pix[expl_pix == 1] = 8
-    expl_bank_idx = len(tile_bank_map)
-    tile_bank_map[("expl_custom", 0, 0, 0)] = expl_bank_idx
-    for row in range(16):
-        bits = expl_pix[row]
-        mask_word = 0
-        for p in range(n_planes):
-            word = 0
-            for x in range(16):
-                ci = color_remap.get((pal_slot[SHIP_PAL], int(bits[x])), 0)
-                if (ci >> p) & 1:
-                    word |= 1 << (15 - x)
-            tile_bank_data += struct.pack(">H", word)
-        for x in range(16):
-            ci = color_remap.get((pal_slot[SHIP_PAL], int(bits[x])), 0)
-            if ci != 0:
-                mask_word |= 1 << (15 - x)
-        tile_bank_data += struct.pack(">H", mask_word)
-    print(f"Explosion: tile {EXPL_TILE} (ci remapped) -> bank {expl_bank_idx}")
+    # Paths: one run-length velocity stream per (type, param) used
+    path_off = {}
+    path_data = bytearray()
+    for w in waves:
+        key = (w[4], w[5])
+        if key not in path_off:
+            path_off[key] = len(path_data)
+            path_data += path_stream(p_rom, *key)
+    print(f"Paths: {len(path_off)} streams, {len(path_data)} bytes")
+
+    # Explosion frames: command lists relative to the anchor
+    expl_lists = []
+    for cols, rows, tiles, (ax, ay), _ in expl_frames:
+        cmds = []
+        for i, t in enumerate(tiles):
+            c, r = divmod(i, rows)
+            cmds.append((c * 16 - ax, r * 16 - ay, add_tile(t, expl_slot, 0, 0)))
+        expl_lists.append(cmds)
+    print(f"Explosion: gid {EXPL_GID:#x}, {len(expl_lists)} frames, "
+          f"{sum(len(c) for c in expl_lists)} tiles")
 
     n_bank = len(tile_bank_map)
     n_cmds = len(bg_cmds) + len(pl_cmds)
@@ -986,9 +1021,19 @@ def main_render():
     sc_data += struct.pack(">h", 0x7FFF)
 
     wv_data = bytearray()
-    for tick, x, y, kind in waves:
-        wv_data += struct.pack(">HhhH", tick, x, y, kind)
+    for tick, u0, v0, kind, typ, param in waves:
+        wv_data += struct.pack(">HhhHH", tick, u0, v0, kind, path_off[(typ, param)])
     wv_data += struct.pack(">H", 0x7FFF)
+
+    # explosion: offset table (words, relative to its start) then the lists
+    ex_data = bytearray()
+    ex_lists = bytearray()
+    for cmds in expl_lists:
+        ex_data += struct.pack(">H", 2 * len(expl_lists) + len(ex_lists))
+        for x, y, idx in cmds:
+            ex_lists += struct.pack(">hhH", x, y, idx)
+        ex_lists += struct.pack(">h", 0x7FFF)
+    ex_data += ex_lists
 
     # --- Write output ---
     pal_size = len(videl_pal)
@@ -997,6 +1042,8 @@ def main_render():
     pl_offset = bg_offset + len(bg_data)
     sc_offset = pl_offset + len(pl_data)
     wv_offset = sc_offset + len(sc_data)
+    ex_offset = wv_offset + len(wv_data)
+    pa_offset = ex_offset + len(ex_data)
     tile_bytes = tile_row_bytes * 16
 
     raw_path = os.path.join(DATA, "vp.bin")
@@ -1007,6 +1054,8 @@ def main_render():
         f.write(pl_data)
         f.write(sc_data)
         f.write(wv_data)
+        f.write(ex_data)
+        f.write(path_data)
     raw_size = os.path.getsize(raw_path)
     print(f"Raw: {raw_size} bytes")
 
@@ -1040,11 +1089,18 @@ def main_render():
         f.write(f"VP_NCMDS\tequ\t{n_cmds}\t\t; total tile draws\n")
         f.write(f"VP_PROJ_TILE\tequ\t{proj_bank_idx}\t\t; projectile bank index\n")
         f.write(f"VP_ENEMY_TILE\tequ\t{enemy_bank_idx}\t\t; enemy bank index\n")
-        f.write(f"VP_EXPL_TILE\tequ\t{expl_bank_idx}\t\t; explosion bank index\n")
         f.write(f"VP_SAUCER_CMDS\tequ\t{sc_offset}\t\t; saucer command list (relative)\n")
-        f.write(f"VP_WAVES\tequ\t{wv_offset}\t\t; stage 1 waves: tick.w x.w y.w kind.w\n")
+        f.write(f"VP_DISC_AX\tequ\t{disc_anchor[0]}\t\t; disc anchor in its sprite\n")
+        f.write(f"VP_DISC_AY\tequ\t{disc_anchor[1]}\n")
+        f.write(f"VP_SAUCER_AX\tequ\t{sc_anchor[0]}\t\t; saucer anchor in its sprite\n")
+        f.write(f"VP_SAUCER_AY\tequ\t{sc_anchor[1]}\n")
+        f.write(f"VP_EXPL\t\tequ\t{ex_offset}\t\t; explosion: frame offsets.w then lists\n")
+        f.write(f"VP_EXPL_FRAMES\tequ\t{len(expl_lists)}\t\t; explosion frames\n")
+        f.write(f"VP_PATHS\tequ\t{pa_offset}\t\t; path streams: count.b du.b dv.b\n")
+        f.write(f"VP_WAVES\tequ\t{wv_offset}\t\t; stage 1 waves: tick.w u.w v.w kind.w path.w\n")
         f.write(f"VP_NWAVES\tequ\t{len(waves)}\t\t; spawns in stage 1\n")
         f.write(f"VP_WAVE_LAST\tequ\t{waves[-1][0]}\t\t; tick of the last spawn\n")
+        f.write(f"VP_SCREEN_Y0\tequ\t{NG_SCREEN_Y0 - Y_CROP}\t\t; anchor Y = Y0 - (v-u)/32\n")
         f.write(f"VP_BG_PX\tequ\t320\t\t; background X repeat period\n")
         f.write(f"VP_BG_PY\tequ\t144\t\t; background Y repeat period\n")
         f.write(f"VP_NPALS\tequ\t1\n")

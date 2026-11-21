@@ -25,3 +25,22 @@ repeated in `CLAUDE.md` (Architecture decisions).
 - Consequences: trains, timing and lanes follow the original; paths, speeds, other types,
   scroll speed changes and the boss remain to be done. The saucer palette is merged into
   the 31-colour budget (no visible loss on the floor).
+
+## 2026-11-21: enemy paths simulated offline, played back per original frame
+- Context: the path bytecode is decoded and `tools-py/vp_paths.py` reproduces it exactly
+  (checked against MAME), but some branches depend on the player (test 4: lateral
+  position; opcode $28: turn towards the player).
+- Options: (a) port the path interpreter to the 68030 (faithful, reacts to the player,
+  ~400 lines); (b) simulate offline with a fixed player position and play back.
+- Decision: (b) for now. `make_vp.py` simulates each (type, param) of stage 1 for 1500
+  original frames with the player at the ship's start position, and stores the velocity
+  per original frame as runs (count, du, dv; count 0 = for ever). `vp.s` keeps u, v as
+  the original (1/16 px, camera-relative), runs 1 or 2 original frames per 50 Hz tick
+  (59.185/50 accumulator), subtracts the camera motion (8 v units per frame) and projects
+  x = (u+v)/16, y = 169 - (v-u)/32 (181 on the Neo Geo screen, minus the 12-line crop).
+  The spawn position is the original one (u = 2u, v = 16v, lateral camera 0).
+- Consequences: speeds, curves, arcs and timings are the original ones; behaviours that
+  follow the player are frozen (e.g. saucer path $13 dives 13 frames earlier than in the
+  demo). (a) remains possible later; the stream format would then be replaced by the
+  bytecode itself. Our floor scrolls (-1,+1)/3 px per tick while the original camera
+  moves along v, (-0.5,+0.25) px per frame: flying enemies follow the original camera.

@@ -26,16 +26,28 @@ PROJ_COOL	equ	12		; ticks between shots (orig 14 at 59Hz)
 PROJ_ENTRY	equ	6		; bytes per projectile (x.w, y.w, active.w)
 
 ENEMY_MAX	equ	8
-ENEMY_DX	equ	-2		; pixels/tick leftward
-ENEMY_DY	equ	1		; pixels/tick downward (isometric towards player)
-ENEMY_ENTRY	equ	8		; x.w, y.w, active.w, kind.w (0 disc 16px, 1 saucer 32px)
+; enemy slot: x.w y.w (sprite top-left on screen), active.w (0 free, 1 not yet
+; seen, 2 seen), kind.w (0 disc, 1 saucer), u.w v.w (1/16 px, camera-relative,
+; as the original +$18/+$16), path.l (next run), run.w (frames left, -1 = for
+; ever), du.b dv.b (current velocity), age.w
+ENEMY_ENTRY	equ	24
+E_U		equ	8
+E_V		equ	10
+E_PATH		equ	12
+E_RUN		equ	16
+E_DU		equ	18
+E_DV		equ	19
+E_AGE		equ	20
+ENEMY_LIFE	equ	3000		; ticks before a slot is reclaimed anyway
+NG_RATE		equ	59185		; original frames per 1000 s (59.185 Hz)
+CAMERA_DV	equ	8		; camera moves +8 v units per original frame
 HIT_MARGIN	equ	4		; shot centre may miss the sprite box by this much
-WAVE_ENTRY	equ	8		; tick.w, x.w, y.w, kind.w (generated, VP_WAVES)
+WAVE_ENTRY	equ	10		; tick.w, u.w, v.w, kind.w, path.w (generated, VP_WAVES)
 WAVE_PAUSE	equ	250		; ticks after the last spawn before the stage loops
 
 EXPL_MAX	equ	8
-EXPL_TIME	equ	6		; ticks visible (~120ms)
-EXPL_ENTRY	equ	6		; x.w, y.w, timer.w
+EXPL_TIME	equ	20		; ticks for the 12 frames (orig ~2 frames each at 59 Hz)
+EXPL_ENTRY	equ	6		; x.w, y.w (anchor), timer.w
 
 INIT_LIVES	equ	3		; orig default (DIP: 2-4)
 MAX_LIVES	equ	99		; orig cap
@@ -271,19 +283,87 @@ logic:
 .fend:
 
 	; --- Enemy logic ---
-	; Move active enemies diagonally (left+down = isometric towards player)
+	; Original frames to run this tick (59.185 Hz paths on 50 Hz ticks)
+	move.l	ng_acc,d2
+	add.l	#NG_RATE,d2
+	moveq	#0,d5
+.ngl:	cmp.l	#50000,d2
+	blo.s	.ngd
+	sub.l	#50000,d2
+	addq.w	#1,d5
+	bra.s	.ngl
+.ngd:	move.l	d2,ng_acc
+
+	; Play each enemy's path: velocity runs (count, du, dv) per original frame
 	lea	enemy_data,a0
 	moveq	#ENEMY_MAX-1,d1
 .emov:	tst.w	4(a0)
-	beq.s	.enxt
-	add.w	#ENEMY_DX,(a0)
-	add.w	#ENEMY_DY,2(a0)
-	cmp.w	#-32,(a0)
-	blt.s	.ekill
-	cmp.w	#SCR_H,2(a0)
-	blt.s	.enxt
+	beq	.enxt
+	move.w	d5,d3
+	bra.s	.ein
+.estp:	tst.w	E_RUN(a0)
+	bne.s	.erun
+	move.l	E_PATH(a0),a1		; next run
+	moveq	#0,d2
+	move.b	(a1)+,d2
+	move.b	(a1)+,E_DU(a0)
+	move.b	(a1)+,E_DV(a0)
+	move.l	a1,E_PATH(a0)
+	tst.w	d2
+	bne.s	.ecnt
+	moveq	#-1,d2			; count 0: keep this velocity for ever
+.ecnt:	move.w	d2,E_RUN(a0)
+.erun:	move.b	E_DU(a0),d2
+	ext.w	d2
+	add.w	d2,E_U(a0)
+	move.b	E_DV(a0),d2
+	ext.w	d2
+	subq.w	#CAMERA_DV,d2
+	add.w	d2,E_V(a0)
+	tst.w	E_RUN(a0)
+	bmi.s	.ein
+	subq.w	#1,E_RUN(a0)
+.ein:	dbra	d3,.estp
+
+	; screen anchor X = (u+v)/16, Y = Y0 - (v-u)/32; sprite top-left = anchor - offset
+	move.w	E_U(a0),d2
+	move.w	E_V(a0),d3
+	move.w	d3,d4
+	add.w	d2,d4
+	asr.w	#4,d4
+	sub.w	d2,d3
+	asr.w	#5,d3
+	neg.w	d3
+	add.w	#VP_SCREEN_Y0,d3
+	move.w	6(a0),d2
+	lsl.w	#2,d2
+	lea	enemy_anchor,a2
+	sub.w	(a2,d2.w),d4
+	sub.w	2(a2,d2.w),d3
+	move.w	d4,(a0)
+	move.w	d3,2(a0)
+	; mark seen once on screen; reclaim once it has left it (or too old)
+	move.w	6(a0),d2
+	add.w	d2,d2
+	lea	enemy_size,a2
+	move.w	(a2,d2.w),d2
+	cmp.w	#SCR_W,d4
+	bge.s	.eoff
+	add.w	d2,d4
+	ble.s	.eoff
+	cmp.w	#SCR_H,d3
+	bge.s	.eoff
+	add.w	d2,d3
+	ble.s	.eoff
+	move.w	#2,4(a0)
+	bra.s	.eage
+.eoff:	cmp.w	#2,4(a0)
+	beq.s	.ekill
+.eage:	addq.w	#1,E_AGE(a0)
+	cmp.w	#ENEMY_LIFE,E_AGE(a0)
+	blo.s	.enxt
 .ekill:	clr.w	4(a0)
-.enxt:	addq.l	#ENEMY_ENTRY,a0
+.enxt:	lea	ENEMY_ENTRY(a0),a0
 	dbra	d1,.emov
 
 	; Stage waves: spawn every entry whose tick has come (orig: $DF5E)
@@ -302,13 +382,23 @@ logic:
 	moveq	#ENEMY_MAX-1,d1
 .efnd:	tst.w	4(a0)
 	beq.s	.espn
-	addq.l	#ENEMY_ENTRY,a0
+	lea	ENEMY_ENTRY(a0),a0
 	dbra	d1,.efnd
 	bra.s	.wskip			; no free slot: this spawn is lost
-.espn:	move.l	2(a1),(a0)		; x, y
-	move.w	#-1,4(a0)		; active
+.espn:	move.w	2(a1),E_U(a0)
+	move.w	4(a1),E_V(a0)
 	move.w	6(a1),6(a0)		; kind
-.wskip:	addq.l	#WAVE_ENTRY,a1
+	moveq	#0,d2
+	move.w	8(a1),d2		; path stream offset
+	add.l	buffer,d2
+	add.l	#VP_PATHS,d2
+	move.l	d2,E_PATH(a0)
+	clr.w	E_RUN(a0)
+	clr.w	E_AGE(a0)
+	move.w	#-100,(a0)		; off screen until its first move
+	move.w	#-100,2(a0)
+	move.w	#1,4(a0)		; active, not yet seen
+.wskip:	lea	WAVE_ENTRY(a1),a1
 	bra.s	.wnext
 .wdone:	move.l	a1,wave_ptr
 	addq.w	#1,stage_tick
@@ -341,11 +431,7 @@ logic:
 	bhs.s	.ecnx
 	; hit: deactivate both, spawn explosion, score + extra life
 	clr.w	4(a0)
-	movem.l	d0-d1/a0-a2,-(sp)
-	move.w	(a1),d0
-	move.w	2(a1),d1
-	bsr	spawn_expl
-	movem.l	(sp)+,d0-d1/a0-a2
+	bsr	expl_enemy
 	clr.w	4(a1)
 	add.l	#SCORE_INC,score
 	move.l	score,d2
@@ -358,7 +444,7 @@ logic:
 	add.l	#EXTRA_LIFE_N,d2
 	move.l	d2,next_life
 	bra.s	.pcnx
-.ecnx:	addq.l	#ENEMY_ENTRY,a1
+.ecnx:	lea	ENEMY_ENTRY(a1),a1
 	dbra	d0,.ecol
 .pcnx:	addq.l	#PROJ_ENTRY,a0
 	dbra	d1,.pcol
@@ -389,6 +475,8 @@ logic:
 	subq.w	#4,d2
 	cmp.w	d3,d2
 	bhs.s	.penx
+	move.l	a0,a1
+	bsr	expl_enemy
 	clr.w	4(a0)
 	subq.w	#1,lives
 	bne.s	.nogo
@@ -396,7 +484,7 @@ logic:
 	bra.s	.dinv
 .nogo:	move.w	#INVULN_TIME,invuln
 	bra.s	.dinv
-.penx:	addq.l	#ENEMY_ENTRY,a0
+.penx:	lea	ENEMY_ENTRY(a0),a0
 	dbra	d1,.pecl
 .dinv:	tst.w	invuln
 	beq.s	.iend
@@ -595,21 +683,26 @@ draw:
 	add.l	#VP_SAUCER_CMDS,a4
 .edraw:	bsr	draw_tiles
 	movem.l	(sp)+,a4-a5/d6
-.eskp:	addq.l	#ENEMY_ENTRY,a4
+.eskp:	lea	ENEMY_ENTRY(a4),a4
 	dbra	d6,.edr
 
-	; Pass 5: draw explosions (tile-based)
+	; Pass 5: draw explosions (12-frame animation around the anchor)
 	lea	expl_data,a4
 	moveq	#EXPL_MAX-1,d6
-.xdr:	tst.w	4(a4)
+.xdr:	move.w	4(a4),d0
 	beq.s	.xskp
-	move.w	(a4),tile1_cmd
-	move.w	2(a4),tile1_cmd+2
-	move.w	#VP_EXPL_TILE,tile1_cmd+4
-	clr.w	render_ox
-	clr.w	render_oy
+	moveq	#EXPL_TIME,d2
+	sub.w	d0,d2			; age 0..EXPL_TIME-1
+	mulu.w	#VP_EXPL_FRAMES,d2
+	divu.w	#EXPL_TIME,d2		; frame
+	add.w	d2,d2
+	move.l	buffer,a3
+	add.l	#VP_EXPL,a3
+	add.w	(a3,d2.w),a3		; frame command list
+	move.w	(a4),render_ox
+	move.w	2(a4),render_oy
 	movem.l	a4-a5/d6,-(sp)
-	lea	tile1_cmd,a4
+	move.l	a3,a4
 	bsr	draw_tiles
 	movem.l	(sp)+,a4-a5/d6
 .xskp:	addq.l	#EXPL_ENTRY,a4
@@ -1083,11 +1176,26 @@ spawn_expl:
 	move.w	d1,2(a2)
 	move.w	#EXPL_TIME,4(a2)
 	rts
+
+; expl_enemy: explosion at the anchor of enemy a1.  Preserves all registers.
+expl_enemy:
+	movem.l	d0-d2/a1-a2,-(sp)
+	move.w	6(a1),d2
+	lsl.w	#2,d2
+	lea	enemy_anchor,a2
+	move.w	(a1),d0
+	add.w	(a2,d2.w),d0
+	move.w	2(a1),d1
+	add.w	2(a2,d2.w),d1
+	bsr	spawn_expl
+	movem.l	(sp)+,d0-d2/a1-a2
+	rts
 	endc
 
 	section	data
 	ifd	RENDER_MODE
 enemy_size:	dc.w	16,32		; sprite box per enemy kind (disc, saucer)
+enemy_anchor:	dc.w	VP_DISC_AX,VP_DISC_AY,VP_SAUCER_AX,VP_SAUCER_AY
 digit_font:
 	dc.b	$60,$90,$90,$90,$60	; 0
 	dc.b	$20,$60,$20,$20,$70	; 1
@@ -1137,7 +1245,8 @@ tile1_cmd:	ds.w	3		; x, y, tile_idx (1-tile command list)
 tile1_end:	ds.w	1		; terminator ($7FFF, set at init)
 proj_data:	ds.b	PROJ_MAX*PROJ_ENTRY	; x.w, y.w, active.w per slot
 fire_cool:	ds.w	1
-enemy_data:	ds.b	ENEMY_MAX*ENEMY_ENTRY	; x.w, y.w, active.w per slot
+enemy_data:	ds.b	ENEMY_MAX*ENEMY_ENTRY	; see ENEMY_ENTRY
+ng_acc:		ds.l	1		; original-frame accumulator (1/50000 units)
 wave_ptr:	ds.l	1		; next entry of the stage wave table
 stage_tick:	ds.w	1		; ticks since the stage (re)start
 expl_data:	ds.b	EXPL_MAX*EXPL_ENTRY	; x.w, y.w, timer.w per slot
