@@ -127,7 +127,9 @@ repeated in `CLAUDE.md` (Architecture decisions).
   shield given at fixed ticks; `VPS.PRG` now taps fire, holds a charge and fires the
   3 bombs at fixed ticks.
 - Colours: 222 merges at 6 planes (138 before; 158 at 7 planes, 30 at 8): the bomb
-  explosions and items bring their own palettes.
+  explosions and items bring their own palettes. Kept at 6 planes for the 16 MHz
+  Falcon (owner's choice after seeing it); the 8-plane data (`make_vp.py --planes=8`)
+  is for the accelerated Falcons (CT60 roadmap).
 
 ## 2026-11-21: 6 planes, opaque HUD band at the bottom
 - Context: with the stage 1 object graphics, 22 palettes (145 distinct colours) must share
