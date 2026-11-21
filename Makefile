@@ -18,7 +18,7 @@ build/%.PRG:
 	cp $@ emu/hd/
 
 # Viewpoint tile viewer and its AUTOTEST variant
-VP_DEPS := src/vp.s src/pathvm.i src/weapons.i src/falcon.i src/ikbd.i src/lzb.i build/data/vp.i
+VP_DEPS := src/vp.s src/pathvm.i src/weapons.i src/gameover.i src/falcon.i src/ikbd.i src/lzb.i build/data/vp.i
 build/VP.PRG: $(VP_DEPS)
 build/tests/VPT.PRG: OPTS := -DAUTOTEST=1
 build/tests/VPT.PRG: $(VP_DEPS)

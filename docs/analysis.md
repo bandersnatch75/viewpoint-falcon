@@ -366,6 +366,35 @@ In short:
   screen centre (214 frames, damage 1, box +-$680), F = fire wall across the floor
   rolling forward (damage 4), H = 16 homing missiles (damage 3, blast 1).
 
+### End of a game (MVS, checked in MAME)
+
+- Death: player states $10/$14 (`$8CEA`: explosion, 3 debris), then state 0; the game
+  is frozen meanwhile (MAME). With lives left (`$2DF6`): fade out ($4828: palette fade
+  `$20B6`, then 19 frames), black (the HUD stays), "READY" (yellow, ~row 11), the stage
+  restarts ($2CB6, `$8868`: a life less) at the restart point: `$6360` counts the area
+  checkpoints passed (area descriptor + $A: list pos.w, $FFFF; stage 1: 1408, 2592),
+  `$638E` gives the scroll position, the record reader starts at the section after it
+  (`$DEAA`; stage 1 sections start at pos 240, 1420, 2608); then the ship flies in
+  (player states 4/8, `$8B46`: from v -64 by +24 per frame up to $500, blinking, its
+  shadow graphic $5E 16/17 at v - $90; then invulnerable 64 frames, `$8C1E`). MAME:
+  death at 2662, frozen to 2760, fade to 2800, READY 2840, fly-in 2862-2919.
+- During the game the MVS BIOS blinks "INSERT COIN" / "PUSH START" on the free 2P side
+  of the HUD (30 frames on, 30 off).
+- No life left (`$2F52`): bomb stock cleared (`$AAAE`), continue (`$3344`, `$8148`):
+  "CONTINUE?" in the big font (message 13 of `$FF6E`, text mode $0E: 2 x 2 fix tiles
+  per character from the table `$105A8`) at fix row 12 column 9, the count 9..0 at
+  column 29 (60 frames each; a button skips to the next count), "INSERT COIN" / "PUSH
+  START" below; the BIOS shows the same in the HUD on the 2P side (cyan). START with a
+  credit: credits - 1, lives and bombs back (`$881E`), the game goes on. AES: the
+  number of continues is the byte a6+$26 (100 = unlimited), no credits.
+- Game over scene (`$448C`): graphic $6D frame 5 (kind 8 of 4 frames: sunset, mountains,
+  desert, wreck) at x16 0, y8 $780, its 4 palettes; 8 letters (graphic $61, table
+  `$45E4`: frame base, y8 $440, x16 $480..$1000) with the animation `$4614` (24-frame
+  turn, 4 turns; its $F2 event starts the next letter, 13 frames later); a button ends
+  it; then 89 frames, the attract mode.
+- Fix layer texts (`$124B6`): message table `$FF26` (Japan) / `$FF6E`, bytes = tile $300
+  + char; $0A row col, $0C palette, $0D next line, $0E big font.
+
 ### Enemy/object system
 
 19 objects maximum, each $42 (66) bytes, stored at a6+$1848.
@@ -738,9 +767,11 @@ Frame kinds (first word):
   horizontally (columns in reverse order, tiles flipped), bit 1 = vertically. The
   directional graphics share their tiles this way: turret $1F frames 6-20 are frames
   4-1, 32-... flipped (the left half of the turn), also $0E, $1A, $1B, $35, $7D.
-- 8: `8 count` + count x `(dy, dx, gid:frame, attr)` (1/16 pixel): assembled from
-  other frames (gid 0: the same graphic), attr bits 0/1 = flips (bomb W $58: four
-  flipped quarters)
+- 8: `8 count` + count x `(dx, dy up, gid:frame, attr)` (1/16 pixel): assembled from
+  other frames, the frame 1-based (gid 0: the same graphic), attr bits 0/1 = flips
+  (bomb W $58: four flipped quarters; cog ring $0E: the ring 32 px above its shadow)
+- 0 / 4 attr high byte: palette of the graphic (its palette list holds several: game
+  over background $6D)
 
 `tools-py/vp_types.py STAGE OUT.png` renders frame 0 of every type used in a stage.
 

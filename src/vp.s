@@ -123,6 +123,7 @@ KEY_COIN	equ	$06		; key "5" (as MAME): a coin
 
 	include	"pathvm.i"		; original object scripts (enemy slots: E_*)
 	include	"weapons.i"		; player weapons (PO_*)
+	include	"gameover.i"		; continue, game over scene
 
 main:
 	bsr	install_ikbd
@@ -217,14 +218,16 @@ main:
 	bsr	vm_selftest
 	bra	.end
 	endc
-	bsr	stage_start
-	bsr	weapons_start
-	move.w	#INIT_LIVES,lives
-	clr.l	score
 	move.l	#HISCORE_INIT,hiscore
 	move.w	#CREDITS_INIT,credits
-	move.w	#3,hud_dirty
-	move.l	#EXTRA_LIFE_1,next_life
+	ifd	CONTTEST
+	move.w	#1,credits
+	endc
+	bsr	new_game		; (READY, the ship flies in)
+	ifd	BENCH			; (bench: the game picture at once)
+	sf	blackout
+	clr.w	game_state
+	endc
 	endc
 	bsr	clock50
 	move.l	d0,last
@@ -430,6 +433,21 @@ logic:
 .ngd:	move.l	d2,ng_acc
 	move.w	d5,ng_frames
 	add.w	d5,ng_count
+	tst.b	pl_dead			; (dead: no control)
+	beq.s	.alive
+	moveq	#0,d0
+.alive:
+	ifd	DIETEST			; (test: a death at a given stage tick)
+	cmp.w	#DIETEST,stage_tick
+	bne.s	.ndt
+	tst.w	game_state
+	bne.s	.ndt
+	bsr	weapons_death
+	bsr	death_start
+.ndt:
+	endc
+	bsr	game_flow		; end of game: the game frozen?
+	bne	.gfskip
 
 	; --- Ship roll (orig +$46): driven by the lateral (u) component of the stick ---
 	moveq	#0,d3			; lateral direction: right/down +1, left/up -1
@@ -515,8 +533,12 @@ logic:
 	move.l	d0,-(sp)
 	move.w	ng_frames,d4
 	bra	.plin
-.plfr:	bsr	player_frame
-	bsr	weapons_frame		; (d0: controls)
+.plfr:	cmp.w	#GS_RESTART,game_state	; flying in: no control, no camera follow
+	blo.s	.plnf
+	bsr	flyin_frame
+	bra.s	.plw
+.plnf:	bsr	player_frame
+.plw:	bsr	weapons_frame		; (d0: controls)
 .plin:	dbra	d4,.plfr
 	move.w	pl_u,d2			; ship anchor X = (u+v)/16, Y = Y0 - (v-u)/32
 	move.w	pl_v,d3
@@ -699,6 +721,8 @@ logic:
 	beq.s	.itnx
 	cmp.w	#ITEM_FREE,E_SUB(a0)
 	bne.s	.itnx
+	tst.b	pl_dead
+	bne.s	.itnx
 	bsr	item_touch
 	beq.s	.itnx
 	bsr	item_take
@@ -741,6 +765,7 @@ logic:
 	subq.w	#1,4(a0)
 .xnxt:	addq.l	#EXPL_ENTRY,a0
 	dbra	d1,.xtck
+.gfskip:
 
 	else
 	; --- Page / palette navigation ---
@@ -846,6 +871,18 @@ draw:
 	move.l	a0,a6
 
 	ifd	RENDER_MODE
+	cmp.w	#GS_SCENE,game_state	; game over scene: its own picture
+	bne.s	.game
+	bsr	draw_scene
+	bsr	draw_hud
+	bra	.rdone
+.game:	tst.b	blackout		; black play area (death, restart)
+	beq.s	.noblk
+	bsr	draw_black
+	bsr	draw_ready
+	bsr	draw_hud
+	bra	.rdone
+.noblk:
 	; Pass 1: the floor, copied from the pre-shifted ring buffers (covers the
 	; whole play area: no clear needed)
 	bsr	draw_floor
@@ -853,7 +890,16 @@ draw:
 	move.l	buffer,a5		; tile bank for the sprite passes
 	add.l	#VP_BANK,a5
 
-	; Pass 2: draw the ship (roll frame), flashing while invulnerable
+	; Pass 2: draw the ship (roll frame), flashing while invulnerable;
+	; flying in: blinking, with its shadow
+	cmp.w	#GS_FLYIN,game_state
+	bne.s	.nofly
+	bsr	draw_flyin_shadow
+	btst	#0,ng_count+1
+	bne	.pflash
+	bra.s	.pvis
+.nofly:	tst.b	pl_dead
+	bne	.pflash
 	tst.w	invuln
 	beq.s	.pvis
 	move.l	tick,d0
@@ -979,6 +1025,13 @@ draw:
 .xskp:	addq.l	#EXPL_ENTRY,a4
 	dbra	d6,.xdr
 
+	cmp.w	#GS_CONTINUE,game_state	; countdown over the frozen game
+	bne.s	.nocont
+	bsr	draw_continue
+.nocont:	cmp.w	#GS_RESTART,game_state	; READY until the ship is there
+	blo.s	.nordy
+	bsr	draw_ready
+.nordy:
 	; Pass 6: HUD band, opaque (no sprite reaches it)
 	bsr	draw_hud
 
@@ -1403,6 +1456,20 @@ draw_tiles:
 
 .done:	rts
 
+; draw_black: play area in black (planes 0-5), screen a6
+draw_black:
+	movem.l	d0-d1/a0,-(sp)
+	move.l	a6,a0
+	moveq	#0,d1
+	move.w	#PLAY_H*20-1,d0
+.g:	move.l	d1,(a0)+
+	move.l	d1,(a0)+
+	move.l	d1,(a0)+
+	addq.l	#4,a0
+	dbra	d0,.g
+	movem.l	(sp)+,d0-d1/a0
+	rts
+
 ; --------------------------------------------------------------------------
 ; draw_hud: the HUD band (lines 184-199) laid out as the fix layer of the
 ; original (rows 26-27 of $7000, 8 x 8 glyphs, see make_vp.py): "1UP", spare
@@ -1418,7 +1485,20 @@ draw_hud:
 	swap	d2
 	move.w	bomb_count,d2
 	move.l	bomb_types,d3
-	move.w	credits,d3		; (types: 3 bytes used)
+	move.b	credits+1,d3		; (types: 3 bytes used)
+	sf	hud_p2			; 2P side: during the countdown and the
+	cmp.w	#GS_CONTINUE,game_state	; scene, else blinking (MVS BIOS)
+	beq.s	.p2on
+	cmp.w	#GS_SCENE,game_state
+	beq.s	.p2on
+	move.w	ng_count,d4
+	divu	#P2_BLINK,d4
+	btst	#0,d4
+	beq.s	.p2s
+.p2on:	st	hud_p2
+.p2s:	move.b	hud_p2,d4
+	lsl.w	#8,d4
+	or.w	d4,d3
 	cmp.l	(a0),d0
 	bne.s	.chg
 	cmp.l	4(a0),d1
@@ -1475,7 +1555,10 @@ draw_hud:
 	bsr	hud_glyph
 	addq.w	#1,d0
 	dbra	d3,.bb
-.nob:	move.l	hiscore,d4		; high score, ending on column 23
+.nob:	tst.b	hud_p2			; INSERT COIN / PUSH START (2P side)
+	beq.s	.nop2
+	bsr	draw_p2_side
+.nop2:	move.l	hiscore,d4		; high score, ending on column 23
 	moveq	#HUD_HISCORE_COL,d0
 	bsr	hud_number
 	moveq	#HUD_CREDIT_COL,d0	; CREDIT nn (fix row 28, on row 27 here)
@@ -1531,7 +1614,7 @@ hud_glyph:
 	add.w	d0,a1
 	move.w	2+4(sp),d1		; (glyph from the stack: d1.w)
 	mulu.w	#HG_BYTES,d1
-	lea	hud_glyphs,a0
+	move.l	hud_glyph_tab,a0
 	add.l	d1,a0
 	moveq	#7,d1
 .r:
@@ -1601,6 +1684,30 @@ draw_set:
 
 ; stage_start: rewind the stage wave table and the camera, rebuild the floor
 stage_start:
+	moveq	#0,d0
+
+; stage_restart: the stage from the restart point d0.w (restart_table: 0 =
+; start, then after each checkpoint, $6360/$638E): objects and shots gone,
+; camera at its scroll position, the waves of its section next ($DEAA).
+stage_restart:
+	lea	restart_table,a0
+	mulu	#6,d0
+	add.w	d0,a0
+	move.w	(a0)+,d1		; scroll position
+	move.w	(a0)+,stage_tick
+	move.w	(a0),d0
+	lsl.w	#4,d0			; (WAVE_ENTRY)
+	move.l	buffer,a0
+	add.l	#VP_WAVES,a0
+	add.w	d0,a0
+	move.l	a0,wave_ptr
+	ext.l	d1
+	lsl.l	#4,d1
+	move.l	d1,cam16
+	lea	expl_data,a0		; no explosion left
+	moveq	#EXPL_MAX*EXPL_ENTRY/2-1,d0
+.cx:	clr.w	(a0)+
+	dbra	d0,.cx
 	lea	form_flags,a0
 	moveq	#256/4-1,d0
 .cff:	clr.l	(a0)+
@@ -1613,11 +1720,6 @@ stage_start:
 	move.w	#ESHOT_MAX*ENEMY_ENTRY/2-1,d0
 .clr:	clr.w	(a0)+
 	dbra	d0,.clr
-	move.l	buffer,a0
-	add.l	#VP_WAVES,a0
-	move.l	a0,wave_ptr
-	clr.w	stage_tick
-	move.l	#VP_SCROLL_START*16,cam16
 	clr.w	ce8
 	clr.w	lat16
 	clr.w	lat_tick
@@ -3070,9 +3172,7 @@ player_hit:
 	bra.s	.live
 	endc
 	bsr	weapons_death
-	subq.w	#1,lives
-	bne.s	.live
-	move.w	#1,quit
+	bsr	death_start		; the game freezes, then restart or game over
 	bra.s	.out
 .live:	move.w	#INVULN_TIME,invuln
 .out:	movem.l	(sp)+,d0-d2/a2
@@ -3282,6 +3382,22 @@ hit_toggle:	ds.b	1		; alternate tests (a6+$5AAE)
 po_dx:		ds.w	1		; draw_po: x offset (px)
 hud_shown:	ds.l	4		; HUD drawn for: score, high score, lives/bombs, types
 hud_dirty:	ds.w	1		; screens still to draw it in
+hud_glyph_tab:	ds.l	1		; HUD glyphs (game or game over palette)
+game_state:	ds.w	1		; GS_* (gameover.i)
+gf_timer:	ds.w	1		; original frames left (end of game states)
+gf_count:	ds.w	1		; countdown / letters running (>= 0)
+go_state:	ds.b	8*GO_LETTER_ENTRY	; game over letters
+pl_dead:	ds.b	1		; no ship (lost, restarting, flying in)
+blackout:	ds.b	1		; play area black
+rs_dec:		ds.b	1		; a life less at the restart
+hud_p2:		ds.b	1		; HUD shows the 2P side message
+	even
+rs_point:	ds.w	1		; restart point (restart_table)
+fade_level:	ds.w	1		; palette level applied (0..16)
+gf_fade:	ds.w	1		; frames of the scene fade in
+pal_base:	ds.l	1		; palette faded (game / game over scene)
+gf_arm:		ds.b	1		; button armed (countdown)
+	even
 hiscore:	ds.l	1
 credits:	ds.w	1		; coins inserted (MVS credit count, $10FDB6 ...)
 coin_key:	ds.b	1		; key held last tick

@@ -113,6 +113,22 @@ weapons_start:
 	movem.l	(sp)+,d0/a0
 	rts
 
+; weapons_clear: nothing in flight (restart): shots, bombs, options, glows;
+; the stock and the shield are kept.  Preserves all registers.
+weapons_clear:
+	movem.l	d0/a0,-(sp)
+	lea	opt_pool,a0
+	move.w	#(shield_obj-opt_pool)/2-1,d0
+.c:	clr.w	(a0)+
+	dbra	d0,.c
+	move.w	#SHOT_MAX,shot_free
+	clr.b	bomb_on
+	clr.b	charge
+	clr.b	glow_release
+	clr.b	opt_fire
+	movem.l	(sp)+,d0/a0
+	rts
+
 ; --------------------------------------------------------------------------
 ; weapons_frame: one original frame of the player weapons (d0.b = controls):
 ; fire ($9CB0), bomb button ($9DB4), glows, options, shield, shots ($A588),
@@ -945,6 +961,8 @@ obj_hit:
 	bne	.opts
 	tst.w	invuln
 	bne	.opts
+	tst.b	pl_dead
+	bne	.opts
 	move.w	pl_v,d4
 	move.w	pl_u,d5
 	move.w	#VP_BOX_PLAYER_V,d6
@@ -1128,6 +1146,8 @@ eshot_block:
 	move.w	#VP_BOX_ESHOT_V,d2
 	move.w	#VP_BOX_ESHOT_U,d3
 	tst.w	quit
+	bne	.opt
+	tst.b	pl_dead
 	bne	.opt
 	move.w	pl_v,d4
 	move.w	pl_u,d5

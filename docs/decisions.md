@@ -131,6 +131,33 @@ repeated in `CLAUDE.md` (Architecture decisions).
   Falcon (owner's choice after seeing it); the 8-plane data (`make_vp.py --planes=8`)
   is for the accelerated Falcons (CT60 roadmap).
 
+## 2026-11-21: end of game
+- After the last life: the game runs on 122 frames (explosion + 70, as in MAME), then
+  freezes under "CONTINUE? 9..0" and "INSERT COIN" / "PUSH START" (big font and text of
+  the ROM, drawn masked over the frozen picture; the HUD shows the 2P side message).
+  START (key 1, Return, joypad Option) with a credit continues: 3 lives, bombs F H W,
+  score kept. Then the game over scene, then a new game (no title / attract mode yet).
+- The scene has its own Falcon palette (87 colours of the sunset, wreck, letters and
+  HUD merged to 61), switched in and out; its background is a raw image of the play
+  area (planes 0-5), its letters a sprite set with their own tile bank, the HUD glyphs
+  a second table in that palette.
+- Found on the way: kind 8 parts are (dx, dy up) with 1-based frames, frames of kinds
+  0/4 choose one of the palettes of their graphic (attr high byte): fixed in
+  `make_vp.py` (the cog ring was drawn beside its shadow, bomb W one quarter off).
+- Test option `-DCONTTEST`: one credit, START at the count 5.
+
+## 2026-11-21: restart at the checkpoint, fades
+- A death freezes the game (the explosion plays); with lives left: fade out, black
+  with READY, the stage at its restart point (restart table: scroll position, its tick,
+  first wave of the section: objects, shots, camera and floor reset; the stock and the
+  shield kept), fade in, the ship flies in, invulnerable. A game start, a continue and
+  the new game after the scene go the same way; the game over scene fades in and out.
+- Fades scale the whole Videl palette: the HUD fades with the picture (the original
+  fades the sprites and the floor, not the fix layer; the HUD glyphs use game colours).
+  The black screen is drawn black with the palette back, so the HUD shows there.
+- The 2P side of the HUD blinks during the game, as the MVS BIOS does.
+- Test option `-DDIETEST=tick`: a death at that stage tick (with `-DINVULN`).
+
 ## 2026-11-21: HUD of the original, flipped frames
 - HUD band laid out as the fix layer of the original (rows 26-27, measured in MAME):
   "1UP" (yellow), spare lives (icon $3A0, 5 at most), "HIGH SCORE" (red) / score,
