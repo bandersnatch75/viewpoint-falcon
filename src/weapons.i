@@ -38,6 +38,8 @@ BOMB_SLOTS	equ	16		; bomb pool (a6+$13E6)
 CHARGE_GLOW	equ	$0F		; charge counter: glow start / release threshold ($8567)
 CHARGE_UNIT	equ	$14		; charge level unit (+$57), $0F with fast charge
 CHARGE_UNITF	equ	$0F
+CHARGE_FULL	equ	$4B		; charge counter: full-charge sound ($9D1C), with
+CHARGE_FULLF	equ	$3C		; fast charge
 SHOT_V0		equ	$80		; shot spawn: ship v + $80
 SHOT_WALL	equ	$90		; shots explode beyond the floor side limits + $90
 GLOW_DV		equ	$C0		; charge glow at ship v + $C0
@@ -108,6 +110,7 @@ weapons_start:
 .c:	clr.w	(a0)+
 	dbra	d0,.c
 	move.w	#SHOT_MAX,shot_free
+	clr.b	charge_beep		; (+$6C: the player init, $86B0)
 	move.w	#3,bomb_count
 	move.l	#$02030100,bomb_types
 	movem.l	(sp)+,d0/a0
@@ -126,6 +129,7 @@ weapons_clear:
 	clr.b	charge
 	clr.b	glow_release
 	clr.b	opt_fire
+	clr.b	charge_beep
 	movem.l	(sp)+,d0/a0
 	rts
 
@@ -180,6 +184,8 @@ fire_frame:
 	blo.s	.out
 	clr.b	fire_arm
 	st	opt_fire
+	move.w	#$C2,d0			; the shot ($9CD4)
+	bsr	snd_req
 	moveq	#4,d0
 	move.w	pl_v,d1
 	add.w	#SHOT_V0,d1
@@ -193,8 +199,24 @@ fire_frame:
 	cmp.b	#CHARGE_GLOW,d0
 	blo.s	.out
 	st	glow_release
-	rts
-.still:	cmp.b	#$FE,d0
+	move.w	#$C5,d0			; the charge shot ($9DAA)
+	bra	snd_req
+.still:	moveq	#CHARGE_FULL,d1		; fully charged: a sound every 15 frames
+	tst.b	fast_charge		; ($9D1C)
+	beq.s	.sf
+	moveq	#CHARGE_FULLF,d1
+.sf:	cmp.b	d1,d0
+	blo.s	.sn
+	tst.b	charge_beep
+	bne.s	.sd
+	move.b	#$E,charge_beep
+	move.w	d0,-(sp)
+	move.w	#$C4,d0			; ($9D42)
+	bsr	snd_req
+	move.w	(sp)+,d0
+	bra.s	.sn
+.sd:	subq.b	#1,charge_beep
+.sn:	cmp.b	#$FE,d0
 	beq	.s1
 	addq.b	#1,d0
 	move.b	d0,charge
@@ -231,7 +253,11 @@ glows_frame:
 	lsl.w	#2,d0
 	cmp.w	charge_lvl,d0
 	bls.s	.lv
-	addq.w	#1,charge_lvl
+	tst.w	charge_lvl
+	bne.s	.lup
+	move.w	#$C3,d0			; the charge starts ($A468)
+	bsr	snd_req
+.lup:	addq.w	#1,charge_lvl
 .lv:	moveq	#1,d6
 .g:	move.w	pl_v,d0
 	add.w	#GLOW_DV,d0
@@ -383,6 +409,8 @@ options_add:
 	lea	PO_ENTRY(a0),a0
 	lea	anim_sat1,a1
 	dbra	d1,.o
+	move.w	#$DC,d0			; the pickup ($A7F4)
+	bsr	snd_req
 	moveq	#0,d0
 .out:	movem.l	(sp)+,d1/a0-a1
 	rts
@@ -476,6 +504,8 @@ shield_add:
 	bsr	anim_start
 .refill:	move.b	#1,PO_SPEED(a0)
 	move.w	#VP_SHIELD_HITS,shield_hits
+	move.w	#$DC,d0			; the pickup ($ACF0)
+	bsr	snd_req
 	moveq	#0,d0
 	movem.l	(sp)+,a0-a1
 	rts
@@ -496,6 +526,8 @@ shield_frame:
 player_touch:
 	tst.b	shield_obj+PO_ACT
 	beq	.noshd
+	move.w	#$CD,d0			; the shield takes it ($AD7E)
+	bsr	snd_req
 	subq.w	#1,shield_hits
 	bne	.left
 	clr.b	shield_obj+PO_ACT
@@ -615,6 +647,8 @@ bomb1_start:
 	move.b	#8,PO_ACT(a0)
 	move.w	#BOMB1_V,PO_V(a0)
 	lea	anim_bomb1,a1
+	move.w	#$CC,d0			; ($9E86)
+	bsr	snd_req
 	bra	anim_start
 bomb1_frame:
 	lea	bomb_pool,a0
@@ -663,6 +697,8 @@ bomb2_frame:
 	move.b	#8,PO_ACT(a0)
 	lea	anim_bomb2,a1
 	bsr	anim_start
+	move.w	#$CA,d0			; a link ($9F76)
+	bsr	snd_req
 .run:	st	PO_FLY(a0)
 	subq.w	#-FLOOR_DV,PO_V(a0)
 	bsr	anim_step
@@ -728,7 +764,10 @@ bomb3_start:
 	addq.w	#1,d5
 	cmp.w	#MISSILES,d5
 	blo.s	.m
-	rts
+	move.w	#$DB,d0			; three times ($A098)
+	bsr	snd_req
+	bsr	snd_req
+	bra	snd_req
 
 ; missile_vel: velocity of the missile a0 from its heading.  Uses d0-d2/a2.
 missile_vel:
@@ -793,6 +832,8 @@ bomb3_frame:
 	bhs.s	.free
 	bra	.nx
 .hit:	bsr	missile_unlock
+	move.w	#$CB,d0			; the blast ($A236)
+	bsr	snd_req
 	move.l	#VP_BLAST,PO_SET(a0)
 	clr.b	PO_FLIP(a0)
 	move.w	#VP_DMG_BLAST,PO_DMG(a0)

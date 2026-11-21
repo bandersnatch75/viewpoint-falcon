@@ -4,12 +4,13 @@
 # then cycles per routine (tools-py/prof_sum.py) and the in-game measure of a 500-tick window
 # (images, logic and draw time in 200 Hz units, objects alive summed per image).
 # Usage: scripts/profile.sh [stage tick of the window, default 3500] [routines listed]
+# PERF_OPTS: more assembler options (e.g. -DNOSOUND=1: the game without its sound)
 source "$(dirname "$0")/hatari-common.sh"
 T0="${1:-3500}"; TOP="${2:-40}"
 make -C "$ROOT" -s || exit 1
 TMP="$(mktemp -d)"
 "$ROOT/tools/bin/vasmm68k_mot" -m68030 -Ftos -quiet -I "$ROOT/src" -I "$ROOT/build/data" \
-  -DSTICKTEST=1 -DINVULN=1 -DPERF="$T0" -o "$ROOT/emu/hd/VPP.PRG" "$ROOT/src/vp.s" || exit 1
+  -DSTICKTEST=1 -DINVULN=1 -DPERF="$T0" ${PERF_OPTS} -o "$ROOT/emu/hd/VPP.PRG" "$ROOT/src/vp.s" || exit 1
 # stage tick -> VBL (Hatari runs the Videl at 60 Hz here: ~480 VBLs of boot, 6 VBLs per 5 ticks)
 V0=$((480 + T0 * 6 / 5 + 120)); V1=$((V0 + 300))
 printf 'symbols prg\nprofile on\n' > "$TMP/on.ini"

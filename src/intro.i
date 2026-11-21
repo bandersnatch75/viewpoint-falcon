@@ -66,7 +66,29 @@ title_begin:
 	move.l	#VP_TI_SHIP,PO_SET(a0)
 	lea	anim_title,a1
 	bsr	anim_start
+	move.w	#$21,d0			; the attract's song ($28D0; heard once the
+	bsr	snd_req			; sound is enabled: after a game)
 	movem.l	(sp)+,d0/a0-a1
+	rts
+
+; stage_music ($4848): d0.w = stage (0 launch, 1): the current music again
+; (snd_music, the original's a6+$24), else the stage's one from the table
+; ($20056).l of the ROM copy, made current.  Preserves all registers.
+stage_music:
+	movem.l	d0-d1/a0,-(sp)
+	moveq	#0,d1
+	move.b	snd_music,d1
+	bne.s	.req
+	move.l	vm_rombias,a0
+	move.l	$20056(a0),d1
+	add.l	vm_rombias,d1
+	move.l	d1,a0
+	move.b	(a0,d0.w),d1
+	move.b	d1,snd_music
+	and.w	#$FF,d1
+.req:	move.w	d1,d0
+	bsr	snd_req
+	movem.l	(sp)+,d0-d1/a0
 	rts
 
 ; intro_flow: one tick of the title screens / launch (d0 = controls, d7 =
@@ -100,6 +122,9 @@ intro_flow:
 	move.w	#TI_TIME_FIRST,ti_timer
 	clr.w	ti_frames
 	st	gf_arm
+	st	snd_enabled		; the sound requests heard from now ($2B04: $23(a6))
+	move.w	#$22,d0			; the start screen's music ($2B0C)
+	bsr	snd_req
 	bra	.out
 .tstart:
 	ifd	INTROTEST		; (test: START after 100 frames)
@@ -214,6 +239,10 @@ launch_begin:
 	move.w	#L_TIMER0,l_timer
 	clr.l	l_speed
 	sf	l_endset
+	clr.b	snd_music		; the music of stage 0 ($3214), kept going on
+	moveq	#0,d0			; into stage 1 ($25 bit 7)
+	bsr	stage_music
+	st	mus_keep
 	movem.l	(sp)+,d0-d7/a0-a6
 	rts
 
@@ -258,7 +287,10 @@ launch_frame:
 	bls.s	.s28b
 	subq.w	#1,l_timer
 	bra	.out
-.s28b:	tst.w	d1
+.s28b:	bne.s	.s28c
+	move.w	#$D4,d0			; at $44: the sled engines ($919E)
+	bsr	snd_req
+.s28c:	tst.w	d1
 	beq.s	.s28e
 	subq.w	#1,l_timer
 	lea	l_sled,a0
@@ -266,6 +298,8 @@ launch_frame:
 	bra	.out
 .s28e:	move.w	#$2C,l_state
 	move.w	#L_TIMER2C,l_timer
+	move.w	#$C1,d0			; the launch ($91C8)
+	bsr	snd_req
 	bra	.out
 .s2c:	lea	l_sled,a0		; the floor accelerates
 	tst.b	PO_ACT(a0)
@@ -320,6 +354,8 @@ launch_frame:
 	bsr	anim_start
 	move.b	#2,PO_SPEED(a0)
 	move.w	#$30,l_state
+	move.w	#$D9,d0			; the boost ($92B0)
+	bsr	snd_req
 	bra.s	.s30
 .speed:	cmp.l	#L_SPEED_MAX,l_speed	; ($92D8)
 	bhs	.out

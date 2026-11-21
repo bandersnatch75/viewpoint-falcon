@@ -264,7 +264,13 @@ vm_anim_fetch:
 	blo	.none
 	cmp.b	#$F7,d3
 	bhi	.none
-	addq.l	#4,a1			; $F6 palette, $F7 sound
+	bne.s	.f6p
+	move.w	2(a1),d3		; $F7 sound.w ($5BEC)
+	beq.s	.f6p
+	exg	d0,d3
+	bsr	snd_req
+	exg	d0,d3
+.f6p:	addq.l	#4,a1			; $F6 palette, $F7 sound
 .tail:	move.l	a1,E_APTR(a0)
 	move.b	d0,E_TIMER(a0)
 	bne	.none
@@ -482,7 +488,12 @@ vm_tick:
 .op03:	move.w	2(a1),E_T6A(a0)
 	addq.l	#4,a1
 	bra	.next
-.op05:	addq.l	#2,a1			; sound
+.op05:	move.w	d0,-(sp)		; sound.b ($F2FE)
+	moveq	#0,d0
+	move.b	1(a1),d0
+	bsr	snd_req
+	move.w	(sp)+,d0
+	addq.l	#2,a1
 	bra	.next
 .op06:	movem.l	d7/a1,-(sp)		; spawn (shot): 4 words
 	movem.w	2(a1),d0-d3

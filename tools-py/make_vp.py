@@ -1948,7 +1948,8 @@ def main_render():
                 "; the anchor), class.w (0 air, 1 ground, 2 scenery), hit points.w (0: not destroyed),\n"
                 "; animation table.l, behaviour.b, frame field.b, path.l (ROM addresses, 0 none),\n"
                 "; path indexed by param.b, flags.b (+$1), next part.w (-1 none), offset v.w u.w,\n"
-                "; state.b, world u checked.b, v range.w x 2, frames.w\n")
+                "; state.b, world u checked.b, v range.w x 2, frames.w, box lists.l, damage x2.b,\n"
+                "; graphic id.b\n")
         f.write("kind_table:\n")
         for k, (pt, box) in enumerate(zip(parts, kind_boxes)):
             vmin, vmax, uchk = STATE_RANGE.get(pt["state"], STATE_RANGE[1])
@@ -1959,7 +1960,7 @@ def main_render():
             f.write(f"\tdc.w\t{pt['next']},{pt['off'][0]},{pt['off'][1]}\n")
             f.write(f"\tdc.b\t{pt['state']},{int(uchk)}\n\tdc.w\t{vmin},{vmax}\n")
             f.write(f"\tdc.w\t{rom_frame_count(p_rom, pt['set_gid'])}\n\tdc.l\tkbox_{k}\n"
-                    f"\tdc.b\t{int(pt['big'])}\n\tdcb.b\t17,0\n")
+                    f"\tdc.b\t{int(pt['big'])},{pt['gid']}\n\tdcb.b\t16,0\n")
 
     # first part (kind) of each object type, $FF = not handled (record spawns, $2F)
     with open(os.path.join(DATA, "vpkinds.i"), "a") as f:

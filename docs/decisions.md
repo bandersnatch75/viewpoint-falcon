@@ -228,3 +228,20 @@ repeated in `CLAUDE.md` (Architecture decisions).
 - Doors left open: lateral camera (the image x would add the lateral position), other areas
   (half/double speed layers need their own buffers), a 4 MB variant (fewer shifts, or
   shifting at copy time), hardware scrolling once `RASTEST.PRG` R5/R6 pass on the Falcon.
+
+## 2026-11-21: sound: the Z80 driver translated, the YM2610 on the DSP in real time
+- Context: the owner chose the real-time DSP approach (not pre-rendered music). Measured in
+  MAME: the Z80 busy 11 % on average, peaks of 93 % of a frame; emulating it on the 68030
+  would cost 11-16 % with peaks longer than a frame.
+- Decision: the driver translated routine by routine to 68030 code (1.6 % on stage 1, the same
+  writes as MAME); the YM2610's registers decoded by the 68030 into ready values; the DSP
+  only synthesises (24 585 Hz, ~40 % in Hatari); ADPCM streamed from the V ROMs in RAM
+  (4 MB, loaded at start); the timers in DSP samples (exact tempo, latency 61 ms); the
+  68000's request queue ported. Every step checked to the bit against its model, the model
+  against MAME. Details: docs/sound.md.
+- Cost (Hatari, mid stage 1): 11.9 % of the 68030 after quick paths on the 68030's side
+  (15.1 % first): repeated register writes skipped, ADPCM end checks by a precomputed block.
+  The host port's 3 bytes per ADPCM word (2.4 %) are the floor of this design.
+- Doors left open: a 4 MB machine needs only the referenced samples (~1.7 MB) with an address
+  map; the TT (no DSP) would need the 68030 mixing of the kit's son_tt.i (FM synthesis
+  there is not realistic: samples only); 32 780 Hz if the real DSP has room (E3).

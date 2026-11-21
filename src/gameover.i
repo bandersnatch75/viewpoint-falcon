@@ -111,6 +111,8 @@ game_flow:
 	bsr	start_pressed
 	beq.s	.nostart
 	subq.w	#1,credits
+	move.w	#$1F,d0			; music off (end of $8148: $835E)
+	bsr	snd_req
 	bsr	continue_game
 	bra	.frozen
 .nostart:	tst.w	gf_count
@@ -128,11 +130,17 @@ game_flow:
 	bgt	.frozen
 .next:	move.w	#CONT_FRAMES,gf_timer
 	subq.w	#1,gf_count
-	bpl	.frozen
+	bmi.s	.c0
+	move.w	#$CF,d0			; the next count ($82BA)
+	bsr	snd_req
+	bra	.frozen
+.c0:
 	move.w	#CONT_END,gf_timer
 	bra	.frozen
 .cend:	sub.w	d7,gf_timer		; 0 has passed: the scene
 	bgt	.frozen
+	move.w	#$1F,d0			; music off (end of $8148: $835E)
+	bsr	snd_req
 	bsr	scene_start
 	bra	.frozen
 	; --- game over scene ($448C) ---
@@ -250,6 +258,10 @@ death_start:
 	move.w	#GS_DEAD,game_state
 	clr.w	gf_timer
 	st	pl_dead
+	move.w	#$1F,d0			; music off (the stage loop: $2DC8), the
+	bsr	snd_req			; explosion (death state $10: $8D1C, the
+	move.w	#$D4,d0			; next frame there)
+	bsr	snd_req
 	move.l	cam16,d1		; scroll position
 	asr.l	#4,d1
 	lea	restart_table+6,a0
@@ -276,7 +288,13 @@ restart_begin:
 	beq.s	.nd
 	subq.w	#1,lives
 	sf	rs_dec
-.nd:	move.w	rs_point,d0
+.nd:	tst.b	mus_keep		; the stage music ($2D58: unless the launch's
+	sf	mus_keep		; goes on)
+	bne.s	.mk
+	clr.b	snd_music
+	moveq	#1,d0
+	bsr	stage_music
+.mk:	move.w	rs_point,d0
 	bsr	stage_restart
 	bsr	weapons_clear
 	move.w	#FLYIN_V0,pl_v
@@ -289,6 +307,8 @@ restart_begin:
 
 ; continue_start: the game freezes; bomb stock cleared ($AAAE); "CONTINUE? 9"
 continue_start:
+	move.w	#$32,d0			; the continue music ($815C)
+	bsr	snd_req
 	move.w	#GS_CONTINUE,game_state
 	move.w	#CONT_COUNT,gf_count
 	move.w	#CONT_FRAMES,gf_timer
@@ -308,6 +328,7 @@ continue_game:
 
 ; new_game: lives, score, weapons; the stage from its start, flying in
 new_game:
+	st	snd_enabled		; (the sound requests heard: $23(a6))
 	movem.l	d0/a0-a1,-(sp)
 	move.l	buffer,a0		; game palette (black: the restart fades it in)
 	add.l	#VP_PAL,a0
@@ -330,6 +351,10 @@ new_game:
 ; scene_start: the scene palette and HUD glyphs, the first letter
 scene_start:
 	movem.l	d0/a0-a1,-(sp)
+	move.w	#$31,d0			; the game over song ($30CA), music off at
+	bsr	snd_req			; the scene start ($4496)
+	move.w	#$1F,d0
+	bsr	snd_req
 	move.w	#GS_SCENE,game_state
 	move.l	buffer,a0		; palette of the scene, faded in
 	add.l	#VP_GO_PAL,a0
@@ -346,6 +371,8 @@ scene_start:
 .c:	clr.w	(a0)+
 	dbra	d0,.c
 	move.b	#1,go_state		; (state 1: running)
+	move.w	#$DA,d0			; a letter starts (its script $4614: $F7)
+	bsr	snd_req
 	clr.w	gf_count		; >= 0: letters running
 	movem.l	(sp)+,d0/a0-a1
 	rts
@@ -375,6 +402,8 @@ scene_letters:
 	tst.w	d2
 	beq.s	.nx
 	move.b	#1,GO_LETTER_ENTRY(a0)
+	move.w	#$DA,d0			; (its script $4614: $F7)
+	bsr	snd_req
 	bra.s	.nx
 .done:	addq.w	#1,d3
 .nx:	lea	GO_LETTER_ENTRY(a0),a0
@@ -383,6 +412,8 @@ scene_letters:
 	blo.s	.out
 	move.w	#-1,gf_count
 	move.w	#SCENE_END,gf_timer
+	move.w	#$D3,d0			; the 8 letters done ($455E)
+	bsr	snd_req
 .out:	movem.l	(sp)+,d0-d3/a0-a2
 	rts
 

@@ -64,6 +64,9 @@ Prepared by `scripts/kit-test.sh` in `kit-test/` (to copy into one folder of the
 |---|---|---|---|---|
 | E1 | Music and sound effects | each level | like the original; no crackles | - |
 | E2 | Sound after returning to the desktop | Esc | silence; DSP and matrix given back to the system | - |
+| E3 | DSP load of the YM2610 | `YMT.PRG` on the stage 1 capture (`test_ym.py LOG 82` makes `YMT.IN`): the 200 Hz ticks in `YMT.OUT` | Hatari: 82 s rendered in 31 s; on the real DSP < 82 s, else lower the rate or the FM cost | - |
+| E4 | Real-time sound | `VPN.PRG`, stage 1 | no crackle (underrun: raise `SND_LEAD` in `snd.i`), effects in time with the picture | - |
+| E5 | Sound cost on the 68030 | `scripts/profile.sh`-like run with and without `-DNOSOUND` | Hatari (mid stage 1): 11.9 % in all; driver 1.7 %, YM side 6.5 %, sending 2.4 % | - |
 
 ## F. Controls
 

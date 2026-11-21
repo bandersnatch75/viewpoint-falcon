@@ -4,6 +4,9 @@ emu/rom/
 emu/hd/*.PRG
 emu/hd/*.DAT
 emu/hd/*.OUT
+# test inputs made from captures of the original (YM writes, ADPCM data of the V ROM)
+emu/hd/*.IN
+emu/hd/*.EVT
 emu/mame/roms/
 build/
 shots/

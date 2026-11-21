@@ -81,6 +81,7 @@ KT_VMAX		equ	38
 KT_NFR		equ	40		; frames of the graphic (set size)
 KT_BOXT		equ	42		; .l hit box lists per frame field (kbox_*)
 KT_BIG		equ	46		; .b +$75 bit 7: damage x2
+KT_GID		equ	47		; .b graphic id (+$2)
 KT_SHIFT	equ	6		; 64 bytes per kind
 KIND_GROUND	equ	1
 KIND_SCENERY	equ	2
@@ -137,6 +138,7 @@ KEY_COIN	equ	$06		; key "5" (as MAME): a coin
 	include	"weapons.i"		; player weapons (PO_*)
 	include	"gameover.i"		; continue, game over scene
 	include	"intro.i"		; title screens, launch level
+	include	"snd.i"			; sound: Z80 driver (snddrv.i), YM2610 on the DSP, requests
 
 main:
 	bsr	install_ikbd
@@ -235,6 +237,9 @@ main:
 	ifd	VMTEST
 	bsr	vm_selftest
 	bra	.end
+	endc
+	ifnd	NOSOUND
+	bsr	snd_init		; (the original's sound: DSP, driver; Falcon only)
 	endc
 	move.l	#HISCORE_INIT,hiscore
 	move.w	#CREDITS_INIT,credits
@@ -368,6 +373,9 @@ main:
 	trap	#1
 	addq.l	#6,sp
 	endc
+	ifnd	NOSOUND
+	bsr	snd_exit
+	endc
 	lea	pal_saved,a0
 	move.l	palette_addr,a1
 	move.w	#255,d0
@@ -441,6 +449,7 @@ logic:
 	cmp.w	#CREDITS_MAX,credits
 	bhs.s	.nocoin
 	addq.w	#1,credits
+	st	snd_coin		; (the coin jingle: $100109)
 .nocoin:	move.b	d1,coin_key
 	ifd	RENDER_MODE
 	; Original frames to run this tick (59.185 Hz values on 50 Hz ticks)
@@ -455,6 +464,10 @@ logic:
 .ngd:	move.l	d2,ng_acc
 	move.w	d5,ng_frames
 	add.w	d5,ng_count
+	move.w	d5,d2			; the sound requests: one sender step per original frame
+	bra.s	.sndd
+.snd:	bsr	snd_tick
+.sndd:	dbra	d2,.snd
 	tst.b	pl_dead			; (dead: no control)
 	beq.s	.alive
 	moveq	#0,d0
@@ -2652,9 +2665,12 @@ give_item:
 	move.b	1(a1),(a1)
 	move.b	2(a1),1(a1)
 	move.b	d1,2(a1)
-	bra.s	.out
+	bra.s	.bsnd
 .badd:	move.b	d1,(a1,d2.w)
 	addq.w	#1,bomb_count
+.bsnd:	move.w	#$DC,d0			; the pickup ($AA6C)
+	bsr	snd_req
+	moveq	#0,d0
 	bra.s	.out
 .nbomb:	cmp.w	#4,d1
 	bne.s	.nopt
@@ -2669,8 +2685,11 @@ give_item:
 	bsr	bonus_add
 	bra.s	.out
 .nbon:	cmp.w	#MAX_LIVES,lives	; 7: extra life ($AB80)
-	bhs.s	.out
+	bhs.s	.lsnd
 	addq.w	#1,lives
+.lsnd:	move.w	#$DA,d0			; (also at the maximum: $ABA6)
+	bsr	snd_req
+	moveq	#0,d0
 .out:	movem.l	(sp)+,d1-d2/a1
 	rts
 
@@ -2690,6 +2709,8 @@ bonus_add:
 	add.w	d0,a1
 	move.l	(a1),d0
 	bsr	score_add
+	move.w	#$DD,d0			; ($AB72)
+	bsr	snd_req
 	move.w	bonus_count,d0
 	move.l	(sp)+,a1
 	rts
@@ -2708,6 +2729,8 @@ score_add:
 	cmp.w	#MAX_LIVES,lives
 	bge.s	.out
 	addq.w	#1,lives
+	move.w	#$DA,d0			; extra life ($7242 -> $AB80: $ABA6)
+	bsr	snd_req
 	move.l	next_life,d1
 	add.l	#EXTRA_LIFE_N,d1
 	move.l	d1,next_life
@@ -3138,7 +3161,11 @@ vm_spawn_shot:
 	add.w	d0,sh_ang
 	subq.w	#1,sh_cnt
 	bgt	.one
-.out:	movem.l	(sp)+,d4-d7/a1-a4
+.out:	move.l	sh_def,a2		; the sound of the type, after the shots
+	move.w	-2(a2),d0		; ($EA30)
+	beq.s	.ns
+	bsr	snd_req
+.ns:	movem.l	(sp)+,d4-d7/a1-a4
 	rts
 	endc
 
@@ -3311,7 +3338,26 @@ expl_enemy:
 	move.w	E_X(a1),d0
 	move.w	E_Y(a1),d1
 	bsr	spawn_expl
-	movem.l	(sp)+,d0-d2/a2
+	move.w	E_KIND(a1),d0		; the debris of its graphic ($E860): table
+	lsl.w	#KT_SHIFT,d0		; ($20008) of the ROM copy, per gid: 0 none,
+	lea	kind_table,a2		; else a relative word to kind.w (1: an
+	move.b	KT_GID(a2,d0.w),d0	; explosion object: its sound.w, $E8CE)
+	ext.w	d0
+	add.w	d0,d0
+	move.l	vm_rombias,a2
+	move.l	$20008(a2),d1
+	add.l	vm_rombias,d1
+	move.l	d1,a2
+	add.w	d0,a2
+	move.w	(a2),d0
+	beq.s	.out
+	add.w	d0,a2
+	cmp.w	#1,(a2)+
+	bne.s	.out
+	move.w	(a2),d0
+	beq.s	.out
+	bsr	snd_req
+.out:	movem.l	(sp)+,d0-d2/a2
 	rts
 	endc
 
@@ -3435,6 +3481,7 @@ charge:		ds.b	1		; charge counter (+$4B)
 charge_unit:	ds.b	1		; (+$57)
 fast_charge:	ds.b	1		; (+$59 bit 5)
 glow_release:	ds.b	1
+charge_beep:	ds.b	1		; frames to the next full-charge sound (+$6C)
 opt_fire:	ds.b	1		; options fire this frame (+$49 bit 7)
 bomb_on:	ds.b	1		; bomb running: 1 W, 2 F, 4 H (a6+$13E4)
 hit_toggle:	ds.b	1		; alternate tests (a6+$5AAE)
@@ -3451,6 +3498,7 @@ pl_dead:	ds.b	1		; no ship (lost, restarting, flying in)
 blackout:	ds.b	1		; play area black
 rs_dec:		ds.b	1		; a life less at the restart
 hud_p2:		ds.b	1		; HUD shows the 2P side message
+mus_keep:	ds.b	1		; the launch's music goes on into stage 1 ($25 bit 7)
 	even
 rs_point:	ds.w	1		; restart point (restart_table)
 fade_level:	ds.w	1		; palette level applied (0..16)
