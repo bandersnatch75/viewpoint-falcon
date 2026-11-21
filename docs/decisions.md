@@ -105,6 +105,30 @@ repeated in `CLAUDE.md` (Architecture decisions).
   the weapon system), records relative to the player, the entry invulnerability. The
   extra palettes cost colours: 138 merges at 6 planes (88 before).
 
+## 2026-11-21: gates, capsules, items and the player weapons
+- $FF gates and capsules come from the stage records like the rings (wave flags
+  WF_GATE / WF_CAPSULE, gate table): the fan holds its wall, the capsule its item
+  (E_LINK). The wall is drawn post by post (posts pushed off the floor are hidden).
+- The player weapons follow the ROM (`src/weapons.i`, decoded in `docs/weapons.md`):
+  18 shots in v/u fired on a press, charge glows and the 4 charge shot levels, options,
+  shield, the 3 bombs and their stock (HUD: balls of the item graphic). The screen-space
+  shots and boxes of the prototype are gone: objects are tested with the boxes of
+  `$18200` per frame (`obj_hit` = `$B73E` + `$CDC6`), so contact with a ground object
+  now kills too, as in the original.
+- Animations of the weapons are `$5AC0` scripts expanded at build time (frame per
+  original frame, loop and event index); the object scripts keep the VM stepper.
+- Simplified: solid boxes push the player sideways near their edge, else back along v
+  (crushed below v $80) instead of the +$6B/+$66 flags of `$979E`; the options are not
+  squeezed by walls; bomb H targets the object with the fewest missiles (no sorted list
+  nor rebalancing); the score of a kill is still SCORE_INC (not the gid table); no
+  sounds yet; items are tested every frame (the original alternates P1/P2).
+- Controls: bomb = joypad B, Alt or Left Shift (JOY_BOMB, sampled with the others).
+- Test variant `VPI.PRG` (`-DITEMTEST`): capsules break after 40 frames, options and
+  shield given at fixed ticks; `VPS.PRG` now taps fire, holds a charge and fires the
+  3 bombs at fixed ticks.
+- Colours: 222 merges at 6 planes (138 before; 158 at 7 planes, 30 at 8): the bomb
+  explosions and items bring their own palettes.
+
 ## 2026-11-21: 6 planes, opaque HUD band at the bottom
 - Context: with the stage 1 object graphics, 22 palettes (145 distinct colours) must share
   the global palette. At 5 planes (31 colours) 114 merges darkened the floor badly.

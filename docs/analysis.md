@@ -343,25 +343,28 @@ the ship flashes (bit 6 of byte +$00 toggled). Values found in the P-ROM:
 
 For the port at 50 Hz: scale by 50/59 (e.g. 100 frames → ~85 frames at 50 Hz).
 
-### Weapon system **to be confirmed**
+### Player weapons
 
-#### Normal shot (button A press)
-- Fires on press when charge counter (+$4B) is 0
-- Requires ≥3 available slots in the 19-object pool ($1846(a6))
-- Allocates one projectile object via $A516
-- Tile code $501, spawned at player X + $80, player Y
-- Sound $C2
-
-#### Charge shot (button A hold)
-- Charge counter (+$4B) increments each frame while held
-- Charge threshold: 75 frames ($4B) normal, 60 ($3C) with powerup
-- Repeating charge sound $C4 every 14 frames ($E)
-- Full charge sound $C5 on release
-- Fire rate cooldown: field +$6C, 14 frames between rapid shots
-
-#### Bomb (button B)
-- Handled at $9DB4, dispatches to $9DCA
-- Uses enemy pool starting at $13E6(a6) (separate from main enemy pool)
+Decoded in `docs/weapons.md` (main shot `$9CB0`/`$A516`/`$A588`, charge glows
+`$A3D8`, options `$A6E2`/`$A80C`, shield `$AC68`/`$ACFA`, player hit `$AD42`, hit
+tests `$B73E`/`$CDC6`/`$BD02`, items `$BACE`, enemy shots `$BB46`, bombs `$9DB4`).
+In short:
+- Button A: a press fires one shot (v +$60 per frame, damage 1) if 3 of the 18 shot
+  slots are free, the options fire with it; no auto-fire. Held 15 frames: the charge
+  glows start, the level rises by 1 per frame to 4 x $14 ($0F with fast charge);
+  released: charge shot of level 1-4 (damage 8/$10/$18/$20, v +$50, pierces what it
+  kills). `+$6C` is the hum timer, not a fire cooldown.
+- Hit test of the objects (`$CDC6`, every other frame; fans and capsules every
+  frame): boxes of `$18200` (simple, complex list, or per frame; u half low nibble =
+  flags: bit 0 armoured, bit 1 solid); contact with a non-solid box kills the player
+  (the shield takes it), a solid one pushes it; the options (1), shots and bombs
+  touching it add their damage; HP -= damage (x2 for the big enemies, +$75 bit 7).
+- Options: 2, at ship v - $20, u -+ spread ($20 -> $180), they fire with the ship,
+  absorb enemy shots, hit for 1; lost on death (they drop as an option item). A
+  second option item gives fast charge. Shield: 3 hits, also against contact.
+- Bombs (button B, stock of 3, starts F H W; one at a time): W = one explosion at the
+  screen centre (214 frames, damage 1, box +-$680), F = fire wall across the floor
+  rolling forward (damage 4), H = 16 homing missiles (damage 3, blast 1).
 
 ### Enemy/object system
 
@@ -485,11 +488,53 @@ scroll along v** (disc of the demo: v -24 per frame, its velocity). Then `$CDC6`
   of the +$44 chain is placed at first part + (+$2A, +$2C) as (v, u), runs its
   path and behaviour, and keeps its new offset; a part with +$1 bit 3 can be
   destroyed on its own
-- 5 / 6 (`$D932` / `$DA98`, types $21 / $33 of the $FF gates): a gate pushed
-  sideways by the shots (+$2E), its child slides with it **not ported**
-- 7 / 8 (`$DB62` / `$DC90`, types $23 / $01 $02 of the $FF capsules): a capsule
-  that releases its item when shot; the item gives a weapon (`$AA00`) **not ported**
+- 5 / 6 (`$D932` / `$DA98`, types $21 / $33 of the $FF gates): see "Gates" below
+- 7 / 8 (`$DB62` / `$DC90`, types $23 / $01 $02 $3E of the $FF capsules): see
+  "Capsules and items" below
 - 9 (`$D146`, turrets, ramps, hatches): v in [-$300, $1700)
+
+### Gates (states 5 and 6, checked in the MAME attract demo)
+
+A fan (type $21, graphic $19, ground, not destroyed) holds a sliding wall (type
+$33, graphic $4A: compound of 15 posts of graphic -22 = $EA, frames 1, 2 x 13, 3).
+- Fan (`$D932`): floor motion, path, then each hit of `$B73E` adds to the spin +$2E
+  the hit value (/4 when > 1) x +$1C word 1 ($200), negated when the shot u >= fan u.
+  Spin != 0: wall motion d1 = spin x word 2 ($320) / 65536; when the fan u -$40 (+$40
+  when d1 < 0) is inside the wall extent (wall u + table words 0, 1 = +-1792), the
+  wall gets +$30 = d1, halved (and the spin halved) when it goes towards the side of
+  the limit +$34 (sign of +$34); a wall world u beyond the limit is clamped there and
+  stops the spin. Then angle +$54 += spin, frame = byte (+$1C + 6 + ((angle x 4) x
+  word 0) >> 16), and friction: spin -= (spin + 15) >> 4, 0 when it would change sign.
+- Wall (`$DA98`): floor motion, u += +$30 (cleared); hit by shots on alternate
+  frames; post i (world u = u + a6+$A1C - 1792 + 256 i) shown only when its world
+  u is in [+$2A, +$2C) (lo -3072, hi 2048 or 3072): pushed off the floor, the posts
+  disappear. Removal of both: v in [-$400, $1800).
+- Stage 1: pos 1420 and 1676 (fan at -$120, -$640 from the wall, limit +384: the
+  wall can only go towards -u) and 1584 (fan at +$5C0, limit -384). In the demo, the
+  player shoots the fan and the wall slides to world u -2266 in ~150 frames.
+
+### Capsules and items (states 7 and 8)
+
+- Capsule (type $23, graphic $24, flying, 1 hit point, `$DB62`): motion, path,
+  behaviour; removal v in [-$400, $1800) and world u in [-$1000, $1000), with its
+  item. Shot (`$B73E`): score, debris (`$E860`), the item gets animation [param + 1]
+  (`$E4F2`) and sub-state +$3C = $C. Otherwise the item is placed on it and runs its
+  behaviour.
+- Item (`$DC90`, sub-state +$3C: 4 init, 8 held, $C free, $10 pickup animation):
+  free: v += a6+$A0A (-8, only seen by the removal test: the floor motion then
+  recomputes v/u from the screen position), floor motion, path, behaviour, then `$BACE` (contact with the player) -> code d1 for
+  `$AA00`: type $02 -> 4; type $01 by frame field: < $F (W, blue) 1, < $1D (H,
+  green) 3, < $3D (F, red) 2, else (star) 6; type $3E: field $19 -> 7, else 5. Code
+  6 returns the bonus count: the item shows the bonus score (graphic $56 frames
+  $4B + 2 (n - 1) and the next, 2 frames each, 32 times; scripts at `$DDFC`) 16 px
+  higher; the others remove it.
+- `$AA00` codes: 1-3 bomb types (stock a6+$D8E count, max 3, a6+$D8F.. types: when
+  full the oldest is dropped), 4 options (`$A6E2`; when already there: bonus), 5
+  shield (`$AC68`, hit count word at $20054), 6 score bonus (`$AB2C`: +$56 count, max
+  8, BCD scores at `$B234`: 500, 1000, 3310, 5000, 10000, 33100, 50000, 81560),
+  7 extra life (`$AB80`, max 99). Sound $DC (pickup), $DD (bonus).
+- Stage 1 capsules: pos 368 and 2611 (item $02: options), 1768, 2608 and 4032 (item $01:
+  letters).
 
 ### $FF formation records (`$E188`)
 
@@ -498,10 +543,11 @@ The record script (+$44) starts with a kind word:
   member; member i at centre + (cos, sin)((angle + $80) >> 8) x radius / 256, heading
   angle + $C000 ($4000 when step < 0), then angle += step. Stage 1: 16 x types
   $16/$05 (radius $680) and 4 x $2B (radius $100) at pos $864.
-- 4 (`$E24A`): child type (word), offset.l, +$34.w, then the record object becomes
-  the parent type at v/u + 2 words (gates $33 + $21).
-- 8 (`$E2E2`): the record object becomes type $23 and holds a child param.b type.b
-  (capsules with items $01/$02).
+- 4 (`$E24A`): child type (word) at the record position, +$2A.l (lo, hi), +$34.w,
+  then the record object becomes the parent type (word) at v/u + 2 words and holds
+  the child in +$44 (gates: wall $33, fan $21).
+- 8 (`$E2E2`): the record object becomes the capsule type (word) and holds an item
+  param.b type.b in +$44 (animation [param], sub-state 8).
 
 Behaviour 4 (`$E5BC` / `$E64A`): frame (and graphic when non-zero) from the table at
 +$1C by heading: entry ((+$54 >> 8) & $FC) >> 1, 64 directions.

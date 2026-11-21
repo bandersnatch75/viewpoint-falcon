@@ -56,7 +56,17 @@ E_PARENT	equ	90		; first part (0: this is one)
 E_CHILD		equ	94		; next part (+$44)
 E_F43		equ	98		; object byte +$43 (a6+$5AAA while it runs)
 E_T78		equ	100		; half-health threshold (+$78)
-ENEMY_ENTRY	equ	102
+E_LINK		equ	102		; held object (+$44 of gates and capsules), long
+E_SPIN		equ	106		; gate fan: spin speed (+$2E)
+E_PUSH		equ	108		; gate wall: u push of this frame (+$30)
+E_LO		equ	110		; gate wall: world u range of the shown posts (+$2A)
+E_HI		equ	112
+E_LIM		equ	114		; gate wall: limit of its world u (+$34)
+E_SUB		equ	116		; item: sub-state (+$3C: 8 held, $C free)
+E_MASK		equ	118		; gate wall: shown posts (bit per post)
+E_PARAM		equ	120		; record param (+$41)
+E_LOCKS		equ	122		; .b missiles of a bomb H on it (+$7B)
+ENEMY_ENTRY	equ	124
 
 VM_DIFFICULTY	equ	1		; a6+$A during stage 1 (measured in MAME)
 

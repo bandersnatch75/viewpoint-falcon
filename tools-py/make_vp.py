@@ -597,12 +597,16 @@ def rom_frame_count(p_rom, gid):
 KIND_TYPES = [0x03, 0x0A, 0x11, 0x13, 0x24, 0x0B, 0x04, 0x08, 0x2C, 0x2D, 0x2E,
               0x36, 0x37, 0x4E, 0x4F, 0x52,
               0x0C, 0x0F, 0x06,             # composites: tank, twin cannons, boss
-              0x16, 0x05, 0x2B]             # $FF ring members
+              0x16, 0x05, 0x2B,             # $FF ring members
+              0x33, 0x21,                   # $FF gates: sliding wall, fan
+              0x23, 0x01, 0x02, 0x3E]       # $FF capsules and their items
 KIND_AIR, KIND_GROUND, KIND_SCENERY = 0, 1, 2   # draw order / collision class
 REC_A, REC_3 = 1, 1                 # a6+$A (difficulty) and a6+$3 during stage 1 (MAME)
 # removal ranges by object state handler ($CD84): v range, world u checked
 STATE_RANGE = {1: (-0x400, 0x1800, True), 2: (-0xF00, 0x2300, False),
-               3: (-0x400, 0x1800, True), 9: (-0x300, 0x1700, False)}
+               3: (-0x400, 0x1800, True), 9: (-0x300, 0x1700, False),
+               5: (-0x400, 0x1800, False), 6: (-0x400, 0x1800, False),   # gate fan, wall
+               7: (-0x400, 0x1800, True), 8: (-0x400, 0x1800, False)}    # capsule, item
 SCROLL_START = 160                  # a6+$A12 at stage start (stage index > 0)
 SCROLL_SPEED = 0.5                  # units per original frame (a6+$CF0 = $8000)
 NG_HZ = 59.185
@@ -618,6 +622,8 @@ HUD_RESERVED = 2                    # palette entries kept for the HUD band
 HUD_FG_RGB = (232, 232, 232)
 HUD_BG_RGB = (16, 16, 24)
 WF_MIRROR = 1                       # wave flag: record u bit 2 (mirrored on the player side)
+WF_GATE = 2                         # wave flag: $FF kind 4 gate, pad = index in gate_table
+WF_CAPSULE = 4                      # wave flag: $FF kind 8 capsule, pad = item kind | param << 8
 
 
 def s8b(b):
@@ -641,6 +647,7 @@ def part_info(p_rom, s):
     gid = p_rom[s + 1]
     flags = p_rom[s + 7] & 0x1F
     hp = struct.unpack_from(">h", p_rom, L(0x20010) + 2 * s8b(gid))[0]   # $606E: +$3E
+    big = hp < -16                      # $E422: +$75 bit 7, damage x2 ($CE1C)
     if hp < -16:                        # $E404: big enemies: 2 x value (16 bits)
         hp = (2 * hp) & 0xFFFF
         hp = 0xFFE0 if hp >= 0xFFF0 else hp
@@ -648,7 +655,7 @@ def part_info(p_rom, s):
     atab = L(s + 8) & 0xFFFFFF
     path = L(s + 12) & 0xFFFFFF
     extra = L(s + 16)
-    return dict(script=s, gid=gid, field=p_rom[s + 2], state=p_rom[s + 3], beh=p_rom[s + 5],
+    return dict(script=s, gid=gid, big=big, field=p_rom[s + 2], state=p_rom[s + 3], beh=p_rom[s + 5],
                 pidx=p_rom[s + 6], flags=flags,
                 cls=KIND_SCENERY if flags & 2 else KIND_GROUND if flags & 1 else KIND_AIR,
                 hp=max(0, min(hp, 0x7FFF)),     # 0: not destroyed by shots (-16..-1)
@@ -696,13 +703,16 @@ def record_spawns(r):
 
 
 def stage_waves(p_rom, stage, first):
-    """(tick, u0, v0, kind, param, wflags, angle, type, pos16) per spawn, sorted by tick.
+    """([(tick, u0, v0, kind, param, wflags, angle, type, pos16, pad)] sorted by
+    tick, gate table).
 
     Timing comes from the record pos (scroll counter at constant speed).
-    $FF records with a ring script (kind 0, $E19E) give one spawn per member:
+    $FF records ($E188): kind 0 ($E19E, ring) gives one spawn per member:
     heading = angle +- $4000, position = centre + (cos, sin)(angle) x radius
-    / 256; the other formation kinds (4: pushed gates, 8: item capsules) are
-    not handled yet.
+    / 256; kind 4 ($E24A, gate): the wall (child type) at the record position
+    and the fan (parent type) at + (dv, du), entry of the gate table (fan kind,
+    dv, du, wall +$2A lo/hi, +$34 limit); kind 8 ($E2E2, capsule): the capsule
+    type holding an item (param.b type.b).
     """
     import vp_waves
     W = lambda a: struct.unpack_from(">H", p_rom, a)[0]
@@ -711,7 +721,7 @@ def stage_waves(p_rom, stage, first):
     _, _, recs = vp_waves.stage_records(p_rom, stage)
     import vp_paths
     obj = vp_paths.Obj(p_rom, 0, (0, 0))
-    out = []
+    out, gates = [], []
     for r in recs:
         if not record_spawns(r):
             continue
@@ -724,8 +734,19 @@ def stage_waves(p_rom, stage, first):
         wf = WF_MIRROR if r["u"] & 4 else 0
         if r["type"] == 0xFF:
             a = r["script"]
-            if W(a) != 0:
+            if W(a) == 4:               # gate: child type, +$2A.l, +$34.w, parent type, dv, du
+                wall, lo, hi, lim, fan, dv, du = (W(a + 2), sw(a + 4), sw(a + 6), sw(a + 8),
+                                                   W(a + 10), sw(a + 12), sw(a + 14))
+                gates.append((first[fan], dv, du, lo, hi, lim))
+                out.append((tick, u0, v0, first[wall], r["param"], wf | WF_GATE, 0, wall,
+                            16 * r["pos"], len(gates) - 1))
                 continue
+            if W(a) == 8:               # capsule: type.w, then the item param.b type.b
+                cap, iparam, ityp = W(a + 2), p_rom[a + 4], p_rom[a + 5]
+                out.append((tick, u0, v0, first[cap], r["param"], wf | WF_CAPSULE, 0, cap,
+                            16 * r["pos"], first[ityp] | iparam << 8))
+                continue
+            assert W(a) == 0, f"$FF record kind {W(a)}"
             count, radius, ang, step = W(a + 2), sw(a + 4), W(a + 6), sw(a + 8)
             a += 10
             for _ in range(count):
@@ -737,14 +758,103 @@ def stage_waves(p_rom, stage, first):
                 head = (ang + (0x4000 if step < 0 else 0xC000)) & 0xFFFF
                 if typ in first:
                     out.append((tick, u0 + du, v0 + dv, first[typ], param, wf, head, typ,
-                                16 * r["pos"]))
+                                16 * r["pos"], 0))
                 ang = (ang + step) & 0xFFFF
             continue
         if r["type"] not in first:
             continue
-        out.append((tick, u0, v0, first[r["type"]], r["param"], wf, 0, r["type"], 16 * r["pos"]))
+        out.append((tick, u0, v0, first[r["type"]], r["param"], wf, 0, r["type"], 16 * r["pos"], 0))
     out.sort(key=lambda w: w[0])
-    return out
+    return out, gates
+
+
+def compound_posts(p_rom, gid):
+    """[(x, y, gid << 8 | frame)] of frame 0 of a compound graphic (top byte 4):
+    part positions in pixels from the anchor, frame 1-based."""
+    L = lambda a: struct.unpack_from(">I", p_rom, a)[0]
+    W = lambda a: struct.unpack_from(">H", p_rom, a)[0]
+    sw = lambda a: struct.unpack_from(">h", p_rom, a)[0]
+    raw = L(L(0x40000) + s8b(gid) * 4)
+    assert raw >> 24 == 4, f"graphic {gid:#x} is not a compound"
+    e = raw & 0xFFFFFF
+    count = W(L(e - 4) & 0xFFFFFF)
+    f0 = e + 2 + W(e + 2)
+    return [(sw(f0 + 8 * i + 2) >> 4, -(sw(f0 + 8 * i) >> 4), W(f0 + 8 * i + 4))
+            for i in range(count)]
+
+
+def expand_anim(p_rom, a, limit=2000):
+    """$5AC0 animation script -> (frame field per original frame, loop index or -1,
+    event index or -1).  Entries dur|attr<<8, frame; $F000 end, $F1 jump, $F2 marker
+    (param >= 0: event, the next entry is consumed without being shown), $F3 count /
+    $F4 loop (offsets relative to the operand)."""
+    W = lambda x: struct.unpack_from(">H", p_rom, x)[0]
+    sw = lambda x: struct.unpack_from(">h", p_rom, x)[0]
+    out, loops, seen, event, cur = [], [], {}, -1, 0
+    while len(out) < limit:
+        w = W(a)
+        if w >> 12 == 0xF:
+            op = w >> 8
+            if op == 0xF0:
+                return out, -1, event
+            if op == 0xF1:
+                tgt = a + 2 + sw(a + 2)
+                if tgt in seen:
+                    return out, seen[tgt], event
+                a = tgt
+            elif op == 0xF2:
+                if W(a + 2) & 0x8000:
+                    a += 4
+                    continue
+                event = len(out)
+                out += [cur] * (W(a + 4) & 0xFF)
+                a += 8
+            elif op == 0xF3:
+                loops.append([a + 4, W(a + 2)])
+                a += 4
+            elif op == 0xF4:
+                loops[-1][1] -= 1
+                if loops[-1][1] > 0:
+                    a = a + 2 + sw(a + 2)
+                else:
+                    loops.pop()
+                    a += 4
+            else:
+                raise ValueError(f"animation ${a:06X}: command {w:#06x}")
+            continue
+        seen.setdefault(a, len(out))
+        cur = W(a + 2) & 0xFF
+        out += [cur] * (w & 0xFF)
+        a += 4
+    raise ValueError(f"animation ${a:06X} too long")
+
+
+def box_lists(p_rom, gid, nfr):
+    """Hit boxes of a graphic ($18200, $B6C0) per frame field 1..nfr: lists of
+    (dv, du, v half, u half + flag nibble); [] = no box."""
+    L = lambda x: struct.unpack_from(">I", p_rom, x)[0]
+    W = lambda x: struct.unpack_from(">H", p_rom, x)[0]
+    sw = lambda x: struct.unpack_from(">h", p_rom, x)[0]
+
+    def one(v):
+        if v == 0:
+            return []
+        if v & 0x80000000:
+            q = v & 0xFFFFFF
+            return [(sw(q + 2 + 8 * i), sw(q + 4 + 8 * i), W(q + 6 + 8 * i), W(q + 8 + 8 * i))
+                    for i in range(W(q))]
+        return [(0, 0, v >> 16, v & 0xFFFF)]
+    v = L(0x18200 + 4 * s8b(gid))
+    if v & 0x80000000 and W(v & 0xFFFFFF) == 0:     # per-frame table
+        return [one(L((v & 0xFFFFFF) + 4 * f)) for f in range(1, nfr + 1)]
+    return [one(v)] * nfr
+
+
+def flip_tile(t, h, v):
+    """Tile code t (int, or (code, hflip, vflip)) flipped."""
+    code, th, tv = (t, 0, 0) if isinstance(t, int) else t
+    th, tv = th ^ bool(h), tv ^ bool(v)
+    return (code, th, tv) if th or tv else code
 
 
 def frame_tiles(p_rom, gid, frame, pal_of, depth=0):
@@ -781,12 +891,16 @@ def frame_tiles(p_rom, gid, frame, pal_of, depth=0):
                 c, r = divmod(i, rows)
                 out.append((c * 16 - ax, r * 16 - ay, t, pal))
         return out
-    if kind == 8 and depth < 4:
+    if kind == 8 and depth < 4:         # parts: dy, dx, gid:frame (gid 0: same), flips
         for k in range(W(a + 2)):
             q = a + 4 + k * 8
-            dy, dx, gf = sw(q) >> 4, sw(q + 2) >> 4, W(q + 4)
-            for x, y, t, pal in frame_tiles(p_rom, gf >> 8, gf & 0xFF, pal_of, depth + 1):
-                out.append((x + dx, y + dy, t, pal))
+            dy, dx, gf, attr = sw(q) >> 4, sw(q + 2) >> 4, W(q + 4), W(q + 6)
+            for x, y, t, pal in frame_tiles(p_rom, gf >> 8 or gid, gf & 0xFF, pal_of, depth + 1):
+                if attr & 1:
+                    x = -x - 16
+                if attr & 2:
+                    y = -y - 16
+                out.append((x + dx, y + dy, flip_tile(t, attr & 1, attr & 2), pal))
         return out
     raise ValueError(f"gid {gid:#x} frame {frame}: kind {kind}")
 
@@ -913,10 +1027,17 @@ def main_render():
     # each set with its own palette (see docs/analysis.md, "Object graphics")
     SPRITE_SETS = [                 # name, graphic id, frames (0-based)
         ("SHIP", 0x01, range(15)),      # tilt: 0-2 / 12-14 full, 6-8 level (engine cycle)
-        ("SHOT", 0x05, range(8)),       # 0-1 in flight, 2-7 impact
+        ("SHOT", 0x05, range(46)),      # 0-1 in flight, 2-7 impact, charge glow and shots
         ("EXPL", 0x4E, range(12)),      # small explosion
         ("ESHOT", ESHOT_GID, range(rom_frame_count(p_rom, ESHOT_GID))),  # enemy shot
+        ("BOMB1", 0x58, range(rom_frame_count(p_rom, 0x58))),   # bomb W: explosion
+        ("BOMB2", 0x59, range(16)),     # bomb F: fire link (3 flames)
+        ("MISSILE", 0x43, range(51)),   # bomb H: missile (+ 51 flipped frames)
+        ("BLAST", 0x07, range(11)),     # bomb H: blast
+        ("OPTION", 0x41, range(12)),    # option satellite
+        ("SHIELD", 0x40, range(8)),     # shield
     ]
+    FLIPPED = {"MISSILE"}           # sets followed by their frames flipped horizontally
     pal_cache = {}
     def pal_of(gid):
         if gid not in pal_cache:
@@ -925,20 +1046,30 @@ def main_render():
     # sets: name -> (label, [frame tiles [(x, y, tile, palette)]], anchor of frame 0)
     sets = {}
     for name, gid, frames in SPRITE_SETS:
-        sets[name] = (f"graphic {gid:#04x}", [frame_tiles(p_rom, gid, f, pal_of) for f in frames],
-                      rom_graphic(p_rom, gid, frames[0])[3])
+        fl = [frame_tiles(p_rom, gid, f, pal_of) for f in frames]
+        if name in FLIPPED:             # tile code (code, hflip): x mirrored around the anchor
+            fl += [[(-x - 16, y, flip_tile(t, 1, 0), pal) for x, y, t, pal in tiles] for tiles in fl]
+        compound = struct.unpack_from(">I", p_rom, struct.unpack_from(">I", p_rom, 0x40000)[0]
+                                      + s8b(gid) * 4)[0] >> 24 == 4
+        sets[name] = (f"graphic {gid:#04x}", fl,
+                      (0, 0) if compound else rom_graphic(p_rom, gid, frames[0])[3])
 
     # Enemy kinds: every frame of the graphic (set index = frame - 1); the
     # objects run the original scripts at runtime (src/pathvm.i)
     import vp_paths
     parts, first_part = kind_parts(p_rom)
-    waves = stage_waves(p_rom, 1, first_part)
+    waves, gates = stage_waves(p_rom, 1, first_part)
     print(f"Stage 1 waves: {len(waves)} spawns, last at tick {waves[-1][0]}; {len(parts)} parts")
     # spawn of every part (children: parent position + offset), for the self-test
     import vp_camera
     limits = vp_camera.area_limits(p_rom, STAGE_AREA[1])
     part_spawns = []                # (kind, param, u, v, angle, pos16)
-    for tick, u0, v0, k, param, wf, ang, typ, pos16 in waves:
+    for tick, u0, v0, k, param, wf, ang, typ, pos16, pad in waves:
+        if wf & WF_GATE:                # the fan of a gate
+            fk, dv, du = gates[pad][:3]
+            part_spawns.append((fk, param, u0 + du, v0 + dv, 0, pos16))
+        if wf & WF_CAPSULE:             # the item held by a capsule
+            part_spawns.append((pad & 0xFF, pad >> 8, u0, v0, 0, pos16))
         while k >= 0:
             pt = parts[k]
             part_spawns.append((k, param, u0 + pt["off"][1], v0 + pt["off"][0], ang, pos16))
@@ -953,6 +1084,10 @@ def main_render():
             fr = next((f for *_, f in out if 0 <= f < nfr), 0)
         pt["first"] = fr
         gid = pt["gid"]
+        if pt["state"] == 6:            # sliding wall ($DA98): posts shown one by one
+            pt["posts"] = compound_posts(p_rom, gid)
+            gid = pt["posts"][0][2] >> 8
+        pt["set_gid"] = gid
         sets[f"K{k}"] = (f"type {pt['type']:#04x} graphic {gid:#04x}",
                          [frame_tiles(p_rom, gid, f, pal_of)
                           for f in range(rom_frame_count(p_rom, gid))], (0, 0))
@@ -1122,7 +1257,9 @@ def main_render():
     # Sprite sets: per frame, tiles relative to the frame anchor
     set_lists = {}
     for name, (label, frames, _) in sets.items():
-        lists = [[(x, y, add_tile(t, key_to_slot.get(pal, 0), 0, 0)) for x, y, t, pal in tiles]
+        lists = [[(x, y, add_tile(t if isinstance(t, int) else t[0], key_to_slot.get(pal, 0),
+                                  0 if isinstance(t, int) else t[1],
+                                  0 if isinstance(t, int) else t[2])) for x, y, t, pal in tiles]
                  for tiles in frames]
         set_lists[name] = lists
         print(f"{name}: {label}, {len(lists)} frames, {sum(len(c) for c in lists)} tiles")
@@ -1172,8 +1309,8 @@ def main_render():
         set_data[name] = table + body
 
     wv_data = bytearray()
-    for tick, u0, v0, kind, param, wf, ang, typ, pos16 in waves:
-        wv_data += struct.pack(">HhhHHHHH", tick, u0, v0, kind, param, wf, ang, 0)
+    for tick, u0, v0, kind, param, wf, ang, typ, pos16, pad in waves:
+        wv_data += struct.pack(">HhhHHHHH", tick, u0, v0, kind, param, wf, ang, pad)
     wv_data += struct.pack(">H", 0x7FFF)
     while len(wv_data) % 4:
         wv_data += b"\0"
@@ -1260,24 +1397,29 @@ def main_render():
                 f.write(f"VP_{name}_AY\tequ\t{ay}\n")
         f.write(f"VP_NKINDS\tequ\t{len(parts)}\n")
         f.write(f"VP_BOSS_KIND\tequ\t{first_part[0x06]}\t\t; first part of the stage 1 boss (type $06)\n")
+        D = lambda off: struct.unpack_from(">H", p_rom, 0x2002C + off)[0]
+        for nm, off in (("SHOT", 2), ("CHARGE1", 4), ("CHARGE2", 6), ("CHARGE3", 8), ("CHARGE4", 10),
+                        ("BOMB1", 0x10), ("BOMB2", 0x18), ("MISSILE", 0x20), ("BLAST", 0x22)):
+            f.write(f"VP_DMG_{nm}\tequ\t{D(off)}\t\t; damage ($2002C + ${off:X})\n")
+        for nm, gid in (("PLAYER", 1), ("OPTION", 0x41), ("BOMB1", 0x58), ("BOMB2", 0x59),
+                        ("MISSILE", 0x43), ("ESHOT", ESHOT_GID)):
+            bv = struct.unpack_from(">I", p_rom, 0x18200 + 4 * gid)[0]
+            f.write(f"VP_BOX_{nm}_V\tequ\t{bv >> 16}\t\t; hit box graphic ${gid:02X} ($18200)\n"
+                    f"VP_BOX_{nm}_U\tequ\t{bv & 0xFFFF}\n")
+        sb = struct.unpack_from(">I", p_rom, 0x18200 + 4 * 5)[0] & 0xFFFFFF   # shots: per frame
+        for nm, fr in (("SHOT", 1), ("CHARGE12", 27), ("CHARGE34", 34)):
+            bv = struct.unpack_from(">I", p_rom, sb + 4 * fr)[0]
+            f.write(f"VP_BOX_{nm}_V\tequ\t{bv >> 16}\t\t; shot box (frame {fr})\n"
+                    f"VP_BOX_{nm}_U\tequ\t{bv & 0xFFFF}\n")
+        f.write(f"VP_ITEM_BOMB\tequ\t{first_part[0x01]}\t\t; item type $01: bomb letters, star\n")
+        f.write(f"VP_ITEM_OPT\tequ\t{first_part[0x02]}\t\t; item type $02: options\n")
+        f.write(f"VP_SHIELD_HITS\tequ\t{struct.unpack_from('>H', p_rom, 0x2002C + 0x28)[0]}\t\t; shield hit count ($2002C + $28)\n")
         f.write(f"VP_ROM\t\tequ\t{rom_offset}\t\t; copy of the P-ROM ${ROM_BASE:06X}-${ROM_END - 1:06X}\n")
         f.write(f"VP_ROM_BASE\tequ\t${ROM_BASE:X}\t\t; its address in the original\n")
         f.write(f"VP_TRIG\t\tequ\t{trig_offset}\t\t; copy of the P-ROM ${TRIG_BASE:06X}-${TRIG_END - 1:06X}\n")
         f.write(f"VP_WAVES\tequ\t{wv_offset}\t\t; stage 1 waves: tick.w u.w v.w kind.w param.w flags.w angle.w pad.w\n")
         f.write(f"VP_NWAVES\tequ\t{len(waves)}\t\t; spawns in stage 1\n")
         f.write(f"VP_WAVE_LAST\tequ\t{waves[-1][0]}\t\t; tick of the last spawn\n")
-        # shot-player collision ($BD02): half sizes from the box table $18200
-        # (v.w u.w per graphic); the negative side of u uses (hu ^ $FFF0)
-        def half_box(gid):
-            v = struct.unpack_from(">I", p_rom, 0x18200 + 4 * gid)[0]
-            assert not v & 0x80000000, f"graphic {gid:#x}: per-frame boxes"
-            return v >> 16, v & 0xFFFF
-        (pv_, pu_), (sv_, su_) = half_box(PLAYER_GID), half_box(ESHOT_GID)
-        hu = pu_ + su_
-        hun = ((hu ^ 0xFFF0) & 0xFFFF) - 0x10000
-        f.write(f"VP_HIT_V\t\tequ\t{pv_ + sv_}\t\t; shot hits when -HIT_V < player.v - v < HIT_V\n")
-        f.write(f"VP_HIT_U\t\tequ\t{hu}\t\t; and HIT_UN < player.u - u < HIT_U\n")
-        f.write(f"VP_HIT_UN\tequ\t{hun}\n")
         f.write(f"VP_HUD_COLOR\tequ\t{hud_color}\t\t; HUD band: text colour (reserved entry)\n")
         f.write(f"VP_HUD_BG\tequ\t{hud_bg}\t\t; HUD band: background colour (reserved entry)\n")
         f.write(f"VP_SCREEN_Y0\tequ\t{NG_SCREEN_Y0 - Y_CROP}\t\t; anchor Y = Y0 - (v-u)/32\n")
@@ -1302,7 +1444,8 @@ def main_render():
             f.write(f"\tdc.l\t${pt['path']:06X}\n\tdc.b\t{pt['pidx']},{pt['flags']}\n")
             f.write(f"\tdc.w\t{pt['next']},{pt['off'][0]},{pt['off'][1]}\n")
             f.write(f"\tdc.b\t{pt['state']},{int(uchk)}\n\tdc.w\t{vmin},{vmax}\n")
-            f.write(f"\tdc.w\t{rom_frame_count(p_rom, pt['gid'])}\n\tdcb.b\t22,0\n")
+            f.write(f"\tdc.w\t{rom_frame_count(p_rom, pt['set_gid'])}\n\tdc.l\tkbox_{k}\n"
+                    f"\tdc.b\t{int(pt['big'])}\n\tdcb.b\t17,0\n")
 
     # first part (kind) of each object type, $FF = not handled (record spawns, $2F)
     with open(os.path.join(DATA, "vpkinds.i"), "a") as f:
@@ -1310,6 +1453,53 @@ def main_render():
         f.write("type_kind:\n")
         for i in range(0, 256, 32):
             f.write("\tdc.b\t" + ",".join(str(x) for x in tk[i:i + 32]) + "\n")
+
+    # $FF gates ($E24A): fan kind, fan offset dv du, wall +$2A lo hi (world u where
+    # its posts are shown), +$34 (limit of the wall world u, its sign gives the
+    # side); wall posts (frame 0 of the compound): x.w y.w (px) frame.w (0-based)
+    walls = [pt for pt in parts if pt["state"] == 6]
+    assert len(walls) == 1
+    with open(os.path.join(DATA, "vpkinds.i"), "a") as f:
+        f.write("gate_table:\n")
+        for g in gates:
+            f.write("\tdc.w\t" + ",".join(str(x) for x in g) + ",0,0\n")
+        posts = walls[0]["posts"]
+        f.write(f"WALL_POSTS\tequ\t{len(posts)}\nwall_posts:\n")
+        for x, y, gf in posts:
+            f.write(f"\tdc.w\t{x},{y},{(gf & 0xFF) - 1}\n")
+
+    # hit boxes per kind ($18200): per frame field 1..n a box list count.w then
+    # (dv, du, v half, u half + flag nibble) per box
+    box_ids, box_out = {}, []
+    with open(os.path.join(DATA, "vpkinds.i"), "a") as f:
+        for k, pt in enumerate(parts):
+            lists = box_lists(p_rom, pt["set_gid"] if pt["state"] != 6 else pt["gid"],
+                              rom_frame_count(p_rom, pt["set_gid"]))
+            f.write(f"kbox_{k}:\n")
+            for bl in lists:
+                key = tuple(bl)
+                if key not in box_ids:
+                    box_ids[key] = len(box_ids)
+                    box_out.append(bl)
+                f.write(f"\tdc.l\tbox_{box_ids[key]}\n")
+        for i, bl in enumerate(box_out):
+            f.write(f"box_{i}:\tdc.w\t{len(bl)}" + "".join(f",{a},{b},{c},{d}" for a, b, c, d in bl)
+                    + "\n")
+        # animations ($5AC0 scripts) expanded: length.w, loop.w, event.w, frame fields
+        ANIMS = [("shot", 0xAF54), ("shot_imp", 0xB070), ("charge12", 0xAF60),
+                 ("charge34", 0xAF80), ("charge_imp", 0xB08A), ("glow0", 0xAFA0),
+                 ("glow0f", 0xAFE0), ("glow1", 0xB020), ("sat0", 0xB17C), ("sat1", 0xB148),
+                 ("shield", 0xB124), ("bomb1", 0xB254), ("bomb2", 0xB30E), ("blast", 0xB3D4)]
+        for name, a in ANIMS:
+            fr, lp, ev = expand_anim(p_rom, a)
+            f.write(f"anim_{name}:\t\t; ${a:06X}\n\tdc.w\t{len(fr)},{lp},{ev}\n")
+            for i in range(0, len(fr), 32):
+                f.write("\tdc.b\t" + ",".join(str(x) for x in fr[i:i + 32]) + "\n")
+            f.write("\teven\n")
+        f.write("; bomb H missile frame by heading ($B354): bit 7 = flipped, frame 1-based\n")
+        f.write("missile_frames:\n")
+        for i in range(0, 128, 32):
+            f.write("\tdc.b\t" + ",".join(str(b) for b in p_rom[0xB354 + i:0xB354 + i + 32]) + "\n")
 
     # skip length tables of the path interpreter ($F0D6): opcodes, motion commands, tests
     with open(os.path.join(DATA, "vpkinds.i"), "a") as f:

@@ -17,15 +17,7 @@ TILE_BYTES	equ	16*16		; 256 bytes per tile in 8 planes (16 bytes/row)
 LINE_BYTES	equ	320		; bytes per screen line (8 planes: 320 bytes)
 MAX_TICKS	equ	4
 
-PLAYER_SPEED	equ	2		; px/tick (orig ~1.2 at 50Hz; 2 for prototype)
 
-PROJ_MAX	equ	8		; max simultaneous projectiles
-SHOT_DX		equ	6		; px per original frame (orig +96 v units: x+6, y-3)
-SHOT_DY		equ	-3
-SHOT_SPAWN_X	equ	VP_SHIP_AX+8	; from the ship box (orig: ship anchor + 8,-4 px)
-SHOT_SPAWN_Y	equ	VP_SHIP_AY-4
-SHOT_IMPACT	equ	18		; original frames of the impact (frames 2-7, 3 each)
-PROJ_COOL	equ	12		; ticks between shots (orig 14 at 59Hz)
 PL_V0		equ	1280		; player start v (u = 0), measured in MAME
 PL_V_MIN	equ	$80		; player v range ($98D2)
 PL_V_MAX	equ	$1180
@@ -35,7 +27,6 @@ PL_BOX_X1	equ	$1100
 PL_BOX_Y0	equ	(VP_SCREEN_Y0+12-PLAY_H)*16	; y8 = (v-u)/2; orig -$100, raised
 PL_BOX_Y1	equ	$900		; so the ship stays above the HUD band
 ESHOT_MAX	equ	32		; enemy shot slots (orig pool a6+$4CFE, 32 x $40)
-PROJ_ENTRY	equ	6		; x.w y.w (anchor), state.w (0 free, -1 flying, n impact)
 
 TILT_MAX	equ	1024		; ship roll (orig +$46)
 TILT_ACCEL	equ	4		; per original frame: 4 x lateral speed
@@ -66,17 +57,30 @@ KT_UCHK		equ	35		; removal: world u range checked
 KT_VMIN		equ	36		; removal: v range
 KT_VMAX		equ	38
 KT_NFR		equ	40		; frames of the graphic (set size)
+KT_BOXT		equ	42		; .l hit box lists per frame field (kbox_*)
+KT_BIG		equ	46		; .b +$75 bit 7: damage x2
 KT_SHIFT	equ	6		; 64 bytes per kind
 KIND_GROUND	equ	1
 KIND_SCENERY	equ	2
 NG_RATE		equ	59185		; original frames per 1000 s (59.185 Hz)
 CAMERA_DV	equ	8		; camera moves +8 v units per original frame
-HIT_MARGIN	equ	4		; shot centre may miss the sprite box by this much
 WAVE_ENTRY	equ	16		; tick.w u.w v.w kind.w param.w flags.w angle.w pad.w (VP_WAVES)
 WF_MIRROR	equ	0		; wave flag: record u bit 2 (mirrored on the player side)
+WF_GATE		equ	1		; wave flag: $FF gate (pad = index in gate_table)
+WF_CAPSULE	equ	2		; wave flag: $FF capsule (pad = item param.b, kind.b)
 REC_A		equ	1		; record conditions: a6+$A (difficulty), a6+$3 (MAME)
 REC_3		equ	1
 WAVE_PAUSE	equ	250		; ticks after the last spawn before the stage loops
+JOY_BOMB	equ	4		; controls bit: button B (bomb)
+KEY_ALT		equ	$38
+KEY_LSHIFT	equ	$2a
+ITEM_HELD	equ	8		; E_SUB of an item (+$3C): held by its capsule
+ITEM_FREE	equ	$C		; released
+ITEM_BONUS	equ	$10		; showing the bonus score
+BONUS_TIME	equ	128		; original frames of the bonus score ($DDFC: 32 x 4)
+BONUS_FRAME	equ	$4B		; frame field of bonus 1 (graphic $56), +2 per bonus
+BOMB_MAX	equ	3		; bomb stock (a6+$D8E)
+BONUS_MAX	equ	8		; bonus count (+$56)
 
 EXPL_MAX	equ	8
 EXPL_TIME	equ	20		; ticks for the 12 frames (orig ~2 frames each at 59 Hz)
@@ -89,18 +93,23 @@ INVULN_ENTRY	equ	54		; after fly-in (orig 64 at 59Hz)
 SCORE_INC	equ	100		; basic enemy (orig 10 BCD; kept 100 for prototype)
 EXTRA_LIFE_1	equ	50000		; first extra life threshold (orig default)
 EXTRA_LIFE_N	equ	30000		; then every N (orig default)
-CHARGE_TIME	equ	64		; charge shot threshold (orig 75 at 59Hz)
 FLOOR_LINE	equ	52*16		; ring line: 32 groups + 20 repeated (copies stay contiguous)
 FLOOR_SHIFT	equ	FLOOR_LINE*256	; one pre-shifted ring buffer (256 lines)
 FLOOR_TILE	equ	16*VP_NPLANES*2	; bytes per floor tile (planes only)
 FLOOR_BUDGET	equ	3		; floor cells built per tick while scrolling
 PLAY_H		equ	184		; lines 0-183: game; 184-199: opaque HUD band
 HUD_Y		equ	189
+HUD_BOMB_X	equ	104		; bomb stock balls (orig x 96, 104, 112 on 8 px tiles)
+HUD_BOMB_Y	equ	204		; (ball tile at anchor - 20: lines 184-199)
+HUD_BOMB_DX	equ	16
 
 	include	"pathvm.i"		; original object scripts (enemy slots: E_*)
+	include	"weapons.i"		; player weapons (PO_*)
 
 main:
+	move.w	#PLAY_H,clip_h
 	bsr	install_ikbd
+	move.l	#vp_controls,cmd_poll
 	ifd	START_PAL
 	move.w	#START_PAL,cur_pal
 	endc
@@ -173,6 +182,7 @@ main:
 	bra	.end
 	endc
 	bsr	stage_start
+	bsr	weapons_start
 	move.w	#INIT_LIVES,lives
 	clr.l	score
 	move.l	#EXTRA_LIFE_1,next_life
@@ -270,6 +280,34 @@ logic:
 .stg:	move.w	2(a1),d1
 	and.w	#$FFF0,d0
 	or.w	d1,d0
+	move.l	tick,d1		; fire: pressed every other 2 ticks, held
+	cmp.l	#STICK_CHARGE0,d1	; (charge) in [STICK_CHARGE0, STICK_CHARGE1)
+	blo.s	.stp
+	cmp.l	#STICK_CHARGE1,d1
+	blo.s	.stf
+.stp:	btst	#1,d1
+	beq.s	.stb
+.stf:	bset	#JOY_FIRE,d0
+.stb:	lea	stick_bombs,a1		; bomb button at given ticks
+.stbl:	move.w	(a1)+,d2
+	bmi.s	.stbe
+	cmp.w	d2,d1
+	bne.s	.stbl
+	bset	#JOY_BOMB,d0
+.stbe:
+	ifd	ITEMTEST
+	moveq	#5,d2
+	cmp.l	#ITEMTEST_SHIELD,d1	; (test: a shield, the options)
+	beq.s	.itg
+	moveq	#4,d2
+	cmp.l	#ITEMTEST_OPT,d1
+	bne.s	.itt
+.itg:	movem.l	d0-d1,-(sp)
+	move.w	d2,d1
+	bsr	give_item
+	movem.l	(sp)+,d0-d1
+.itt:
+	endc
 	endc
 .cmd:
 	tst.b	keys+KEY_ESC
@@ -375,6 +413,7 @@ logic:
 	move.w	ng_frames,d4
 	bra	.plin
 .plfr:	bsr	player_frame
+	bsr	weapons_frame		; (d0: controls)
 .plin:	dbra	d4,.plfr
 	move.w	pl_u,d2			; ship anchor X = (u+v)/16, Y = Y0 - (v-u)/32
 	move.w	pl_v,d3
@@ -406,60 +445,18 @@ logic:
 .lats:	add.w	d2,E_U(a1)
 	lea	ENEMY_ENTRY(a1),a1
 	dbra	d3,.lats
+	lea	shot_pool,a1		; shots, bomb links, missiles (not bomb W)
+	moveq	#SHOT_MAX+BOMB_SLOTS-1,d3
+.latw:	tst.b	PO_LAT(a1)
+	beq.s	.latn
+	add.w	d2,PO_U(a1)
+.latn:	lea	PO_ENTRY(a1),a1
+	dbra	d3,.latw
 .nolat:	bsr	floor_view
 	move.l	d3,cam_fy16
 	move.l	d2,cam_fx16
 	bsr	floor_update
 	move.l	(sp)+,d0		; (d0: controls, still needed by the fire button)
-	; --- Projectile logic ---
-	; Shots fly along +v (isometric forward); after a hit they play the impact
-	lea	proj_data,a0
-	moveq	#PROJ_MAX-1,d1
-	move.w	ng_frames,d3
-.pmov:	move.w	4(a0),d2
-	beq.s	.pnxt
-	bpl.s	.pimp
-	move.w	d3,d4			; flying: one step per original frame
-	bra.s	.pstin
-.pst:	addq.w	#SHOT_DX,(a0)
-	subq.w	#-SHOT_DY,2(a0)
-.pstin:	dbra	d4,.pst
-	cmp.w	#SCR_W+16,(a0)
-	bge.s	.pkill
-	cmp.w	#-16,2(a0)
-	bgt.s	.pnxt
-	bra.s	.pkill
-.pimp:	add.w	d3,d2			; impact: count original frames
-	move.w	d2,4(a0)
-	cmp.w	#SHOT_IMPACT,d2
-	bls.s	.pnxt
-.pkill:	clr.w	4(a0)
-.pnxt:	addq.l	#PROJ_ENTRY,a0
-	dbra	d1,.pmov
-
-	; Fire button: spawn projectile if cooldown expired
-	tst.w	fire_cool
-	beq.s	.fchk
-	subq.w	#1,fire_cool
-	bra.s	.fend
-.fchk:	btst	#JOY_FIRE,d0
-	beq.s	.fend
-	lea	proj_data,a0
-	moveq	#PROJ_MAX-1,d1
-.ffind:	tst.w	4(a0)
-	beq.s	.fspn
-	addq.l	#PROJ_ENTRY,a0
-	dbra	d1,.ffind
-	bra.s	.fend			; no free slot
-.fspn:	move.w	player_x,d1
-	add.w	#SHOT_SPAWN_X,d1
-	move.w	d1,(a0)
-	move.w	player_y,d1
-	add.w	#SHOT_SPAWN_Y,d1
-	move.w	d1,2(a0)
-	move.w	#-1,4(a0)		; flying
-	move.w	#PROJ_COOL,fire_cool
-.fend:
 
 	; --- Enemy logic ---
 	move.w	ng_frames,d5
@@ -472,12 +469,25 @@ logic:
 	beq	.enxt
 	tst.l	E_PARENT(a0)
 	bne	.enxt
-	move.w	d5,d3
+	cmp.w	#ITEM_HELD,E_SUB(a0)	; item held by its capsule: placed by it
+	beq	.enxt
+	cmp.w	#ITEM_BONUS,E_SUB(a0)	; bonus score shown ($DDEA): no motion
+	bne.s	.enob
+	sub.w	d5,E_SPIN(a0)
+	bgt	.enxt
+	clr.w	E_ACT(a0)
+	bra	.enxt
+.enob:	move.w	d5,d3
 	bra.s	.ein
-.estp:	bsr	vm_frame
+.estp:	bsr	vm_frame		; (free item, $DCBC: its v += a6+$A0A is
+					; overwritten by the floor motion)
 	tst.l	E_CHILD(a0)
-	beq.s	.ein
+	beq.s	.estat
 	bsr	run_parts
+.estat:	bsr	obj_state
+	bsr	obj_hit_chain		; hits ($CDC6), the parts too
+	tst.w	E_ACT(a0)
+	beq	.enxt
 .ein:	dbra	d3,.estp
 	move.w	E_KIND(a0),d2		; removal ($CF62): v range of the state handler,
 	lsl.w	#KT_SHIFT,d2		; world u in -$1000..$1000 (states 1, 3)
@@ -574,113 +584,22 @@ logic:
 	addq.w	#1,stage_tick
 .wend:
 
-	; --- Projectile-enemy collision ---
-	; shots hit air and ground enemies (box from the anchor, widened by HIT_MARGIN)
-	lea	proj_data,a0
-	moveq	#PROJ_MAX-1,d1
-.pcol:	cmp.w	#-1,4(a0)
-	bne	.pcnx
-	lea	enemy_data,a1
-	moveq	#ENEMY_MAX-1,d0
-.ecol:	tst.w	E_ACT(a1)
-	beq	.ecnx
-	move.w	E_KIND(a1),d4
-	lsl.w	#KT_SHIFT,d4
-	lea	kind_table,a2
-	add.w	d4,a2
-	cmp.w	#KIND_SCENERY,KT_CLASS(a2)
-	beq	.ecnx
-	move.w	(a0),d2			; shot x - (anchor x + box x) + margin
-	sub.w	E_X(a1),d2
-	sub.w	KT_BX(a2),d2
-	add.w	#HIT_MARGIN,d2
-	move.w	KT_BW(a2),d4
-	add.w	#HIT_MARGIN*2,d4
-	cmp.w	d4,d2
-	bhs.s	.ecnx			; unsigned: outside on either side
-	move.w	2(a0),d2
-	sub.w	E_Y(a1),d2
-	sub.w	KT_BY(a2),d2
-	add.w	#HIT_MARGIN,d2
-	move.w	KT_BH(a2),d4
-	add.w	#HIT_MARGIN*2,d4
-	cmp.w	d4,d2
-	bhs.s	.ecnx
-	; hit: the shot plays its impact; the enemy loses a hit point
-	move.w	#1,4(a0)
-	tst.w	E_HP(a1)		; 0: not destroyed by shots
-	beq.s	.pcnx
-	subq.w	#1,E_HP(a1)
-	bne.s	.pcnx
-	bsr	destroy_part		; destroyed: explosion, score + extra life
-	add.l	#SCORE_INC,score
-	move.l	score,d2
-	cmp.l	next_life,d2
-	blo.s	.pcnx
-	cmp.w	#MAX_LIVES,lives
-	bge.s	.pcnx
-	addq.w	#1,lives
-	move.l	next_life,d2
-	add.l	#EXTRA_LIFE_N,d2
-	move.l	d2,next_life
-	bra.s	.pcnx
-.ecnx:	lea	ENEMY_ENTRY(a1),a1
-	dbra	d0,.ecol
-.pcnx:	addq.l	#PROJ_ENTRY,a0
-	dbra	d1,.pcol
-
-	; --- Player-enemy collision (air enemies only) ---
-	tst.w	invuln
-	bne	.dinv
-	lea	enemy_data,a0
-	moveq	#ENEMY_MAX-1,d1
-.pecl:	tst.w	E_ACT(a0)
-	beq.s	.penx
-	move.w	E_KIND(a0),d4
-	lsl.w	#KT_SHIFT,d4
-	lea	kind_table,a2
-	add.w	d4,a2
-	tst.w	KT_CLASS(a2)
-	bne.s	.penx
-	; enemy box overlaps the ship box [p+4, p+28)
-	move.w	E_X(a0),d2		; box left - (p+4) + width
-	add.w	KT_BX(a2),d2
-	sub.w	player_x,d2
-	subq.w	#4,d2
-	move.w	KT_BW(a2),d4
-	add.w	d4,d2
-	add.w	#24,d4			; overlap when 0 <= d2 < width + 24
-	cmp.w	d4,d2
-	bhs.s	.penx
-	move.w	E_Y(a0),d2
-	add.w	KT_BY(a2),d2
-	sub.w	player_y,d2
-	subq.w	#4,d2
-	move.w	KT_BH(a2),d4
-	add.w	d4,d2
-	add.w	#24,d4
-	cmp.w	d4,d2
-	bhs.s	.penx
-	move.l	a0,a1
-	cmp.w	#1,E_HP(a0)		; small enemies are destroyed by the contact
-	bne.s	.pebig
-	bsr	destroy_part
-.pebig:
-	ifd	INVULN
-	bra.s	.nogo
-	endc
-	subq.w	#1,lives
-	bne.s	.nogo
-	move.w	#1,quit
-	bra.s	.dinv
-.nogo:	move.w	#INVULN_TIME,invuln
-	bra.s	.dinv
-.penx:	lea	ENEMY_ENTRY(a0),a0
-	dbra	d1,.pecl
 .dinv:	tst.w	invuln
 	beq.s	.iend
 	subq.w	#1,invuln
 .iend:
+	; --- Items: contact with the player ($BACE), then $AA00 ---
+	lea	enemy_data,a0
+	moveq	#ENEMY_MAX-1,d1
+.itm:	tst.w	E_ACT(a0)
+	beq.s	.itnx
+	cmp.w	#ITEM_FREE,E_SUB(a0)
+	bne.s	.itnx
+	bsr	item_touch
+	beq.s	.itnx
+	bsr	item_take
+.itnx:	lea	ENEMY_ENTRY(a0),a0
+	dbra	d1,.itm
 	; --- Enemy shots (orig $ECA6), once per original frame ---
 	lea	eshot_data,a0
 	moveq	#ESHOT_MAX-1,d1
@@ -787,6 +706,19 @@ logic:
 	movem.l	(sp)+,d0-d1
 	rts
 
+; vp_controls (cmd_poll): controls_now + JOY_BOMB (button B: joypad B, Alt or
+; Left Shift)
+vp_controls:
+	bsr	controls_now
+	btst	#PAD_B,pad_buttons
+	bne.s	.b
+	tst.b	keys+KEY_ALT
+	bne.s	.b
+	tst.b	keys+KEY_LSHIFT
+	beq.s	.n
+.b:	bset	#JOY_BOMB,d0
+.n:	rts
+
 ; set_palette: copy cur_pal palette (1024 bytes) to Videl
 set_palette:
 	movem.l	d0/a0-a1,-(sp)
@@ -835,29 +767,21 @@ draw:
 	bsr	draw_set
 .pflash:
 
-	; Pass 3: draw shots (flight frames 0/1 alternate, impact frames 2-7)
-	lea	proj_data,a4
-	moveq	#PROJ_MAX-1,d6
-.pdr:	move.w	4(a4),d2
-	beq.s	.pskp
-	bpl.s	.pdimp
-	moveq	#1,d2
-	and.w	ng_count,d2
-	bra.s	.pddr
-.pdimp:	subq.w	#1,d2
-	ext.l	d2
-	divu.w	#3,d2
-	addq.w	#2,d2
-	cmp.w	#VP_SHOT_FRAMES-1,d2
-	bls.s	.pddr
-	moveq	#VP_SHOT_FRAMES-1,d2
-.pddr:	move.w	(a4),render_ox
-	move.w	2(a4),render_oy
-	move.l	buffer,a3
-	add.l	#VP_SHOT,a3
-	bsr	draw_set
-.pskp:	addq.l	#PROJ_ENTRY,a4
-	dbra	d6,.pdr
+	; Pass 3: options, shield (2 px to the left), shots and charge glows
+	lea	opt_pool,a4
+	moveq	#1,d6
+	bsr	draw_po
+	move.w	#-2,po_dx
+	lea	shield_obj,a4
+	moveq	#0,d6
+	bsr	draw_po
+	clr.w	po_dx
+	lea	shot_pool,a4
+	moveq	#SHOT_MAX-1,d6
+	bsr	draw_po
+	lea	glow_pool,a4
+	moveq	#1,d6
+	bsr	draw_po
 
 	; Pass 4: draw enemies, ground and scenery first, then air enemies on top
 	moveq	#1,d5			; d5: 1 = ground pass, 0 = air pass
@@ -865,11 +789,11 @@ draw:
 	lea	enemy_data,a4
 	moveq	#ENEMY_MAX-1,d6
 .edr:	tst.w	E_ACT(a4)
-	beq.s	.eskp
+	beq	.eskp
 	moveq	#0,d2
 	move.b	E_FRAME(a4),d2
 	cmp.b	#$FF,d2
-	beq.s	.eskp
+	beq	.eskp
 	move.w	E_KIND(a4),d0
 	lsl.w	#KT_SHIFT,d0
 	lea	kind_table,a2
@@ -878,14 +802,36 @@ draw:
 	sne	d0
 	and.w	#1,d0
 	cmp.w	d5,d0
-	bne.s	.eskp
-	move.w	E_X(a4),render_ox
-	move.w	E_Y(a4),render_oy
+	bne	.eskp
 	move.l	KT_SET(a2),a3
 	add.l	buffer,a3
 	move.w	d5,-(sp)
+	cmp.b	#6,KT_STATE(a2)		; gate wall: the posts one by one
+	beq.s	.ewall
+	move.w	E_X(a4),render_ox
+	move.w	E_Y(a4),render_oy
 	bsr	draw_set
-	move.w	(sp)+,d5
+	bra.s	.ewdn
+.ewall:	lea	wall_posts,a1
+	moveq	#0,d4
+.ewp:	move.w	E_MASK(a4),d0
+	btst	d4,d0
+	beq.s	.ewn
+	move.w	E_X(a4),d0
+	add.w	(a1),d0
+	move.w	d0,render_ox
+	move.w	E_Y(a4),d0
+	add.w	2(a1),d0
+	move.w	d0,render_oy
+	move.w	4(a1),d2
+	movem.l	d4/a1/a3,-(sp)
+	bsr	draw_set
+	movem.l	(sp)+,d4/a1/a3
+.ewn:	addq.l	#6,a1
+	addq.w	#1,d4
+	cmp.w	#WALL_POSTS,d4
+	blo.s	.ewp
+.ewdn:	move.w	(sp)+,d5
 .eskp:	lea	ENEMY_ENTRY(a4),a4
 	dbra	d6,.edr
 	dbra	d5,.edpass
@@ -906,6 +852,11 @@ draw:
 	bsr	draw_set
 .sskp:	lea	ENEMY_ENTRY(a4),a4
 	dbra	d6,.sdr
+
+	; Pass 4c: bombs
+	lea	bomb_pool,a4
+	moveq	#BOMB_SLOTS-1,d6
+	bsr	draw_po
 
 	; Pass 5: draw explosions (12-frame animation around the anchor)
 	lea	expl_data,a4
@@ -934,6 +885,7 @@ draw:
 	dbra	d0,.hbg
 	bsr	draw_score
 	bsr	draw_lives
+	bsr	draw_bombs
 
 .rdone:
 
@@ -1030,13 +982,13 @@ draw:
 
 	ifd	BENCH
 bench_print:
-	pea	bench_hdr(pc)
+	pea	bench_hdr
 	move.w	#9,-(sp)
 	trap	#1
 	addq.l	#6,sp
 	move.l	bench_ticks,d0
 	bsr	print_dec
-	pea	bench_tail(pc)
+	pea	bench_tail
 	move.w	#9,-(sp)
 	trap	#1
 	addq.l	#6,sp
@@ -1080,7 +1032,7 @@ draw_tiles:
 	bge.s	.cmd
 	cmp.w	#-15,d0
 	blt.s	.cmd
-	cmp.w	#PLAY_H,d1
+	cmp.w	clip_h,d1
 	bge.s	.cmd
 	cmp.w	#-15,d1
 	blt.s	.cmd
@@ -1102,9 +1054,9 @@ draw_tiles:
 	moveq	#0,d1
 .yt:	move.w	d1,d2
 	add.w	d7,d2
-	cmp.w	#PLAY_H,d2
+	cmp.w	clip_h,d2
 	ble.s	.yb
-	move.w	#PLAY_H,d7
+	move.w	clip_h,d7
 	sub.w	d1,d7
 	ble.s	.cmd
 .yb:
@@ -1381,6 +1333,72 @@ draw_lives:
 	subq.w	#6,d3
 	dbra	d4,.life
 .done:	movem.l	(sp)+,d0-d4/a0
+	rts
+
+; draw_bombs: the bomb stock in the HUD band ($AAC2: one ball per bomb, the
+; next one first; balls of the item graphic $56: W blue, F red, H green)
+draw_bombs:
+	movem.l	d0-d7/a0-a4,-(sp)
+	move.w	#SCR_H,clip_h
+	move.w	#VP_ITEM_BOMB,d0
+	lsl.w	#KT_SHIFT,d0
+	lea	kind_table,a2
+	move.l	KT_SET(a2,d0.w),d4
+	add.l	buffer,d4
+	lea	bomb_types,a4
+	move.w	#HUD_BOMB_X,d5
+	move.w	bomb_count,d6
+	bra.s	.in
+.b:	moveq	#0,d0
+	move.b	(a4)+,d0
+	lea	bomb_ball_frames,a0
+	moveq	#0,d2
+	move.b	(a0,d0.w),d2
+	move.w	d5,render_ox
+	move.w	#HUD_BOMB_Y,render_oy
+	move.l	d4,a3
+	movem.l	d4-d5,-(sp)
+	bsr	draw_set
+	movem.l	(sp)+,d4-d5
+	add.w	#HUD_BOMB_DX,d5
+.in:	dbra	d6,.b
+	move.w	#PLAY_H,clip_h
+	movem.l	(sp)+,d0-d7/a0-a4
+	rts
+bomb_ball_frames:	dc.b	0,54,58,56	; frames of graphic $56 by bomb type
+	even
+
+; draw_po: the player objects a4 (d6 + 1 of them) with a frame field: set
+; PO_SET, frame field - 1 (+ PO_FLIP), anchor X = (u+v)/16 + po_dx, Y = Y0 -
+; (v-u)/32.
+draw_po:
+.p:	tst.b	PO_ACT(a4)
+	beq.s	.nx
+	moveq	#0,d2
+	move.b	PO_FIELD(a4),d2
+	beq.s	.nx
+	subq.w	#1,d2
+	moveq	#0,d0
+	move.b	PO_FLIP(a4),d0
+	add.w	d0,d2
+	move.w	PO_U(a4),d0
+	move.w	PO_V(a4),d1
+	move.w	d1,d3
+	add.w	d0,d3
+	asr.w	#4,d3
+	add.w	po_dx,d3
+	move.w	d3,render_ox
+	sub.w	d0,d1
+	asr.w	#1,d1
+	neg.w	d1
+	add.w	#VP_SCREEN_Y0*16,d1
+	asr.w	#4,d1
+	move.w	d1,render_oy
+	move.l	PO_SET(a4),a3
+	add.l	buffer,a3
+	bsr	draw_set
+.nx:	lea	PO_ENTRY(a4),a4
+	dbra	d6,.p
 	rts
 
 ; draw_set: frame d2 of the sprite set a3 (offset table + command lists) at
@@ -1706,7 +1724,7 @@ draw_floor:
 ; spawn_wave: spawn the wave entry a1 ($E000 + $E10C, then the parts of a
 ; composite, $E49E).  Preserves all registers.
 spawn_wave:
-	movem.l	d0-d5,-(sp)
+	movem.l	d0-d6/a0/a2,-(sp)
 	move.w	2(a1),d2		; u (mirrored when the player is on the left side)
 	moveq	#0,d5
 	btst	#WF_MIRROR,11(a1)
@@ -1721,17 +1739,72 @@ spawn_wave:
 	move.w	8(a1),d1
 	move.w	12(a1),d4
 	bsr	spawn_kind
-	movem.l	(sp)+,d0-d5
+	move.l	spawned,d6
+	beq	.out
+	move.l	d6,a0
+	btst	#WF_GATE,11(a1)
+	beq.s	.nogate
+	; $FF gate ($E24A): this is the wall; the fan (parent) at + (dv, du) holds it
+	move.w	14(a1),d0
+	lsl.w	#4,d0
+	lea	gate_table,a2
+	add.w	d0,a2
+	move.l	6(a2),E_LO(a0)		; +$2A: lo, hi
+	move.w	10(a2),E_LIM(a0)	; +$34
+	move.w	(a2),d0
+	add.w	2(a2),d3
+	add.w	4(a2),d2
+	moveq	#0,d4
+	bsr	spawn_kind
+	move.l	spawned,d0
+	beq.s	.out
+	move.l	d0,a2
+	move.l	a0,E_LINK(a2)
+	bra.s	.out
+.nogate:	btst	#WF_CAPSULE,11(a1)
+	beq.s	.out
+	; $FF capsule ($E2E2): the item (param.b type.b) is held, animation [param]
+	moveq	#0,d0
+	move.b	15(a1),d0
+	moveq	#0,d1
+	move.b	14(a1),d1
+	moveq	#0,d4
+	bsr	spawn_kind
+	move.l	spawned,d0
+	beq.s	.out
+	move.l	d0,a2
+	move.l	a2,E_LINK(a0)
+	exg	a0,a2
+	move.w	d1,d0
+	bsr	obj_anim
+	move.w	#8,E_SUB(a0)
+.out:	movem.l	(sp)+,d0-d6/a0/a2
+	rts
+
+; obj_anim ($E4F2): animation d0.w of the table +$1C of the object a0 (none
+; when its entry is 0).  Preserves all registers.
+obj_anim:
+	movem.l	d0-d1/a1,-(sp)
+	move.l	E_ATAB(a0),a1
+	add.w	d0,a1
+	add.w	d0,a1
+	tst.w	(a1)
+	beq.s	.no
+	bsr	vm_set_anim
+.no:	movem.l	(sp)+,d0-d1/a1
 	rts
 
 ; spawn_kind: spawn the object of first part d0.w (kind): record param d1.w,
 ; u d2.w, v d3.w (camera-relative), heading d4.w, mirror bits d5.b, then the
-; other parts of a composite ($E49E).  Preserves all registers.
+; other parts of a composite ($E49E).  spawned = its slot (0: none, the
+; spawn is lost).  Preserves all registers.
 spawn_kind:
 	movem.l	d0-d7/a0-a4,-(sp)
+	clr.l	spawned
 	bsr	free_slot
 	beq	.out			; no free slot: this spawn is lost
 	bsr	part_init
+	move.l	a0,spawned
 	move.l	a0,a3			; a3: first part, a4: previous part
 	move.l	a0,a4
 .part:	move.w	E_KIND(a4),d0
@@ -1793,6 +1866,7 @@ part_init:
 	move.w	KT_HP(a2),E_HP(a0)
 	move.w	d2,E_U(a0)
 	move.w	d3,E_V(a0)
+	move.w	d1,E_PARAM(a0)
 	move.b	d5,E_MIRROR(a0)
 	move.l	KT_PATH(a2),d6
 	beq.s	.nop
@@ -1844,9 +1918,325 @@ run_parts:
 .out:	movem.l	(sp)+,d0/a0-a1
 	rts
 
+; obj_state: the state handler work of the object a0 after its scripts, one
+; original frame: gate fan ($D9CA: spin -> wall push, frame, friction), gate
+; wall ($DA98: push, shown posts), capsule ($DC50: its item follows it and
+; runs its behaviour).  Preserves all registers.
+obj_state:
+	movem.l	d0-d7/a1-a4,-(sp)
+	move.w	E_KIND(a0),d0
+	lsl.w	#KT_SHIFT,d0
+	lea	kind_table,a2
+	add.w	d0,a2
+	move.b	KT_STATE(a2),d0
+	cmp.b	#5,d0
+	beq.s	.fan
+	cmp.b	#6,d0
+	beq	.wall
+	cmp.b	#7,d0
+	beq	.cap
+	bra	.out
+
+	; fan: +$1C = frames.w, push.w (per hit), motion.w, frame table
+.fan:	move.l	E_ATAB(a0),a3
+	move.w	E_SPIN(a0),d0
+	beq	.out
+	move.w	d0,d1			; d1: wall motion = spin x motion / 65536
+	muls	4(a3),d1
+	swap	d1
+	move.l	E_LINK(a0),d2
+	beq	.fang
+	move.l	d2,a1
+	move.l	E_ATAB(a1),a2		; wall extent: u + table words 0, 1
+	add.w	(a2),a2
+	move.w	E_U(a1),d2
+	move.w	d2,d3
+	add.w	(a2)+,d2
+	add.w	(a2)+,d3
+	moveq	#-$40,d4		; the fan blade on the side of the motion
+	tst.w	d1
+	bpl.s	.f1
+	neg.w	d4
+.f1:	add.w	E_U(a0),d4
+	cmp.w	d4,d2
+	bgt.s	.fang
+	cmp.w	d4,d3
+	blt.s	.fang
+	move.w	E_LIM(a1),d2		; +$34: limit of the wall world u (its
+	bmi.s	.fneg			; sign: the side it may be pushed to)
+	tst.w	d1
+	ble.s	.f2
+	asr.w	#1,d1			; pushed towards the limit: half speed
+	asr.w	E_SPIN(a0)
+.f2:	move.w	d1,E_PUSH(a1)
+	add.w	E_U(a1),d1
+	add.w	lat16,d1
+	add.w	d2,d2
+	asr.w	#1,d2
+	cmp.w	d2,d1
+	ble.s	.fang
+	bra.s	.fclmp
+.fneg:	tst.w	d1
+	bge.s	.f3
+	asr.w	#1,d1
+	asr.w	E_SPIN(a0)
+.f3:	move.w	d1,E_PUSH(a1)
+	add.w	E_U(a1),d1
+	add.w	lat16,d1
+	add.w	d2,d2
+	asr.w	#1,d2
+	cmp.w	d2,d1
+	bge.s	.fang
+.fclmp:	sub.w	E_U(a1),d2		; stopped at the limit
+	sub.w	lat16,d2
+	move.w	d2,E_PUSH(a1)
+	clr.w	E_SPIN(a0)
+.fang:	add.w	E_ANGLE(a0),d0		; angle += spin, frame from the table
+	move.w	d0,E_ANGLE(a0)
+	add.w	d0,d0
+	add.w	d0,d0
+	mulu	(a3),d0
+	swap	d0
+	move.b	6(a3,d0.w),E_FIELD(a0)
+	move.w	E_SPIN(a0),d0		; friction: spin -= (spin + 15) / 16,
+	beq	.out			; 0 when it changes sign
+	move.w	d0,d1
+	add.w	#$F,d1
+	asr.w	#4,d1
+	beq.s	.fz
+	add.w	#$8000,d0
+	sub.w	d1,d0
+	bvs.s	.fz
+	sub.w	#$8000,d0
+	bra.s	.fs
+.fz:	moveq	#0,d0
+.fs:	move.w	d0,E_SPIN(a0)
+	bra.s	.out
+
+	; wall: pushed by its fan, posts shown where their world u is in [lo, hi)
+.wall:	move.w	E_PUSH(a0),d0
+	add.w	d0,E_U(a0)
+	clr.w	E_PUSH(a0)
+	move.l	E_ATAB(a0),a2		; table: first post u, ?, then frame.w, du.w
+	add.w	(a2),a2
+	move.w	E_U(a0),d0
+	add.w	lat16,d0
+	add.w	(a2),d0
+	addq.l	#4,a2
+	moveq	#0,d1
+	moveq	#0,d2
+	moveq	#WALL_POSTS-1,d3
+.wp:	cmp.w	E_LO(a0),d0
+	blt.s	.wh
+	cmp.w	E_HI(a0),d0
+	bge.s	.wh
+	bset	d2,d1
+.wh:	addq.w	#1,d2
+	addq.l	#2,a2
+	add.w	(a2)+,d0
+	dbra	d3,.wp
+	move.w	d1,E_MASK(a0)
+	bra.s	.out
+
+	; capsule: the held item is placed on it and runs its behaviour
+.cap:
+	ifd	ITEMTEST
+	addq.w	#1,E_SPIN(a0)		; (test: broken after 40 frames)
+	cmp.w	#40,E_SPIN(a0)
+	bne.s	.capt
+	move.l	a0,a1
+	bsr	destroy_part
+	bra	.out
+.capt:
+	endc
+	move.l	E_LINK(a0),d0
+	beq	.out
+	move.l	d0,a1
+	move.w	E_V(a0),E_V(a1)
+	move.w	E_U(a0),E_U(a1)
+	move.l	a0,-(sp)
+	move.l	a1,a0
+	bsr	vm_beh
+	move.l	(sp)+,a0
+.out:	movem.l	(sp)+,d0-d7/a1-a4
+	rts
+
+; item_touch ($BACE): Z clear when the item a0 touches the player (boxes of
+; $18200).  Uses d0.
+item_touch:
+	movem.l	d1-d7/a1-a3,-(sp)
+	move.w	E_KIND(a0),d0
+	lsl.w	#KT_SHIFT,d0
+	lea	kind_table,a2
+	add.w	d0,a2
+	bsr	obj_boxes
+	beq.s	.no
+	move.w	(a3)+,d0
+	subq.w	#1,d0
+	move.w	d0,hit_nbox
+	move.l	a3,hit_boxes
+	move.w	pl_v,d4
+	move.w	pl_u,d5
+	move.w	#VP_BOX_PLAYER_V,d6
+	move.w	#VP_BOX_PLAYER_U,d7
+	bsr	hit_boxes_test
+	move.w	d4,d0
+	bra.s	.out
+.no:	moveq	#0,d0
+.out:	movem.l	(sp)+,d1-d7/a1-a3
+	tst.w	d0
+	rts
+
+; item_take ($DD52): the player takes the item a0: code by item type and frame,
+; $AA00; the bonus score shows its value, the others vanish.  Preserves all
+; registers.
+item_take:
+	movem.l	d0-d2/a1,-(sp)
+	moveq	#4,d1			; type $02: options
+	cmp.w	#VP_ITEM_OPT,E_KIND(a0)
+	beq.s	.give
+	bsr	vm_shown
+	move.w	d0,d2
+	cmp.w	#VP_ITEM_BOMB,E_KIND(a0)
+	bne.s	.t3e
+	moveq	#1,d1			; type $01: W 1, H 3, F 2, star 6
+	cmp.w	#$F,d2
+	blo.s	.give
+	moveq	#3,d1
+	cmp.w	#$1D,d2
+	blo.s	.give
+	moveq	#2,d1
+	cmp.w	#$3D,d2
+	blo.s	.give
+	moveq	#6,d1
+	bra.s	.give
+.t3e:	moveq	#7,d1			; type $3E: extra life on frame $19,
+	cmp.w	#$19,d2			; else shield
+	beq.s	.give
+	moveq	#5,d1
+.give:	bsr	give_item
+	tst.w	d0
+	beq.s	.gone
+	move.w	#ITEM_BONUS,E_SUB(a0)	; bonus n: its score, 16 px higher
+	move.w	#BONUS_TIME,E_SPIN(a0)
+	add.w	d0,d0
+	add.w	#BONUS_FRAME-2,d0
+	move.b	d0,E_FIELD(a0)
+	bclr	#VF_DIR,E_VFLAGS(a0)
+	clr.b	E_BEH(a0)
+	add.w	#$100,E_V(a0)
+	sub.w	#$100,E_U(a0)
+	bra.s	.out
+.gone:	clr.w	E_ACT(a0)
+.out:	movem.l	(sp)+,d0-d2/a1
+	rts
+
+; give_item ($AA00): item code d1 (1-3 bomb, 4 options, 5 shield, 6 bonus,
+; 7 extra life); d0 = bonus count shown (0 none).  Preserves d1-d7/a0-a6.
+give_item:
+	movem.l	d1-d2/a1,-(sp)
+	moveq	#0,d0
+	cmp.w	#3,d1
+	bhi.s	.nbomb
+	lea	bomb_types,a1		; bombs: the oldest is dropped when full
+	move.w	bomb_count,d2
+	cmp.w	#BOMB_MAX,d2
+	blo.s	.badd
+	move.b	1(a1),(a1)
+	move.b	2(a1),1(a1)
+	move.b	d1,2(a1)
+	bra.s	.out
+.badd:	move.b	d1,(a1,d2.w)
+	addq.w	#1,bomb_count
+	bra.s	.out
+.nbomb:	cmp.w	#4,d1
+	bne.s	.nopt
+	bsr	options_add		; d0 = bonus count when already there
+	bra.s	.out
+.nopt:	cmp.w	#5,d1
+	bne.s	.nshd
+	bsr	shield_add
+	bra.s	.out
+.nshd:	cmp.w	#6,d1
+	bne.s	.nbon
+	bsr	bonus_add
+	bra.s	.out
+.nbon:	cmp.w	#MAX_LIVES,lives	; 7: extra life ($AB80)
+	bhs.s	.out
+	addq.w	#1,lives
+.out:	movem.l	(sp)+,d1-d2/a1
+	rts
+
+; bonus_add ($AB2C): next score bonus (count max 8, BCD table $B234); d0 =
+; the count.  Preserves the other registers.
+bonus_add:
+	move.l	a1,-(sp)
+	move.w	bonus_count,d0
+	cmp.w	#BONUS_MAX,d0
+	bhs.s	.add
+	addq.w	#1,d0
+	move.w	d0,bonus_count
+.add:	lea	bonus_scores-4,a1
+	add.w	d0,a1
+	add.w	d0,a1
+	add.w	d0,a1
+	add.w	d0,a1
+	move.l	(a1),d0
+	bsr	score_add
+	move.w	bonus_count,d0
+	move.l	(sp)+,a1
+	rts
+
+; score_add: score += d0.l, extra lives at the thresholds.  Preserves all.
+score_add:
+	movem.l	d0-d1,-(sp)
+	add.l	d0,score
+	move.l	score,d1
+	cmp.l	next_life,d1
+	blo.s	.out
+	cmp.w	#MAX_LIVES,lives
+	bge.s	.out
+	addq.w	#1,lives
+	move.l	next_life,d1
+	add.l	#EXTRA_LIFE_N,d1
+	move.l	d1,next_life
+.out:	movem.l	(sp)+,d0-d1
+	rts
+
+
+bonus_scores:	dc.l	500,1000,3310,5000,10000,33100,50000,81560	; $B234 (BCD there)
+
+; obj_hit_chain: obj_hit for the first part a0 and each of its parts.
+; Preserves all registers.
+obj_hit_chain:
+	movem.l	d0/a0/a2,-(sp)
+.o:	move.l	E_CHILD(a0),-(sp)	; (a destroyed part leaves the chain)
+	move.w	E_KIND(a0),d0
+	lsl.w	#KT_SHIFT,d0
+	lea	kind_table,a2
+	add.w	d0,a2
+	bsr	obj_hit
+	move.l	(sp)+,d0
+	move.l	4(sp),a2		; (first part)
+	tst.w	E_ACT(a2)
+	beq.s	.out
+	move.l	d0,a0
+	tst.l	d0
+	bne.s	.o
+.out:	movem.l	(sp)+,d0/a0/a2
+	rts
+
 ; kill_chain: remove the first part a0 and its parts.  Preserves all registers.
 kill_chain:
 	movem.l	d0/a0,-(sp)
+	move.l	E_LINK(a0),d0		; a capsule takes its held item ($DBF8),
+	beq.s	.k			; a fan drops its wall ($D99A)
+	clr.l	E_LINK(a0)
+	exg	d0,a0
+	cmp.w	#ITEM_HELD,E_SUB(a0)
+	bne.s	.kl
+	clr.w	E_ACT(a0)
+.kl:	exg	d0,a0
 .k:	clr.w	E_ACT(a0)
 	move.l	E_CHILD(a0),d0
 	clr.l	E_CHILD(a0)
@@ -1861,7 +2251,17 @@ kill_chain:
 ; parts with it, a part leaves the chain.  Preserves all registers.
 destroy_part:
 	movem.l	d0/a0-a2,-(sp)
-	move.l	E_PARENT(a1),d0
+	move.l	E_LINK(a1),d0		; capsule ($DC2C): its item is released,
+	beq.s	.nolink			; animation [param + 1]
+	clr.l	E_LINK(a1)
+	move.l	d0,a0
+	cmp.w	#ITEM_HELD,E_SUB(a0)
+	bne.s	.nolink
+	move.w	#ITEM_FREE,E_SUB(a0)
+	move.w	E_PARAM(a0),d0
+	addq.w	#1,d0
+	bsr	obj_anim
+.nolink:	move.l	E_PARENT(a1),d0
 	bne.s	.child
 .all:	bsr	expl_enemy		; first part: all the parts explode
 	clr.w	E_ACT(a1)
@@ -2275,26 +2675,8 @@ eshot_frame:
 	add.w	#$80,d2
 	cmp.w	#$1500,d2
 	bhs	.kill
-	tst.w	invuln			; player hit: boxes of the player and the shot
-	bne.s	.anim
-	tst.w	quit
-	bne.s	.anim
-	move.w	vm_pu,d2
-	sub.w	d1,d2
-	bmi.s	.un
-	cmp.w	#VP_HIT_U,d2
-	bge.s	.anim
-	bra.s	.uv
-.un:	cmp.w	#VP_HIT_UN,d2
-	ble.s	.anim
-.uv:	move.w	vm_pv,d2
-	sub.w	d0,d2
-	bpl.s	.vp
-	neg.w	d2
-.vp:	cmp.w	#VP_HIT_V,d2
-	bge.s	.anim
-	bsr	player_hit
-	bra.s	.kill
+	bsr	eshot_block		; ($BB46) player, options, bombs, walls
+	bne	.kill
 .anim:	bsr	vm_anim_tick
 	btst	#OF_ANIMEND,E_OFLAGS(a0)
 	bne.s	.kill
@@ -2318,6 +2700,7 @@ player_hit:
 	ifd	INVULN
 	bra.s	.live
 	endc
+	bsr	weapons_death
 	subq.w	#1,lives
 	bne.s	.live
 	move.w	#1,quit
@@ -2432,6 +2815,11 @@ hud_bg_group:	dc.w	-(VP_HUD_BG&1),-((VP_HUD_BG>>1)&1),-((VP_HUD_BG>>2)&1)
 		dc.w	-((VP_HUD_BG>>6)&1),-((VP_HUD_BG>>7)&1)
 	ifd	STICKTEST
 ; tick limit.w, stick bits.w (up 1, down 2, left 4, right 8) until it
+ITEMTEST_SHIELD	equ	700
+ITEMTEST_OPT	equ	200
+STICK_CHARGE0	equ	520
+STICK_CHARGE1	equ	620
+stick_bombs:	dc.w	900,2050,2900,-1
 stick_script:	dc.w	0,0,300,0,450,8,750,4,900,8,1000,1,1100,2,1200,9,1300,6,$7FFF,0
 	endc
 tilt_step:	dc.w	-TILT_ACCEL*21,-TILT_ACCEL*SHIP_DU,0
@@ -2499,13 +2887,44 @@ player_x:	ds.w	1
 player_y:	ds.w	1
 render_ox:	ds.w	1
 render_oy:	ds.w	1
-proj_data:	ds.b	PROJ_MAX*PROJ_ENTRY	; x.w, y.w, active.w per slot
-fire_cool:	ds.w	1
 enemy_data:	ds.b	ENEMY_MAX*ENEMY_ENTRY	; see E_* (pathvm.i)
 vm_rombias:	ds.l	1		; buffer + VP_ROM - VP_ROM_BASE: ROM address -> copy
 vm_trig:	ds.l	1		; buffer + VP_TRIG
 vm_pv:		ds.w	1		; player v, u (path tests)
 vm_pu:		ds.w	1
+spawned:	ds.l	1		; slot of the last spawn_kind (0 none)
+opt_pool:	ds.b	2*PO_ENTRY	; options (player +$F2, +$13C)
+shot_pool:	ds.b	SHOT_MAX*PO_ENTRY	; player shots (a6+$1848)
+bomb_pool:	ds.b	BOMB_SLOTS*PO_ENTRY	; bombs (a6+$13E6)
+glow_pool:	ds.b	2*PO_ENTRY	; charge glows (player +$6E, +$B0)
+shield_obj:	ds.b	PO_ENTRY	; shield (player +$24C)
+wp_end:
+shot_free:	ds.w	1		; free shot slots (a6+$1846)
+charge_lvl:	ds.w	1		; charge level (+$5A)
+missiles:	ds.w	1		; missiles of a bomb H (a6+$13E5)
+shield_hits:	ds.w	1		; hits left (+$28A)
+hit_nbox:	ds.w	1		; obj_hit: boxes of the object - 1, list
+hit_boxes:	ds.l	1
+hit_dmg:	ds.w	1		; damage summed, flags ($8000 | nibbles)
+hit_flags:	ds.w	1
+hit_last:	ds.l	1		; last hitter
+hit_other:	ds.w	4
+fire_arm:	ds.b	1		; button armed (+$44 bit 4, bit 5)
+bomb_arm:	ds.b	1
+charge:		ds.b	1		; charge counter (+$4B)
+charge_unit:	ds.b	1		; (+$57)
+fast_charge:	ds.b	1		; (+$59 bit 5)
+glow_release:	ds.b	1
+opt_fire:	ds.b	1		; options fire this frame (+$49 bit 7)
+bomb_on:	ds.b	1		; bomb running: 1 W, 2 F, 4 H (a6+$13E4)
+hit_toggle:	ds.b	1		; alternate tests (a6+$5AAE)
+	even
+po_dx:		ds.w	1		; draw_po: x offset (px)
+clip_h:		ds.w	1		; sprites clipped below this line
+	even
+bomb_count:	ds.w	1		; bomb stock (a6+$D8E) and types (a6+$D8F)
+bomb_types:	ds.b	4
+bonus_count:	ds.w	1		; score bonuses taken (+$56)
 eshot_data:	ds.b	ESHOT_MAX*ENEMY_ENTRY	; enemy shots (E_* fields)
 form_flags:	ds.b	256		; formation flags (a6+$5AB0)
 sh_def:		ds.l	1		; vm_spawn_shot: definition, origin, distance,
