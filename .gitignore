@@ -3,6 +3,7 @@ tools/
 emu/rom/
 emu/hd/*.PRG
 emu/hd/*.DAT
+emu/hd/*.OUT
 emu/mame/roms/
 build/
 shots/

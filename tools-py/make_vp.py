@@ -9,6 +9,7 @@ Shared constants go to build/data/vp.i.
 
 Usage: make_vp.py   (called by the Makefile)
 """
+import json
 import os
 import struct
 import subprocess
@@ -595,8 +596,11 @@ KIND_AIR, KIND_GROUND, KIND_SCENERY = 0, 1, 2   # draw order / collision class
 SCROLL_START = 160                  # a6+$A12 at stage start (stage index > 0)
 SCROLL_SPEED = 0.5                  # units per original frame (a6+$CF0 = $8000)
 NG_HZ = 59.185
-PATH_FRAMES = 1500                  # simulated original frames per object (~25 s)
-PLAYER_VU = (1296, 1264)            # player (v, u) assumed by path tests: ship centre
+PLAYER_VU = (1296, 1264)            # player (v, u) for the first frame shown: ship centre
+ROM_BASE, ROM_END = 0x20000, 0x40000    # object scripts, path bytecode, animations
+TRIG_BASE, TRIG_END = 0x11026, 0x13494  # atan2 base angles + table, sin/cos table
+VMT_PLAYERS = [(1296, 1264), (700, 1800), (1800, 700)]  # VM self-test player (v, u)
+VMT_FRAMES = 600                    # original frames per self-test case
 NG_SCREEN_Y0 = 181                  # object anchor y = 181 - (v-u)/32 (measured in MAME)
 HUD_RESERVED = 2                    # palette entries kept for the HUD band
 HUD_FG_RGB = (232, 232, 232)
@@ -629,86 +633,6 @@ def stage_waves(p_rom, stage):
         out.append((tick, u0, v0, KIND_TYPES.index(r["type"]), r["type"], r["param"]))
     out.sort(key=lambda w: w[0])
     return out
-
-
-def simulate_object(p_rom, typ, param):
-    """Per original frame: (du, dv, shown frame or -1), from vp_paths."""
-    import vp_paths
-    out, _ = vp_paths.simulate(p_rom, typ, param, PATH_FRAMES, PLAYER_VU, with_frames=True)
-    prev = (0, 0)
-    res = []
-    for v, u, _, _, f in out:
-        d = (u - prev[1], v - prev[0])
-        res.append((d[0], d[1], f))
-        prev = (v, u)
-    return res
-
-
-PATH_JUMP = 0xFF                    # path run count: one frame moved by du.w dv.w
-
-
-def path_stream(sim):
-    """Run-length (count, du, dv) per original frame; count 0 = forever.
-
-    A move that does not fit in a byte is (PATH_JUMP, 0, 0, du.w, dv.w).
-    """
-    runs = []
-    for du, dv, _ in sim:
-        if not (-128 <= du < 128 and -128 <= dv < 128):
-            runs.append([PATH_JUMP, du, dv])
-        elif runs and runs[-1][0] < PATH_JUMP - 1 and runs[-1][1] == du and runs[-1][2] == dv:
-            runs[-1][0] += 1
-        else:
-            runs.append([1, du, dv])
-    if runs[-1][0] == PATH_JUMP:
-        runs.append([1, 0, 0])
-    runs[-1][0] = 0                     # last velocity is kept for ever
-    data = bytearray()
-    for c, du, dv in runs:
-        if c == PATH_JUMP:
-            data += struct.pack(">BBBhh", c, 0, 0, du, dv)
-        else:
-            data += struct.pack(">Bbb", c, du, dv)
-    return data
-
-
-def anim_stream(frames):
-    """Run-length (count, frame) per original frame, ending in a loop.
-
-    frames: set indices ($FF = nothing shown).  The final cycle is found
-    (period up to 128) and replayed: entry (0, n) jumps back n entries,
-    (0, 0) holds the last frame for ever.
-    """
-    def runs_of(seq):
-        r = []
-        for f in seq:
-            if r and r[-1][1] == f and r[-1][0] < 255:
-                r[-1][0] += 1
-            else:
-                r.append([1, f])
-        return r
-    n = len(frames)
-    best = None
-    for period in range(1, 129):
-        start = n - period
-        while start - 1 >= 0 and frames[start - 1] == frames[start - 1 + period]:
-            start -= 1
-        if start + 2 * period <= n and (best is None or start + period < best[0] + best[1]):
-            best = (start, period)
-    data = bytearray()
-    if best is None or best[1] == 1:
-        stop = best[0] + 1 if best else n
-        runs = runs_of(frames[:stop])
-        for c, f in runs:
-            data += struct.pack(">BB", c, f)
-        data += struct.pack(">BB", 0, 0)
-        return data
-    start, period = best
-    head, loop = runs_of(frames[:start]), runs_of(frames[start:start + period])
-    for c, f in head + loop:
-        data += struct.pack(">BB", c, f)
-    data += struct.pack(">BB", 0, len(loop))
-    return data
 
 
 def frame_tiles(p_rom, gid, frame, pal_of, depth=0):
@@ -901,20 +825,21 @@ def main_render():
         sets[name] = (f"graphic {gid:#04x}", [frame_tiles(p_rom, gid, f, pal_of) for f in frames],
                       rom_graphic(p_rom, gid, frames[0])[3])
 
-    # Enemy kinds: simulate every (type, param) of the stage, keep the frames shown
+    # Enemy kinds: every frame of the graphic (set index = frame - 1); the
+    # objects run the original scripts at runtime (src/pathvm.i)
+    import vp_paths
     waves = stage_waves(p_rom, 1)
     print(f"Stage 1 waves: {len(waves)} spawns, last at tick {waves[-1][0]}")
-    sims = {}
-    for w in waves:
-        if (w[4], w[5]) not in sims:
-            sims[(w[4], w[5])] = simulate_object(p_rom, w[4], w[5])
-    kinds = []                      # (type, gid, class, hp, frames used)
+    kinds = []                      # (type, gid, class, hp, first frame shown)
     for k, typ in enumerate(KIND_TYPES):
         gid, cls, hp = kind_info(p_rom, typ)
-        used = sorted({f for (t, _), sim in sims.items() if t == typ for _, _, f in sim if f >= 0})
-        kinds.append((typ, gid, cls, hp, used))
+        w = next(w for w in waves if w[4] == typ)
+        out, _ = vp_paths.simulate(p_rom, typ, w[5], 300, PLAYER_VU, True, (w[1], w[2]), True)
+        first = next((f for *_, f in out if f >= 0), 0)
+        kinds.append((typ, gid, cls, hp, first))
         sets[f"K{k}"] = (f"type {typ:#04x} graphic {gid:#04x}",
-                         [frame_tiles(p_rom, gid, f, pal_of) for f in used], (0, 0))
+                         [frame_tiles(p_rom, gid, f, pal_of)
+                          for f in range(rom_frame_count(p_rom, gid))], (0, 0))
 
     # Assign palette slots (0-based, deduplicated by color data)
     key_to_slot = {}
@@ -1086,22 +1011,31 @@ def main_render():
         set_lists[name] = lists
         print(f"{name}: {label}, {len(lists)} frames, {sum(len(c) for c in lists)} tiles")
 
-    # Streams per (type, param): velocity runs and animation runs (set indices)
-    path_off, anim_off = {}, {}
-    path_data, anim_data = bytearray(), bytearray()
-    for (typ, param), sim in sims.items():
-        used = kinds[KIND_TYPES.index(typ)][4]
-        path_off[(typ, param)] = len(path_data)
-        path_data += path_stream(sim)
-        anim_off[(typ, param)] = len(anim_data)
-        anim_data += anim_stream([used.index(f) if f >= 0 else 0xFF for _, _, f in sim])
-    print(f"Paths: {len(path_off)} streams, {len(path_data)} bytes; "
-          f"animations {len(anim_data)} bytes")
+    # Original object scripts, path bytecode and animations ($020000-$03FFFF,
+    # relocated at runtime) and the trigonometric tables ($11026-$13493)
+    rom_data = bytes(p_rom[ROM_BASE:ROM_END])
+    trig_data = bytes(p_rom[TRIG_BASE:TRIG_END])
+    kind_vm = []                    # (animation table, behaviour, initial field)
+    for typ in KIND_TYPES:
+        s = vp_waves.type_script(p_rom, typ)
+        atab = struct.unpack_from(">I", p_rom, s + 8)[0] & 0xFFFFFF
+        if atab == 0xFFFFFF:
+            atab = 0
+        assert atab == 0 or ROM_BASE <= atab < ROM_END
+        kind_vm.append((atab, p_rom[s + 5], p_rom[s + 2]))
+
+    def wave_pc(typ, param):
+        s = vp_waves.type_script(p_rom, typ)
+        if not (p_rom[s + 6] or (struct.unpack_from(">I", p_rom, s + 12)[0] & 0xFFFFFF) != 0xFFFFFF):
+            return 0
+        pc = vp_paths.path_addr(p_rom, typ, param)
+        assert ROM_BASE <= pc < ROM_END
+        return pc
 
     # Collision box per kind: first shown frame, the top 2/3 for air objects
     kind_boxes = []
-    for k, (typ, gid, cls, hp, used) in enumerate(kinds):
-        tiles = sets[f"K{k}"][1][0]
+    for k, (typ, gid, cls, hp, first) in enumerate(kinds):
+        tiles = sets[f"K{k}"][1][first]
         x0 = min(x for x, _, _, _ in tiles); x1 = max(x for x, _, _, _ in tiles) + 16
         y0 = min(y for _, y, _, _ in tiles); y1 = max(y for _, y, _, _ in tiles) + 16
         if cls == KIND_AIR:
@@ -1135,9 +1069,22 @@ def main_render():
 
     wv_data = bytearray()
     for tick, u0, v0, kind, typ, param in waves:
-        wv_data += struct.pack(">HhhHHH", tick, u0, v0, kind, path_off[(typ, param)],
-                               anim_off[(typ, param)])
+        wv_data += struct.pack(">HhhHI", tick, u0, v0, kind, wave_pc(typ, param))
     wv_data += struct.pack(">H", 0x7FFF)
+    while len(wv_data) % 4:
+        wv_data += b"\0"
+
+    # Self-test of the 68030 VM (VMT.PRG): every (type, param) of the stage from
+    # its first spawn, with three player positions (see tools-py/vmt_compare.py)
+    vmt_cases = []
+    seen = set()
+    for tick, u0, v0, kind, typ, param in waves:
+        if (typ, param) in seen:
+            continue
+        seen.add((typ, param))
+        for pv in VMT_PLAYERS:
+            vmt_cases.append(dict(kind=kind, type=typ, param=param, pc=wave_pc(typ, param),
+                                  u=u0, v=v0, pv=pv[0], pu=pv[1], frames=VMT_FRAMES))
 
     # --- Write output ---
     pal_size = len(videl_pal)
@@ -1150,8 +1097,8 @@ def main_render():
         set_offset[name] = off
         off += len(set_data[name])
     wv_offset = off
-    pa_offset = wv_offset + len(wv_data)
-    an_offset = pa_offset + len(path_data)
+    rom_offset = wv_offset + len(wv_data)
+    trig_offset = rom_offset + len(rom_data)
     tile_bytes = tile_row_bytes * 16
 
     raw_path = os.path.join(DATA, "vp.bin")
@@ -1163,8 +1110,8 @@ def main_render():
         for name in set_data:
             f.write(set_data[name])
         f.write(wv_data)
-        f.write(path_data)
-        f.write(anim_data)
+        f.write(rom_data)
+        f.write(trig_data)
     raw_size = os.path.getsize(raw_path)
     print(f"Raw: {raw_size} bytes")
 
@@ -1206,9 +1153,10 @@ def main_render():
                 f.write(f"VP_{name}_AX\tequ\t{ax}\t\t; anchor in frame 0\n")
                 f.write(f"VP_{name}_AY\tequ\t{ay}\n")
         f.write(f"VP_NKINDS\tequ\t{len(kinds)}\n")
-        f.write(f"VP_ANIMS\tequ\t{an_offset}\t\t; animation streams: count.b frame.b\n")
-        f.write(f"VP_PATHS\tequ\t{pa_offset}\t\t; path streams: count.b du.b dv.b\n")
-        f.write(f"VP_WAVES\tequ\t{wv_offset}\t\t; stage 1 waves: tick.w u.w v.w kind.w path.w anim.w\n")
+        f.write(f"VP_ROM\t\tequ\t{rom_offset}\t\t; copy of the P-ROM ${ROM_BASE:06X}-${ROM_END - 1:06X}\n")
+        f.write(f"VP_ROM_BASE\tequ\t${ROM_BASE:X}\t\t; its address in the original\n")
+        f.write(f"VP_TRIG\t\tequ\t{trig_offset}\t\t; copy of the P-ROM ${TRIG_BASE:06X}-${TRIG_END - 1:06X}\n")
+        f.write(f"VP_WAVES\tequ\t{wv_offset}\t\t; stage 1 waves: tick.w u.w v.w kind.w path.l (ROM address)\n")
         f.write(f"VP_NWAVES\tequ\t{len(waves)}\t\t; spawns in stage 1\n")
         f.write(f"VP_WAVE_LAST\tequ\t{waves[-1][0]}\t\t; tick of the last spawn\n")
         f.write(f"VP_HUD_COLOR\tequ\t{hud_color}\t\t; HUD band: text colour (reserved entry)\n")
@@ -1221,12 +1169,28 @@ def main_render():
 
     with open(os.path.join(DATA, "vpkinds.i"), "w") as f:
         f.write("; generated by tools-py/make_vp.py --render: do not edit\n")
-        f.write("; per kind: set offset.l, box x.w y.w w.w h.w (from the anchor),"
-                " class.w (0 air, 1 ground, 2 scenery), hit points.w\n")
+        f.write("; per kind (32 bytes): set offset.l, box x.w y.w w.w h.w (from the anchor),"
+                " class.w (0 air, 1 ground, 2 scenery), hit points.w,\n; animation table.l"
+                " (ROM address, 0 none), behaviour.b, initial frame field.b\n")
         f.write("kind_table:\n")
-        for k, ((typ, gid, cls, hp, used), box) in enumerate(zip(kinds, kind_boxes)):
+        for k, ((typ, gid, cls, hp, first), box, (atab, beh, field)) in enumerate(
+                zip(kinds, kind_boxes, kind_vm)):
             f.write(f"\tdc.l\tVP_K{k}\t\t\t; type {typ:#04x}\n")
             f.write(f"\tdc.w\t{box[0]},{box[1]},{box[2]},{box[3]},{cls},{hp}\n")
+            f.write(f"\tdc.l\t${atab:06X}\n\tdc.b\t{beh},{field}\n\tdcb.b\t10,0\n")
+
+    # VM self-test cases (VMT.PRG) and the same list for tools-py/vmt_compare.py
+    with open(os.path.join(DATA, "vmt.i"), "w") as f:
+        f.write("; generated by tools-py/make_vp.py --render: do not edit\n")
+        f.write("; VM self-test: kind.w pc.l u.w v.w player v.w u.w frames.w\n")
+        f.write(f"VMT_NCASES\tequ\t{len(vmt_cases)}\n")
+        f.write(f"VMT_RECORDS\tequ\t{sum(c['frames'] for c in vmt_cases)}\n")
+        f.write("vmt_cases:\n")
+        for c in vmt_cases:
+            f.write(f"\tdc.w\t{c['kind']}\n\tdc.l\t${c['pc']:06X}\n"
+                    f"\tdc.w\t{c['u']},{c['v']},{c['pv']},{c['pu']},{c['frames']}\n")
+    with open(os.path.join(DATA, "vmt_cases.json"), "w") as f:
+        json.dump(vmt_cases, f)
 
     print(f"VP.DAT: {os.path.getsize(dat_path)} bytes (compressed)")
     print("Done.")

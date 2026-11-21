@@ -519,10 +519,22 @@ where it depends on the player).
   script (+$4E), $31 stop, $32 formation flag op.
 - Trigonometry (`$11438`): (sin, cos) x 256 of the angle byte, quarter-wave table
   at `$11494` (4096 = 1.0).
+- Program counter: every opcode stores the address of the next one in +$4A, but tests
+  and `$FF` jumps do not: when the next opcode yields (`00` waiting, `$24`, `$27`, `$2A 00`,
+  `$2C`), the test runs again next frame (polling loops such as "wait until the player is
+  near").
+- Atan2 (`$10FC6`): angle byte of (dv, du), 0 = +v, $40 = +u: octant from the signs
+  and the larger component (8 base angles at `$11026`), ratio min/max x 65536 + $40,
+  rounded to an index of the table at `$11036` (used by opcode $28).
+- Tests 8 (player within distance w), 9/10 (near the side limits; default bounds u
+  -$600..$700, 10 in the direction of the motion), $0B true, $0C/$0D false. Opcodes $20
+  goto, $21 gosub (3 levels, +$6C/+$6E), $22 return; $27 is 4 bytes (`27 xx mask value`).
 
 Behaviours (+$1B, init table `$E51A`, frame update `$E54C`): 0 nothing; 1 animation
 from +$1C itself; 6 animation (+$1C[sub]) whose `$F2` moves are added to v/u; $0A
-animation where a negative frame selects a 32-direction table by heading (+$54 >> 3),
+animation where a negative frame selects a 32-direction table by heading (+$54 >> 3;
+the table entries are signed word offsets, `adda.w`: turret type $24 uses entry -1, a
+table just below +$1C),
 and commands $8xxx set/clear flags or set the heading. `vp_paths.py` runs the behaviour,
 then the path, each frame.
 

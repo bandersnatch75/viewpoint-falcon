@@ -33,29 +33,10 @@ TILT_ACCEL	equ	4		; per original frame: 4 x lateral speed
 TILT_DECAY	equ	32		; per original frame without lateral move
 SHIP_DU		equ	15		; orig lateral speed per frame (21 on diagonals)
 
-ENEMY_MAX	equ	24
-; enemy slot: anchor x.w y.w on screen, active.w (0 free, 1 not yet seen, 2 seen),
-; kind.w (index in kind_table), u.w v.w (1/16 px, camera-relative, as the original
-; +$18/+$16), path.l (next run), run.w (frames left, -1 = for ever), du.b dv.b
-; (current velocity), age.w, anim.l (next run), arun.w, frame.b ($FF = none), hp.b
-ENEMY_ENTRY	equ	32
-E_X		equ	0
-E_Y		equ	2
-E_ACT		equ	4
-E_KIND		equ	6
-E_U		equ	8
-E_V		equ	10
-E_PATH		equ	12
-E_RUN		equ	16
-E_DU		equ	18
-E_DV		equ	19
-E_AGE		equ	20
-E_ANIM		equ	22
-E_ARUN		equ	26
-E_FRAME		equ	28
-E_HP		equ	29
-; kind_table entry (generated, vpkinds.i): set.l, box x y w h (from the anchor),
-; class (0 air, 1 ground, 2 scenery), hit points
+ENEMY_MAX	equ	24		; slot layout: E_* in pathvm.i
+; kind_table entry (generated, vpkinds.i, 32 bytes): set.l, box x y w h (from the
+; anchor), class (0 air, 1 ground, 2 scenery), hit points, animation table.l
+; (ROM address, 0 none), behaviour.b, initial frame field.b
 KT_SET		equ	0
 KT_BX		equ	4
 KT_BY		equ	6
@@ -63,14 +44,17 @@ KT_BW		equ	8
 KT_BH		equ	10
 KT_CLASS	equ	12
 KT_HP		equ	14
+KT_ATAB		equ	16
+KT_BEH		equ	20
+KT_FIELD	equ	21
+KT_SHIFT	equ	5
 KIND_GROUND	equ	1
 KIND_SCENERY	equ	2
-PATH_JUMP	equ	$FF		; path run: one frame moved by du.w dv.w
 ENEMY_LIFE	equ	3000		; ticks before a slot is reclaimed anyway
 NG_RATE		equ	59185		; original frames per 1000 s (59.185 Hz)
 CAMERA_DV	equ	8		; camera moves +8 v units per original frame
 HIT_MARGIN	equ	4		; shot centre may miss the sprite box by this much
-WAVE_ENTRY	equ	12		; tick.w u.w v.w kind.w path.w anim.w (generated, VP_WAVES)
+WAVE_ENTRY	equ	12		; tick.w u.w v.w kind.w path.l (generated, VP_WAVES)
 WAVE_PAUSE	equ	250		; ticks after the last spawn before the stage loops
 
 EXPL_MAX	equ	8
@@ -91,6 +75,8 @@ FLOOR_TILE	equ	16*VP_NPLANES*2	; bytes per floor tile (planes only)
 FLOOR_BUDGET	equ	2		; floor cells built per tick while scrolling
 PLAY_H		equ	184		; lines 0-183: game; 184-199: opaque HUD band
 HUD_Y		equ	189
+
+	include	"pathvm.i"		; original object scripts (enemy slots: E_*)
 
 main:
 	bsr	install_ikbd
@@ -155,6 +141,16 @@ main:
 	move.l	buffer,d0
 	add.l	#VP_FLOOR_TILES,d0
 	move.l	d0,floor_tiles_ptr
+	move.l	buffer,d0
+	add.l	#VP_ROM-VP_ROM_BASE,d0
+	move.l	d0,vm_rombias
+	move.l	buffer,d0
+	add.l	#VP_TRIG,d0
+	move.l	d0,vm_trig
+	ifd	VMTEST
+	bsr	vm_selftest
+	bra	.end
+	endc
 	bsr	stage_start
 	move.w	#INIT_LIVES,lives
 	clr.l	score
@@ -416,72 +412,32 @@ logic:
 	; --- Enemy logic ---
 	move.w	ng_frames,d5
 
-	; Play each enemy: path runs (count, du, dv) and animation runs (count,
-	; frame) per original frame, both simulated from the original scripts
+	; Player (v, u) for the path tests: inverse of the anchor projection,
+	; v = 8 X + 16 (Y0 - Y), u = 8 X - 16 (Y0 - Y)
+	move.w	player_x,d2
+	add.w	#VP_SHIP_AX,d2
+	lsl.w	#3,d2
+	move.w	#VP_SCREEN_Y0-VP_SHIP_AY,d3
+	sub.w	player_y,d3
+	lsl.w	#4,d3
+	move.w	d2,d4
+	add.w	d3,d4
+	move.w	d4,vm_pv
+	sub.w	d3,d2
+	move.w	d2,vm_pu
+
+	; Run each enemy's original scripts (behaviour, path) once per original frame
 	lea	enemy_data,a0
 	moveq	#ENEMY_MAX-1,d1
 .emov:	tst.w	E_ACT(a0)
 	beq	.enxt
 	move.w	d5,d3
-	bra	.ein
-.estp:	tst.w	E_RUN(a0)
-	bne.s	.erun
-	move.l	E_PATH(a0),a1		; next path run
-	moveq	#0,d2
-	move.b	(a1)+,d2
-	cmp.w	#PATH_JUMP,d2
-	bne.s	.enorm
-	addq.l	#2,a1			; jump: one frame moved by du.w dv.w
-	move.w	(a1)+,d4
-	add.w	d4,E_U(a0)
-	move.w	(a1)+,d4
-	subq.w	#CAMERA_DV,d4
-	add.w	d4,E_V(a0)
-	move.l	a1,E_PATH(a0)
-	bra.s	.eanim
-.enorm:	move.b	(a1)+,E_DU(a0)
-	move.b	(a1)+,E_DV(a0)
-	move.l	a1,E_PATH(a0)
-	tst.w	d2
-	bne.s	.ecnt
-	moveq	#-1,d2			; count 0: keep this velocity for ever
-.ecnt:	move.w	d2,E_RUN(a0)
-.erun:	move.b	E_DU(a0),d2
-	ext.w	d2
-	add.w	d2,E_U(a0)
-	move.b	E_DV(a0),d2
-	ext.w	d2
-	subq.w	#CAMERA_DV,d2
-	add.w	d2,E_V(a0)
-	tst.w	E_RUN(a0)
-	bmi.s	.eanim
-	subq.w	#1,E_RUN(a0)
-.eanim:	tst.w	E_ARUN(a0)
-	bne.s	.earun
-.efet:	move.l	E_ANIM(a0),a1		; next animation run
-	moveq	#0,d2
-	move.b	(a1)+,d2
-	moveq	#0,d4
-	move.b	(a1)+,d4
-	tst.w	d2
-	bne.s	.easet
-	tst.w	d4
-	beq.s	.eahold
-	add.w	d4,d4			; (0, n): back n runs from this marker
-	subq.l	#2,a1
-	sub.w	d4,a1
-	move.l	a1,E_ANIM(a0)
-	bra.s	.efet
-.eahold:
-	move.w	#-1,E_ARUN(a0)		; (0, 0): hold the frame
 	bra.s	.ein
-.easet:	move.b	d4,E_FRAME(a0)
-	move.w	d2,E_ARUN(a0)
-	move.l	a1,E_ANIM(a0)
-.earun:	tst.w	E_ARUN(a0)
-	bmi.s	.ein
-	subq.w	#1,E_ARUN(a0)
+.estp:	bsr	vm_frame
 .ein:	dbra	d3,.estp
+	bsr	vm_shown		; frame field (1-based) -> set index ($FF none)
+	subq.b	#1,d0
+	move.b	d0,E_FRAME(a0)
 
 	; screen anchor X = (u+v)/16, Y = Y0 - (v-u)/32, rounded relative to the
 	; floor camera ((pos16 + floor16) / 16 - floor16 / 16): a still object keeps
@@ -510,7 +466,7 @@ logic:
 	move.w	d3,E_Y(a0)
 	; mark seen once its box is on screen; reclaim once it has left (or too old)
 	move.w	E_KIND(a0),d2
-	lsl.w	#4,d2
+	lsl.w	#KT_SHIFT,d2
 	lea	kind_table,a2
 	add.w	d2,a2
 	add.w	KT_BX(a2),d4
@@ -553,26 +509,27 @@ logic:
 	lea	ENEMY_ENTRY(a0),a0
 	dbra	d1,.efnd
 	bra.s	.wskip			; no free slot: this spawn is lost
-.espn:	move.w	2(a1),E_U(a0)
+.espn:	move.l	a0,a2			; clear the slot
+	moveq	#ENEMY_ENTRY/2-1,d2
+.eclr:	clr.w	(a2)+
+	dbra	d2,.eclr
+	move.w	2(a1),E_U(a0)
 	move.w	4(a1),E_V(a0)
 	move.w	6(a1),d2
 	move.w	d2,E_KIND(a0)
-	lsl.w	#4,d2
+	lsl.w	#KT_SHIFT,d2
 	lea	kind_table,a2
-	move.b	KT_HP+1(a2,d2.w),E_HP(a0)
-	moveq	#0,d2
-	move.w	8(a1),d2		; path stream offset
-	add.l	buffer,d2
-	add.l	#VP_PATHS,d2
-	move.l	d2,E_PATH(a0)
-	moveq	#0,d2
-	move.w	10(a1),d2		; animation stream offset
-	add.l	buffer,d2
-	add.l	#VP_ANIMS,d2
-	move.l	d2,E_ANIM(a0)
-	clr.w	E_RUN(a0)
-	clr.w	E_ARUN(a0)
-	clr.w	E_AGE(a0)
+	add.w	d2,a2
+	move.b	KT_HP+1(a2),E_HP(a0)
+	move.l	8(a1),d2		; path (ROM address, 0 none)
+	beq.s	.enop
+	add.l	vm_rombias,d2
+.enop:	move.l	d2,E_PC(a0)
+	move.l	KT_ATAB(a2),d2
+	beq.s	.enoa
+	add.l	vm_rombias,d2
+.enoa:	move.l	d2,E_ATAB(a0)
+	bsr	vm_init
 	st	E_FRAME(a0)		; nothing shown until its first frame
 	move.w	#-1000,E_X(a0)
 	move.w	#-1000,E_Y(a0)
@@ -594,7 +551,7 @@ logic:
 .ecol:	tst.w	E_ACT(a1)
 	beq	.ecnx
 	move.w	E_KIND(a1),d4
-	lsl.w	#4,d4
+	lsl.w	#KT_SHIFT,d4
 	lea	kind_table,a2
 	add.w	d4,a2
 	cmp.w	#KIND_SCENERY,KT_CLASS(a2)
@@ -645,7 +602,7 @@ logic:
 .pecl:	tst.w	E_ACT(a0)
 	beq.s	.penx
 	move.w	E_KIND(a0),d4
-	lsl.w	#4,d4
+	lsl.w	#KT_SHIFT,d4
 	lea	kind_table,a2
 	add.w	d4,a2
 	tst.w	KT_CLASS(a2)
@@ -845,7 +802,7 @@ draw:
 	cmp.b	#$FF,d2
 	beq.s	.eskp
 	move.w	E_KIND(a4),d0
-	lsl.w	#4,d0
+	lsl.w	#KT_SHIFT,d0
 	lea	kind_table,a2
 	add.w	d0,a2
 	tst.w	KT_CLASS(a2)
@@ -1587,6 +1544,102 @@ draw_floor:
 	movem.l	(sp)+,d0-d7/a0-a6
 	rts
 
+; vm_spawn_shot: hook of the scripts' shot spawns (opcode 6, animation $F5):
+; d0.w type << 8 | count, d1.w offset, d2.w distance, d3.w spread.  Preserves
+; all other registers.  (Enemy shots: not handled yet.)
+vm_spawn_shot:
+	ifd	VMTEST
+	tst.w	vmt_spawn
+	bne.s	.rts
+	move.w	d0,vmt_spawn
+.rts:
+	endc
+	rts
+
+	ifd	VMTEST
+; vm_selftest: run the VM on the cases of vmt.i and write per original frame
+; v.w u.w vel_v.w vel_u.w field.w spawn.w to VMT.OUT (tools-py/vmt_compare.py)
+vm_selftest:
+	move.w	#3,-(sp)
+	move.l	#VMT_RECORDS*12+4,-(sp)
+	move.w	#$44,-(sp)
+	trap	#1
+	addq.l	#8,sp
+	tst.l	d0
+	beq	.rts
+	move.l	d0,a5
+	move.l	d0,a4
+	move.l	$4ba.w,vmt_time
+	lea	vmt_cases,a3
+	move.w	#VMT_NCASES-1,d7
+.case:	lea	enemy_data,a0
+	move.l	a0,a2
+	moveq	#ENEMY_ENTRY/2-1,d2
+.clr:	clr.w	(a2)+
+	dbra	d2,.clr
+	move.w	(a3)+,d2
+	move.w	d2,E_KIND(a0)
+	lsl.w	#KT_SHIFT,d2
+	lea	kind_table,a2
+	add.w	d2,a2
+	move.l	(a3)+,d2
+	beq.s	.nop
+	add.l	vm_rombias,d2
+.nop:	move.l	d2,E_PC(a0)
+	move.w	(a3)+,E_U(a0)
+	move.w	(a3)+,E_V(a0)
+	move.w	(a3)+,vm_pv
+	move.w	(a3)+,vm_pu
+	move.w	(a3)+,d6
+	move.l	KT_ATAB(a2),d2
+	beq.s	.noa
+	add.l	vm_rombias,d2
+.noa:	move.l	d2,E_ATAB(a0)
+	bsr	vm_init
+	subq.w	#1,d6
+.fr:	clr.w	vmt_spawn
+	bsr	vm_frame
+	move.w	E_V(a0),(a4)+
+	move.w	E_U(a0),(a4)+
+	move.w	E_VELV(a0),(a4)+
+	move.w	E_VELU(a0),(a4)+
+	bsr	vm_shown
+	move.w	d0,(a4)+
+	move.w	vmt_spawn,(a4)+
+	dbra	d6,.fr
+	dbra	d7,.case
+	move.l	$4ba.w,d0		; 200 Hz ticks of the run, at the end
+	sub.l	vmt_time,d0
+	move.l	d0,(a4)+
+	clr.w	-(sp)			; Fcreate
+	pea	vmt_name(pc)
+	move.w	#$3C,-(sp)
+	trap	#1
+	addq.l	#8,sp
+	tst.w	d0
+	bmi.s	.rts
+	move.w	d0,d6
+	move.l	a5,-(sp)		; Fwrite
+	move.l	a4,d0
+	sub.l	a5,d0
+	move.l	d0,-(sp)
+	move.w	d6,-(sp)
+	move.w	#$40,-(sp)
+	trap	#1
+	lea	12(sp),sp
+	move.w	d6,-(sp)		; Fclose
+	move.w	#$3E,-(sp)
+	trap	#1
+	addq.l	#4,sp
+.rts:	rts
+vmt_name:	dc.b	"VMT.OUT",0
+	even
+	include	"vmt.i"
+	even
+vmt_spawn:	dc.w	0
+vmt_time:	dc.l	0
+	endc
+
 ; spawn_expl: d0=x, d1=y.  Finds a free explosion slot and sets it up.
 spawn_expl:
 	lea	expl_data,a2
@@ -1679,7 +1732,11 @@ render_ox:	ds.w	1
 render_oy:	ds.w	1
 proj_data:	ds.b	PROJ_MAX*PROJ_ENTRY	; x.w, y.w, active.w per slot
 fire_cool:	ds.w	1
-enemy_data:	ds.b	ENEMY_MAX*ENEMY_ENTRY	; see ENEMY_ENTRY
+enemy_data:	ds.b	ENEMY_MAX*ENEMY_ENTRY	; see E_* (pathvm.i)
+vm_rombias:	ds.l	1		; buffer + VP_ROM - VP_ROM_BASE: ROM address -> copy
+vm_trig:	ds.l	1		; buffer + VP_TRIG
+vm_pv:		ds.w	1		; player v, u (path tests)
+vm_pu:		ds.w	1
 ng_acc:		ds.l	1		; original-frame accumulator (1/50000 units)
 ng_frames:	ds.w	1		; original frames run by this tick (1 or 2)
 ng_count:	ds.w	1		; original frames since start (animation phase)

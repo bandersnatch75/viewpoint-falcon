@@ -45,6 +45,24 @@ repeated in `CLAUDE.md` (Architecture decisions).
   bytecode itself. Our floor scrolls (-1,+1)/3 px per tick while the original camera
   moves along v, (-0.5,+0.25) px per frame: flying enemies follow the original camera.
 
+## 2026-11-21: path interpreter ported to the 68030 (replaces the offline streams)
+- Context: with the streams, turrets did not aim at the player and player-dependent paths
+  were frozen; turret shots and the lateral camera also need the real player position.
+- Decision: option (a) of the entry above. `src/pathvm.i` runs the original object scripts
+  at runtime, one original frame at a time (behaviour/animator `$5AC0`, interpreter `$F06C`,
+  motion primitives `$F23C`, atan2 and sin/cos from the ROM tables). `VP.DAT` carries a copy
+  of the P-ROM `$020000-$03FFFF` (type scripts, bytecode, animations: 128 KB, read through
+  `vm_rombias`) and `$11026-$13493` (trigonometry); the waves give the start pc (ROM
+  address) and the kind table the animation table, behaviour and first frame. Each kind's
+  sprite set holds every frame of its graphic (set index = frame - 1: 1439 tiles, 314 KB).
+  The player (v, u) of the tests is the inverse projection of the ship anchor.
+- Validation: `VMT.PRG` (`-DVMTEST`) runs every (type, param) of stage 1 from its first
+  spawn with three player positions (102 cases x 600 frames) and writes the state per
+  frame; `tools-py/vmt_compare.py` finds it identical to `vp_paths.py`. Cost under Hatari:
+  ~780 cycles per object and original frame (~3 % of a tick with 10 enemies).
+- Still open: shot spawns (opcode 6 / `$F5`) reach `vm_spawn_shot`, which does nothing yet;
+  formation flags and stage flags read as 0; difficulty fixed at 1.
+
 ## 2026-11-21: 6 planes, opaque HUD band at the bottom
 - Context: with the stage 1 object graphics, 22 palettes (145 distinct colours) must share
   the global palette. At 5 planes (31 colours) 114 merges darkened the floor badly.
@@ -66,8 +84,8 @@ repeated in `CLAUDE.md` (Architecture decisions).
   runs (with the final cycle as a loop) and the sprite set of the frames shown; a generated
   `vpkinds.i` gives the set, collision box, class (air / ground / scenery) and hit points.
 - Not handled yet: composite types (boss $06, tank $0C, cannons $0F), the $FF formation
-  scripts, records placed with u & 3 = 1 or 3, enemy shots (path/animation spawn events),
-  turrets aiming at the player (their directional frames use the start heading).
+  scripts, records placed with u & 3 = 1 or 3, enemy shots (path/animation spawn events).
+  (Paths and animations now run at runtime: see the 68030 interpreter entry.)
 
 ## 2026-11-21: stage floor from the ROM, pre-shifted ring buffers
 - Context: the floor was a 320x144 pattern captured from MAME VRAM, redrawn every frame as

@@ -20,7 +20,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import vp_waves
 
 TRIG = 0x11494
+ATAN = 0x11036                      # $10FC6: ratio table; base angles at ATAN - 16
 CAMERA_DV = 8                       # a6+$CF0 = $8000: 0.5 px per frame along v
+DIFFICULTY = 1                      # a6+$A during stage 1 (measured in MAME)
 
 
 def s8(b):
@@ -66,6 +68,7 @@ class Obj:
         self.events = []
         self.frame = 0
         self.c68 = 0
+        self.stack = []             # gosub return addresses (+$6E, depth +$6C)
         self.beh = None             # set by init_script
         self.anim_tab = 0
         self.anim_ptr = 0
@@ -73,6 +76,7 @@ class Obj:
         self.rate = 0
         self.count28 = 0
         self.field = 0              # displayed frame field (1-based, 0 = none)
+        self.flags0 = 0             # object flags (+$0): bit 0 = animation ended
         self.dir_frame = None       # directional animation entry (negative frame)
 
     # -- animation ($5AC0) and behaviours ($E51A / $E54C) --
@@ -90,9 +94,10 @@ class Obj:
     def set_anim(self, idx):
         if idx >= 0:
             a = self.anim_tab + 2 * idx
-            self.anim_ptr = a + self.w(a)
+            self.anim_ptr = a + s16(self.w(a))      # adda.w: signed offset
             self.timer = self.rate = 1
             self.dir_frame = None
+            self.flags0 &= 0xDE
         else:
             self.dir_frame = idx
 
@@ -110,6 +115,7 @@ class Obj:
             op, nn = w >> 8, w & 0xFF
             if w == 0xF000:
                 self.rate = 0
+                self.flags0 |= 1
                 return True, 0, -0x8000
             if op == 0xF1:
                 a = a + 2 + s16(self.w(a + 2))
@@ -194,7 +200,7 @@ class Obj:
         """0-based graphic frame displayed now, or -1."""
         if self.dir_frame is not None:
             a = self.anim_tab + 2 * self.dir_frame
-            a = a + self.w(a)
+            a = a + s16(self.w(a))
             a += ((self.angle >> 8) & 0xF8) >> 2
             return self.b(a + 1) - 1
         return self.field - 1
@@ -205,6 +211,39 @@ class Obj:
 
     def w(self, a):
         return struct.unpack_from(">H", self.p, a)[0]
+
+    def atan2(self, dv, du):
+        """$10FC6: angle byte of the vector (dv, du); angle 0 = +v, $40 = +u."""
+        d3 = 0
+        d1, d2 = s16(dv), s16(du)
+        if d1 < 0:
+            d3 |= 2
+            d1 = -d1
+        if d2 < 0:
+            d3 |= 4
+            d2 = -d2
+        d1 &= 0xFFFF
+        d2 &= 0xFFFF
+        if d2 >= d1:
+            if d2 == d1:
+                idx = 0x400
+            else:
+                d3 |= 8
+                d1, d2 = d2, d1
+                idx = None
+        else:
+            idx = None
+        if idx is None:
+            q = ((d2 << 16) // d1) if d1 else 0x10000
+            if q > 0xFFFF:
+                idx = 0x400
+            else:
+                q += 0x40
+                idx = 0x400 if q > 0xFFFF else ((q & 0xFF80) >> 6)
+        t = s16(self.w(ATAN + idx))
+        base = s16(self.w(ATAN - 16 + d3))
+        d0 = (base - t) if base < 0 else (base + t)
+        return ((d0 & 0xFFF) >> 4) & 0xFF
 
     def sincos(self, ang):
         """$11438: (sin, cos) x 256 of the angle byte."""
@@ -272,9 +311,9 @@ class Obj:
             vals = [s16(self.w(a + 2 + i * 2)) for i in range(4)]
             a += 10
             if m & 1:
-                vals[0], vals[2] = -vals[0], -vals[2]
+                vals[0], vals[2] = s16(-vals[0]), s16(-vals[2])
             if m & 2:
-                vals[1], vals[3] = -vals[1], -vals[3]
+                vals[1], vals[3] = s16(-vals[1]), s16(-vals[3])
             for i, attr in enumerate(("vel_v", "vel_u", "acc_v", "acc_u")):
                 if vals[i] != -0x8000:
                     setattr(self, attr, vals[i])
@@ -409,10 +448,28 @@ class Obj:
             return abs(pv - self.v) <= w(), a + 2
         if n == 7:
             return abs(pu - self.u) <= w(), a + 2
+        if n == 8:                          # player within distance w
+            r = w()
+            d = (pv - self.v) ** 2 + (pu - self.u) ** 2
+            return d <= r * r, a + 2
+        if n in (9, 10):                    # near the side limits of the floor (default
+            lo, hi = -0x600, 0x700          # bounds; the per-row table a6+$A7E is not used)
+            lim = w()
+            if n == 10 and self.vel_u:
+                if self.vel_u > 0:
+                    return hi - self.u <= lim, a + 2
+                return self.u - lo <= -lim, a + 2
+            if self.u >= 0 and hi - self.u <= lim:
+                return True, a + 2
+            return self.u - lo <= lim, a + 2
+        if n == 11:
+            return True, a
+        if n in (12, 13):
+            return False, a
         if n == 0x0E:                       # timer +$69 (prm 0) or +$6A elapsed
             return (self.t69 == 0) if prm == 0 else (self.t6a == 0), a
         if n == 0x0F:                       # difficulty >= prm
-            return 0 >= prm, a
+            return DIFFICULTY >= prm, a
         if n == 0x10:
             return True, a
         if n == 0x11:                       # object event flags (hit...): none here
@@ -429,7 +486,8 @@ class Obj:
             return False, a + 2             # no stage flag set here
         raise PathError(f"test {n:#x} at ${a - 2:06X}")
 
-    TEST_EXTRA = {0: 2, 1: 2, 2: 2, 3: 2, 4: 2, 5: 0, 6: 2, 7: 2, 0x0E: 0, 0x0F: 0,
+    TEST_EXTRA = {0: 2, 1: 2, 2: 2, 3: 2, 4: 2, 5: 0, 6: 2, 7: 2, 8: 2, 9: 2, 10: 2,
+                  11: 0, 12: 0, 13: 0, 0x0E: 0, 0x0F: 0,
                   0x10: 0, 0x11: 0, 0x12: 2, 0x13: 2, 0x14: 2, 0x16: 2, 0x17: 2}
 
     def insn_len(self, a):
@@ -441,7 +499,8 @@ class Obj:
             return None if extra is None else 4 + extra
         if op == 0:
             return {0: 2, 1: 8, 2: 8, 3: 12, 4: 12, 5: 14, 6: 14}.get(self.b(a + 1))
-        return {1: 2, 2: 2, 3: 4, 5: 2, 6: 10, 7: 2, 0x19: 2, 0x24: 2, 0x26: 2, 0x27: 3,
+        return {1: 2, 2: 2, 3: 4, 5: 2, 6: 10, 7: 2, 0x19: 2, 0x20: 4, 0x21: 4, 0x22: 1,
+                0x24: 2, 0x26: 2, 0x27: 4,
                 0x28: 2, 0x29: 2, 0x2A: 2, 0x2B: 2, 0x2C: 2, 0x2D: 4, 0x2E: 4,
                 0x2F: 2, 0x30: 6, 0x31: 2, 0x32: 4}.get(op)
 
@@ -516,6 +575,18 @@ class Obj:
                     self.mirror &= 0xF8
                 else:
                     self.mirror ^= d1
+            elif op == 0x20:                # goto
+                a = a + 1 + s16(self.w(a + 1))
+            elif op == 0x21:                # gosub (3 levels, +$6C/+$6E)
+                off = s16(self.w(a + 1))
+                if len(self.stack) >= 3:
+                    raise PathError(f"gosub overflow at ${a - 1:06X}")
+                self.stack.append(a + 3)
+                a = a + 1 + off
+            elif op == 0x22:                # return
+                if not self.stack:
+                    raise PathError(f"return underflow at ${a - 1:06X}")
+                a = self.stack.pop()
             elif op == 0x24:                # wait +$68 frames (set by opcode 1)
                 c = self.c68
                 if c == 0:
@@ -531,13 +602,16 @@ class Obj:
             elif op == 0x26:
                 self.set_anim(s8(self.b(a)))
                 a += 1
-            elif op == 0x27:
-                return self.step()          # wait on object flags: never true here
+            elif op == 0x27:                # wait until object flags & m == v (low nibble)
+                m, v = self.b(a + 1), self.b(a + 2)
+                if (self.flags0 & m & 15) == (v & 15):
+                    a += 3
+                else:
+                    return self.step()
             elif op == 0x28:
                 lim = self.b(a)
                 a += 1
-                dv, du = self.player_v - self.v, self.player_u - self.u
-                want = round(math.atan2(du, dv) * 128 / math.pi) & 0xFF
+                want = self.atan2(self.player_v - self.v, self.player_u - self.u)
                 cur = self.angle >> 8
                 if lim == 0:
                     cur = want
@@ -573,7 +647,8 @@ class Obj:
                 self.vars[s8(self.b(a)) & 7] = self.b(a + 2)
                 a += 3
             elif op == 0x2E:
-                self.vars[s8(self.b(a)) & 7] += self.w(a + 1) & 0xFF
+                v = s8(self.b(a)) & 7
+                self.vars[v] = (self.vars[v] + self.w(a + 1)) & 0xFF
                 a += 3
             elif op == 0x2F:
                 a += 1
@@ -601,18 +676,34 @@ def path_addr(p, typ, param):
     return path
 
 
-def simulate(p, typ, param, frames, player_vu=(1328, 1232), with_frames=False):
-    """[(v, u, vel_v, vel_u[, frame])] per frame after its update, spawn at (0, 0)."""
+def make_object(p, typ, param, player_vu=(1296, 1264), start=(0, 0)):
+    """Object of type typ (path param), as spawned at camera-relative (u, v)."""
     s = vp_waves.type_script(p, typ)
     has_path = p[s + 6] or (struct.unpack_from(">I", p, s + 12)[0] & 0xFFFFFF) != 0xFFFFFF
     o = Obj(p, path_addr(p, typ, param) if has_path else 0, player_vu)
+    o.has_path = has_path
+    o.u, o.v = start
     o.init_script(s)
+    return o
+
+
+def frame_step(o, drift=True):
+    """One original frame: behaviour, path, then the camera motion."""
+    o.beh_update()
+    if o.has_path:
+        o.tick()
+    if drift:
+        o.v -= CAMERA_DV
+
+
+def simulate(p, typ, param, frames, player_vu=(1328, 1232), with_frames=False,
+             start=(0, 0), drift=False):
+    """[(v, u, vel_v, vel_u[, frame])] per frame after its update."""
+    o = make_object(p, typ, param, player_vu, start)
     out = []
     for f in range(frames):
         o.frame = f
-        o.beh_update()
-        if has_path:
-            o.tick()
+        frame_step(o, drift)
         rec = (o.v, o.u, o.vel_v, o.vel_u)
         out.append(rec + (o.shown_frame(),) if with_frames else rec)
     return out, o.events
