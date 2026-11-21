@@ -452,6 +452,12 @@ record (u, v) gives u = 2(u & ~7) - lateral camera (a6+$A1C), v = 16 v (turret a
 1856: record u=768 v=320 -> u=2341 with $A1C=-805, v=5120). Record v ~320-384
 places flying enemies just past the top/right edges.
 
+Map objects (record u & 3 = 2: scenery, ramps, some turrets; u ~ 7000-14000, v ~
+1600-3600) are placed in world coordinates: world v = 2(u & ~7) + 8v + 8, world u =
+-2(u & ~7) + 8v; camera-relative v = world v - a6+$A1A (16 x camera), u = world u -
+a6+$A1C (checked on 7 spawns of the demo to +-10). They appear ~520 px to the right and
+scroll in with the floor. u & 3 = 1 (two cogs of stage 1, v = 3608) is not decoded.
+
 MAME tooling: `mame viewpoin -rompath emu/mame/roms -video none -sound none
 -nothrottle -autoboot_script X.lua`; the attract demo plays stage 1 from section 1
 (camera 1464) at frames ~1700-4500. Work RAM a6 = $108000.
@@ -466,8 +472,12 @@ where it depends on the player).
 - byte >= $80: test `op & $3F` (table `$F7DC`), bit 6 = negate, then a parameter
   byte, test-specific bytes, an offset word: true -> jump (offset 0: continue),
   false -> continue (offset 0: skip the next instruction). `$FF` = goto.
-  Test 4: player.u + w <= obj.u (w = word). Test $16: compare formation flag
-  a6+$5AB0[idx] (2 more bytes).
+  Tests (extra bytes): 0/1 |vel v| / |vel u| >= w (2), 2 vel^2 >= b^2 (2), 3 player.v
+  + w - obj.v <= 0 (2), 4 player.u + w <= obj.u (2), 5 sign of a cross product with the
+  player (0), 6/7 |player.v/u - obj| <= w (2), $0E timer +$69 (param 0) or +$6A elapsed
+  (0), $0F difficulty >= param (0), $10 a6+$5 != 3 (0), $11 object event flags & param,
+  cleared when read (0), $12 a6+$5AAA & b == b2 (2), $13/$14 object variable +$76[param]
+  == / < b (2), $16 formation flag a6+$5AB0[idx] compare (2), $17 stage flags a6+$5B30 (2).
 - `00 cmd params`: wait for the current motion to end (+$52 counts down), then start
   primitive `cmd` (`$FA82` table); `00 00` = stop reading, keep the motion for ever.
   1: linear `dur dv du`; 2: acceleration `dur av au` (velocity clamped to +-$40);
@@ -477,13 +487,19 @@ where it depends on the player).
   absolute and mirrored by +$75); 5/6: arc `radius length angle speed rampstep
   ramptarget` (angle += speed x ($28BE6/radius) / 256 per frame until length/16
   angle units are done; 6 moves along the heading, 5 around a centre).
-- Others: $01 set +$68 (yields), $02 set +$69, $03 set +$6A, $05 sound, $06 spawn
+- Others: $01 set +$68 (yields), $24 wait +$68 frames, $02 set +$69, $03 set +$6A, $05 sound, $06 spawn
   (4 words, `$EA0A`: shots...), $19 mirror (+$75 ^= b), $26 animation, $27 wait for
   object flags, $28 turn towards the player (max step b), $29 end motion, $2A yield,
   $2B flag +$1 bit 0, $2C wait end of motion, $2D/$2E object variables, $30 event
   script (+$4E), $31 stop, $32 formation flag op.
 - Trigonometry (`$11438`): (sin, cos) x 256 of the angle byte, quarter-wave table
   at `$11494` (4096 = 1.0).
+
+Behaviours (+$1B, init table `$E51A`, frame update `$E54C`): 0 nothing; 1 animation
+from +$1C itself; 6 animation (+$1C[sub]) whose `$F2` moves are added to v/u; $0A
+animation where a negative frame selects a 32-direction table by heading (+$54 >> 3),
+and commands $8xxx set/clear flags or set the heading. `vp_paths.py` runs the behaviour,
+then the path, each frame.
 
 Animation scripts (+$22, stepper `$5AC0`): `dur | flag<<8` + frame word, or commands
 `$F000` end, `$F1` jump, `$F2nn` move (v += hi x 16, u += lo x 16, wait nn), `$F3/$F4`

@@ -586,58 +586,193 @@ def rom_frame_count(p_rom, gid):
 
 
 # Stage spawn table -> Falcon wave list (see docs/analysis.md, "Stage spawn tables")
-WAVE_KINDS = {0x03: 0, 0x0A: 1}     # type -> enemy kind (0 = red-eye disc, 1 = saucer)
+# Enemy kinds: stage 1 types handled (order = kind number).  Composite types
+# (boss $06, tank $0C, cannons $0F), the $FF formation scripts and records
+# placed with u & 3 = 1 or 3 are not handled yet.
+KIND_TYPES = [0x03, 0x0A, 0x11, 0x13, 0x24, 0x0B, 0x04, 0x08, 0x2C, 0x2D, 0x2E,
+              0x36, 0x37, 0x4E, 0x4F]
+KIND_AIR, KIND_GROUND, KIND_SCENERY = 0, 1, 2   # draw order / collision class
 SCROLL_START = 160                  # a6+$A12 at stage start (stage index > 0)
 SCROLL_SPEED = 0.5                  # units per original frame (a6+$CF0 = $8000)
 NG_HZ = 59.185
-PATH_FRAMES = 1500                  # simulated original frames per path (~25 s)
+PATH_FRAMES = 1500                  # simulated original frames per object (~25 s)
 PLAYER_VU = (1296, 1264)            # player (v, u) assumed by path tests: ship centre
 NG_SCREEN_Y0 = 181                  # object anchor y = 181 - (v-u)/32 (measured in MAME)
+HUD_RESERVED = 2                    # palette entries kept for the HUD band
+HUD_FG_RGB = (232, 232, 232)
+HUD_BG_RGB = (16, 16, 24)
 
 
 def stage_waves(p_rom, stage):
     """(tick, u0, v0, kind, type, param) per spawn, sorted by tick.
 
     Timing comes from the record pos (scroll counter at constant speed).
-    Spawn position as the original sets it ($E0A6, measured in MAME):
-    u = 2u, v = 16v in 1/16 pixel, relative to the camera (lateral camera 0).
+    Spawn position, in 1/16 pixel relative to the camera (lateral camera 0),
+    as measured in MAME: u & 3 = 0: u = 2u, v = 16v; u & 3 = 2 (map objects):
+    world v = 2u + 8v + 8, world u = -2u + 8v, minus the camera (16 pos).
     """
     import vp_waves
     _, _, recs = vp_waves.stage_records(p_rom, stage)
     out = []
     for r in recs:
-        kind = WAVE_KINDS.get(r["type"])
-        if kind is None or r["flags"] & 0x00F3:
+        if r["type"] not in KIND_TYPES or r["flags"] & 0x00F3:
+            continue
+        mode, u = r["u"] & 3, r["u"] & ~7
+        if mode == 0:
+            u0, v0 = 2 * u, 16 * r["v"]
+        elif mode == 2:
+            u0, v0 = -2 * u + 8 * r["v"], 2 * u + 8 * r["v"] + 8 - 16 * r["pos"]
+        else:
             continue
         frames = (r["pos"] - SCROLL_START) / SCROLL_SPEED
         tick = max(0, round(frames / NG_HZ * 50))
-        out.append((tick, 2 * (r["u"] & ~7), 16 * r["v"], kind, r["type"], r["param"]))
+        out.append((tick, u0, v0, KIND_TYPES.index(r["type"]), r["type"], r["param"]))
     out.sort(key=lambda w: w[0])
     return out
 
 
-def path_stream(p_rom, typ, param):
-    """Run-length (count, du, dv) per original frame; count 0 = forever."""
+def simulate_object(p_rom, typ, param):
+    """Per original frame: (du, dv, shown frame or -1), from vp_paths."""
     import vp_paths
-    out, _ = vp_paths.simulate(p_rom, typ, param, PATH_FRAMES, PLAYER_VU)
+    out, _ = vp_paths.simulate(p_rom, typ, param, PATH_FRAMES, PLAYER_VU, with_frames=True)
     prev = (0, 0)
-    deltas = []
-    for v, u, _, _ in out:
+    res = []
+    for v, u, _, _, f in out:
         d = (u - prev[1], v - prev[0])
-        assert -128 <= d[0] < 128 and -128 <= d[1] < 128, f"path {typ:#x}/{param:#x}: delta {d}"
-        deltas.append(d)
+        res.append((d[0], d[1], f))
         prev = (v, u)
+    return res
+
+
+PATH_JUMP = 0xFF                    # path run count: one frame moved by du.w dv.w
+
+
+def path_stream(sim):
+    """Run-length (count, du, dv) per original frame; count 0 = forever.
+
+    A move that does not fit in a byte is (PATH_JUMP, 0, 0, du.w, dv.w).
+    """
     runs = []
-    for d in deltas:
-        if runs and tuple(runs[-1][1:]) == d and runs[-1][0] < 255:
+    for du, dv, _ in sim:
+        if not (-128 <= du < 128 and -128 <= dv < 128):
+            runs.append([PATH_JUMP, du, dv])
+        elif runs and runs[-1][0] < PATH_JUMP - 1 and runs[-1][1] == du and runs[-1][2] == dv:
             runs[-1][0] += 1
         else:
-            runs.append([1, *d])
+            runs.append([1, du, dv])
+    if runs[-1][0] == PATH_JUMP:
+        runs.append([1, 0, 0])
     runs[-1][0] = 0                     # last velocity is kept for ever
     data = bytearray()
     for c, du, dv in runs:
-        data += struct.pack(">Bbb", c, du, dv)
+        if c == PATH_JUMP:
+            data += struct.pack(">BBBhh", c, 0, 0, du, dv)
+        else:
+            data += struct.pack(">Bbb", c, du, dv)
     return data
+
+
+def anim_stream(frames):
+    """Run-length (count, frame) per original frame, ending in a loop.
+
+    frames: set indices ($FF = nothing shown).  The final cycle is found
+    (period up to 128) and replayed: entry (0, n) jumps back n entries,
+    (0, 0) holds the last frame for ever.
+    """
+    def runs_of(seq):
+        r = []
+        for f in seq:
+            if r and r[-1][1] == f and r[-1][0] < 255:
+                r[-1][0] += 1
+            else:
+                r.append([1, f])
+        return r
+    n = len(frames)
+    best = None
+    for period in range(1, 129):
+        start = n - period
+        while start - 1 >= 0 and frames[start - 1] == frames[start - 1 + period]:
+            start -= 1
+        if start + 2 * period <= n and (best is None or start + period < best[0] + best[1]):
+            best = (start, period)
+    data = bytearray()
+    if best is None or best[1] == 1:
+        stop = best[0] + 1 if best else n
+        runs = runs_of(frames[:stop])
+        for c, f in runs:
+            data += struct.pack(">BB", c, f)
+        data += struct.pack(">BB", 0, 0)
+        return data
+    start, period = best
+    head, loop = runs_of(frames[:start]), runs_of(frames[start:start + period])
+    for c, f in head + loop:
+        data += struct.pack(">BB", c, f)
+    data += struct.pack(">BB", 0, len(loop))
+    return data
+
+
+def frame_tiles(p_rom, gid, frame, pal_of, depth=0):
+    """[(x, y, tile, palette words)] of a graphic frame, relative to its anchor.
+
+    Handles tile frames (kinds 0/4), kind 8 (parts of other frames) and
+    compound graphics (top byte 4: parts dy, dx, gid:frame (1-based), attr).
+    """
+    L = lambda a: struct.unpack_from(">I", p_rom, a)[0]
+    W = lambda a: struct.unpack_from(">H", p_rom, a)[0]
+    sw = lambda a: struct.unpack_from(">h", p_rom, a)[0]
+    s8 = lambda b: b - 256 if b & 0x80 else b
+    raw = L(L(0x40000) + s8(gid) * 4)
+    e = raw & 0xFFFFFF
+    a = e + 2 + 2 * frame + W(e + 2 + 2 * frame)
+    out = []
+    if raw >> 24 == 4:
+        count = W(L(e - 4) & 0xFFFFFF)
+        for k in range(count):
+            dy, dx, gf = sw(a + k * 8), sw(a + k * 8 + 2), W(a + k * 8 + 4)
+            if gf & 0xFF == 0 or abs(dy) > 0x800:
+                continue                # hidden part
+            for x, y, t, pal in frame_tiles(p_rom, gf >> 8, (gf & 0xFF) - 1, pal_of, depth + 1):
+                out.append((x + (dx >> 4), y - (dy >> 4), t, pal))
+        return out
+    kind = W(a)
+    if kind in (0, 4):
+        cols, rows = W(a + 2), W(a + 4)
+        ax, ay = sw(a + 10) >> 4, sw(a + 12) >> 4
+        pal = pal_of(gid)
+        for i in range(cols * rows):
+            t = W(a + 14 + i * 2)
+            if t:
+                c, r = divmod(i, rows)
+                out.append((c * 16 - ax, r * 16 - ay, t, pal))
+        return out
+    if kind == 8 and depth < 4:
+        for k in range(W(a + 2)):
+            q = a + 4 + k * 8
+            dy, dx, gf = sw(q) >> 4, sw(q + 2) >> 4, W(q + 4)
+            for x, y, t, pal in frame_tiles(p_rom, gf >> 8, gf & 0xFF, pal_of, depth + 1):
+                out.append((x + dx, y + dy, t, pal))
+        return out
+    raise ValueError(f"gid {gid:#x} frame {frame}: kind {kind}")
+
+
+def rom_palette(p_rom, gid):
+    L = lambda a: struct.unpack_from(">I", p_rom, a)[0]
+    W = lambda a: struct.unpack_from(">H", p_rom, a)[0]
+    s8 = lambda b: b - 256 if b & 0x80 else b
+    e = L(L(0x7A008) + s8(gid) * 4)
+    if e == 0xFFFFFFFF:
+        return None
+    return tuple(W((e & 0xFFFFFF) + 2 + i * 2) for i in range(16))
+
+
+def kind_info(p_rom, typ):
+    """Graphic id, collision class and hit points of an object type."""
+    import vp_waves
+    s = vp_waves.type_script(p_rom, typ)
+    assert p_rom[s] == 0, f"type {typ:#x}: composite script"
+    flags = p_rom[s + 7]
+    cls = KIND_SCENERY if flags & 2 else KIND_GROUND if flags & 1 else KIND_AIR
+    return p_rom[s + 1], cls, max(1, p_rom[s + 3])
 
 
 def main_render():
@@ -741,12 +876,33 @@ def main_render():
     SPRITE_SETS = [                 # name, graphic id, frames (0-based)
         ("SHIP", 0x01, range(15)),      # tilt: 0-2 / 12-14 full, 6-8 level (engine cycle)
         ("SHOT", 0x05, range(8)),       # 0-1 in flight, 2-7 impact
-        ("DISC", 0x0B, range(12)),      # spin
-        ("SAUCER", 0x0C, range(6)),     # spin
         ("EXPL", 0x4E, range(12)),      # small explosion
     ]
-    sets = {name: (gid, [rom_graphic(p_rom, gid, f) for f in frames])
-            for name, gid, frames in SPRITE_SETS}
+    pal_cache = {}
+    def pal_of(gid):
+        if gid not in pal_cache:
+            pal_cache[gid] = rom_palette(p_rom, gid)
+        return pal_cache[gid]
+    # sets: name -> (label, [frame tiles [(x, y, tile, palette)]], anchor of frame 0)
+    sets = {}
+    for name, gid, frames in SPRITE_SETS:
+        sets[name] = (f"graphic {gid:#04x}", [frame_tiles(p_rom, gid, f, pal_of) for f in frames],
+                      rom_graphic(p_rom, gid, frames[0])[3])
+
+    # Enemy kinds: simulate every (type, param) of the stage, keep the frames shown
+    waves = stage_waves(p_rom, 1)
+    print(f"Stage 1 waves: {len(waves)} spawns, last at tick {waves[-1][0]}")
+    sims = {}
+    for w in waves:
+        if (w[4], w[5]) not in sims:
+            sims[(w[4], w[5])] = simulate_object(p_rom, w[4], w[5])
+    kinds = []                      # (type, gid, class, hp, frames used)
+    for k, typ in enumerate(KIND_TYPES):
+        gid, cls, hp = kind_info(p_rom, typ)
+        used = sorted({f for (t, _), sim in sims.items() if t == typ for _, _, f in sim if f >= 0})
+        kinds.append((typ, gid, cls, hp, used))
+        sets[f"K{k}"] = (f"type {typ:#04x} graphic {gid:#04x}",
+                         [frame_tiles(p_rom, gid, f, pal_of) for f in used], (0, 0))
 
     # Assign palette slots (0-based, deduplicated by color data)
     ng_pal_key = {}
@@ -765,18 +921,18 @@ def main_render():
             key_to_slot[key] = slot
             slot_rgb.append([ng_to_rgb(w) for w in key])
         pal_slot[p] = key_to_slot[key]
-    set_slot = {}
-    for name, (gid, frames) in sets.items():
-        key = tuple(frames[0][4])
-        if key not in key_to_slot:
-            key_to_slot[key] = len(key_to_slot)
-            slot_rgb.append([ng_to_rgb(w) for w in key])
-        set_slot[name] = key_to_slot[key]
+    for name, (_, frames, _) in sets.items():
+        for tiles in frames:
+            for _, _, _, key in tiles:
+                if key is not None and key not in key_to_slot:
+                    key_to_slot[key] = len(key_to_slot)
+                    slot_rgb.append([ng_to_rgb(w) for w in key])
     n_slots = len(key_to_slot)
     print(f"Palette slots: {n_slots} (from {len(used_pals)} floor palettes + sprite sets)")
 
     # Build Falcon palette and color remapping
-    max_colors = (1 << n_planes) - 1  # non-zero indices available
+    # non-zero indices available to the game; the top two belong to the HUD band
+    max_colors = (1 << n_planes) - 1 - HUD_RESERVED
     if n_slots * 15 <= max_colors:
         # Enough room for slot*16 layout (8-plane path)
         rgb256 = [BG_COLOR] * 256
@@ -832,6 +988,11 @@ def main_render():
             rgb256[idx] = rgb
         print(f"Global palette: {next_idx - 1} unique colors "
               f"(max {max_colors} for {n_planes} planes)")
+    # HUD band colours: reserved entries at the top of the palette
+    hud_color = max_colors + 2
+    hud_bg = max_colors + 1
+    rgb256[hud_color] = HUD_FG_RGB
+    rgb256[hud_bg] = HUD_BG_RGB
     videl_pal = videl_palette(rgb256)
 
     # --- Build tile bank ---
@@ -903,31 +1064,33 @@ def main_render():
 
     # Sprite sets: per frame, tiles relative to the frame anchor
     set_lists = {}
-    for name, (gid, frames) in sets.items():
-        lists = []
-        for cols, rows, tiles, (ax, ay), _ in frames:
-            cmds = []
-            for i, t in enumerate(tiles):
-                if t:
-                    c, r = divmod(i, rows)
-                    cmds.append((c * 16 - ax, r * 16 - ay, add_tile(t, set_slot[name], 0, 0)))
-            lists.append(cmds)
+    for name, (label, frames, _) in sets.items():
+        lists = [[(x, y, add_tile(t, key_to_slot.get(pal, 0), 0, 0)) for x, y, t, pal in tiles]
+                 for tiles in frames]
         set_lists[name] = lists
-        print(f"{name}: graphic {gid:#04x}, {len(lists)} frames, "
-              f"{sum(len(c) for c in lists)} tiles")
+        print(f"{name}: {label}, {len(lists)} frames, {sum(len(c) for c in lists)} tiles")
 
-    waves = stage_waves(p_rom, 1)
-    print(f"Stage 1 waves: {len(waves)} spawns, last at tick {waves[-1][0]}")
+    # Streams per (type, param): velocity runs and animation runs (set indices)
+    path_off, anim_off = {}, {}
+    path_data, anim_data = bytearray(), bytearray()
+    for (typ, param), sim in sims.items():
+        used = kinds[KIND_TYPES.index(typ)][4]
+        path_off[(typ, param)] = len(path_data)
+        path_data += path_stream(sim)
+        anim_off[(typ, param)] = len(anim_data)
+        anim_data += anim_stream([used.index(f) if f >= 0 else 0xFF for _, _, f in sim])
+    print(f"Paths: {len(path_off)} streams, {len(path_data)} bytes; "
+          f"animations {len(anim_data)} bytes")
 
-    # Paths: one run-length velocity stream per (type, param) used
-    path_off = {}
-    path_data = bytearray()
-    for w in waves:
-        key = (w[4], w[5])
-        if key not in path_off:
-            path_off[key] = len(path_data)
-            path_data += path_stream(p_rom, *key)
-    print(f"Paths: {len(path_off)} streams, {len(path_data)} bytes")
+    # Collision box per kind: first shown frame, the top 2/3 for air objects
+    kind_boxes = []
+    for k, (typ, gid, cls, hp, used) in enumerate(kinds):
+        tiles = sets[f"K{k}"][1][0]
+        x0 = min(x for x, _, _, _ in tiles); x1 = max(x for x, _, _, _ in tiles) + 16
+        y0 = min(y for _, y, _, _ in tiles); y1 = max(y for _, y, _, _ in tiles) + 16
+        if cls == KIND_AIR:
+            y1 = y0 + (y1 - y0) * 2 // 3
+        kind_boxes.append((x0 + 2, y0 + 2, x1 - x0 - 4, y1 - y0 - 4))
 
     n_bank = len(tile_bank_map)
     n_cmds = len(bg_cmds)
@@ -962,7 +1125,8 @@ def main_render():
 
     wv_data = bytearray()
     for tick, u0, v0, kind, typ, param in waves:
-        wv_data += struct.pack(">HhhHH", tick, u0, v0, kind, path_off[(typ, param)])
+        wv_data += struct.pack(">HhhHHH", tick, u0, v0, kind, path_off[(typ, param)],
+                               anim_off[(typ, param)])
     wv_data += struct.pack(">H", 0x7FFF)
 
     # --- Write output ---
@@ -976,6 +1140,7 @@ def main_render():
         off += len(set_data[name])
     wv_offset = off
     pa_offset = wv_offset + len(wv_data)
+    an_offset = pa_offset + len(path_data)
     tile_bytes = tile_row_bytes * 16
 
     raw_path = os.path.join(DATA, "vp.bin")
@@ -987,6 +1152,7 @@ def main_render():
             f.write(set_data[name])
         f.write(wv_data)
         f.write(path_data)
+        f.write(anim_data)
     raw_size = os.path.getsize(raw_path)
     print(f"Raw: {raw_size} bytes")
 
@@ -1016,23 +1182,36 @@ def main_render():
         f.write(f"VP_PL_OY\tequ\t{pl_oy}\t\t; player origin Y\n")
         f.write(f"VP_CMDS\t\tequ\t{bg_offset}\t\t; (compat) first command list\n")
         f.write(f"VP_NCMDS\tequ\t{n_cmds}\t\t; total tile draws\n")
-        for name, (gid, frames) in sets.items():
-            ax, ay = frames[0][3]
-            f.write(f"VP_{name}\t\tequ\t{set_offset[name]}\t\t; graphic {gid:#04x}: "
+        for name, (label, frames, (ax, ay)) in sets.items():
+            f.write(f"VP_{name}\t\tequ\t{set_offset[name]}\t\t; {label}: "
                     f"frame offsets.w then lists\n")
             f.write(f"VP_{name}_FRAMES\tequ\t{len(frames)}\n")
-            f.write(f"VP_{name}_AX\tequ\t{ax}\t\t; anchor in frame 0\n")
-            f.write(f"VP_{name}_AY\tequ\t{ay}\n")
+            if not name.startswith("K"):
+                f.write(f"VP_{name}_AX\tequ\t{ax}\t\t; anchor in frame 0\n")
+                f.write(f"VP_{name}_AY\tequ\t{ay}\n")
+        f.write(f"VP_NKINDS\tequ\t{len(kinds)}\n")
+        f.write(f"VP_ANIMS\tequ\t{an_offset}\t\t; animation streams: count.b frame.b\n")
         f.write(f"VP_PATHS\tequ\t{pa_offset}\t\t; path streams: count.b du.b dv.b\n")
-        f.write(f"VP_WAVES\tequ\t{wv_offset}\t\t; stage 1 waves: tick.w u.w v.w kind.w path.w\n")
+        f.write(f"VP_WAVES\tequ\t{wv_offset}\t\t; stage 1 waves: tick.w u.w v.w kind.w path.w anim.w\n")
         f.write(f"VP_NWAVES\tequ\t{len(waves)}\t\t; spawns in stage 1\n")
         f.write(f"VP_WAVE_LAST\tequ\t{waves[-1][0]}\t\t; tick of the last spawn\n")
+        f.write(f"VP_HUD_COLOR\tequ\t{hud_color}\t\t; HUD band: text colour (reserved entry)\n")
+        f.write(f"VP_HUD_BG\tequ\t{hud_bg}\t\t; HUD band: background colour (reserved entry)\n")
         f.write(f"VP_SCREEN_Y0\tequ\t{NG_SCREEN_Y0 - Y_CROP}\t\t; anchor Y = Y0 - (v-u)/32\n")
         f.write(f"VP_BG_PX\tequ\t320\t\t; background X repeat period\n")
         f.write(f"VP_BG_PY\tequ\t144\t\t; background Y repeat period\n")
         f.write(f"VP_NPALS\tequ\t1\n")
         f.write(f"VP_PAGES\tequ\t1\n")
         f.write(f"RENDER_MODE\tequ\t1\n")
+
+    with open(os.path.join(DATA, "vpkinds.i"), "w") as f:
+        f.write("; generated by tools-py/make_vp.py --render: do not edit\n")
+        f.write("; per kind: set offset.l, box x.w y.w w.w h.w (from the anchor),"
+                " class.w (0 air, 1 ground, 2 scenery), hit points.w\n")
+        f.write("kind_table:\n")
+        for k, ((typ, gid, cls, hp, used), box) in enumerate(zip(kinds, kind_boxes)):
+            f.write(f"\tdc.l\tVP_K{k}\t\t\t; type {typ:#04x}\n")
+            f.write(f"\tdc.w\t{box[0]},{box[1]},{box[2]},{box[3]},{cls},{hp}\n")
 
     print(f"VP.DAT: {os.path.getsize(dat_path)} bytes (compressed)")
     print("Done.")

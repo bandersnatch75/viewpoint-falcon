@@ -44,3 +44,27 @@ repeated in `CLAUDE.md` (Architecture decisions).
   demo). (a) remains possible later; the stream format would then be replaced by the
   bytecode itself. Our floor scrolls (-1,+1)/3 px per tick while the original camera
   moves along v, (-0.5,+0.25) px per frame: flying enemies follow the original camera.
+
+## 2026-11-21: 6 planes, opaque HUD band at the bottom
+- Context: with the stage 1 object graphics, 22 palettes (145 distinct colours) must share
+  the global palette. At 5 planes (31 colours) 114 merges darkened the floor badly.
+- Measures (`scripts/bench.sh`, background only, ticks of 5 ms per 100 frames): 5 planes 953,
+  6 planes 1038 (+9 %), 8 planes 1295 (+36 %). Merges: 114 / 82 / 0. Visual comparison in
+  `shots/planes_compare.png`: 6 planes is close to 8 (only shadows a little greenish).
+- Decision: 6 planes (63 colours). The HUD is an opaque band at the bottom (lines 184-199,
+  `PLAY_H`), as agreed with the owner: no sprite is drawn there, only the play area is
+  cleared and clipped, and the band has its own colours (two reserved palette entries,
+  `VP_HUD_COLOR` / `VP_HUD_BG`). With the band, 6 planes cost 965: about the 5-plane cost.
+- Doors left open: a Timer B palette change at line 184 would give the band a full palette
+  of its own and free the reserved entries; Hatari does not show mid-frame palette changes,
+  so it needs `RASTEST.PRG` test R1 on the real Falcon first. 7 or 8 planes remain a
+  `--planes` change (reference rendering).
+
+## 2026-11-21: generic enemy kinds from the original object scripts
+- Each stage 1 object type is a kind (`KIND_TYPES` in `make_vp.py`): `vp_paths.py` simulates
+  its path and its animation script per (type, param); `make_vp.py` stores path runs, animation
+  runs (with the final cycle as a loop) and the sprite set of the frames shown; a generated
+  `vpkinds.i` gives the set, collision box, class (air / ground / scenery) and hit points.
+- Not handled yet: composite types (boss $06, tank $0C, cannons $0F), the $FF formation
+  scripts, records placed with u & 3 = 1 or 3, enemy shots (path/animation spawn events),
+  turrets aiming at the player (their directional frames use the start heading).

@@ -33,12 +33,16 @@ TILT_ACCEL	equ	4		; per original frame: 4 x lateral speed
 TILT_DECAY	equ	32		; per original frame without lateral move
 SHIP_DU		equ	15		; orig lateral speed per frame (21 on diagonals)
 
-ENEMY_MAX	equ	8
-; enemy slot: x.w y.w (sprite top-left on screen), active.w (0 free, 1 not yet
-; seen, 2 seen), kind.w (0 disc, 1 saucer), u.w v.w (1/16 px, camera-relative,
-; as the original +$18/+$16), path.l (next run), run.w (frames left, -1 = for
-; ever), du.b dv.b (current velocity), age.w
-ENEMY_ENTRY	equ	24
+ENEMY_MAX	equ	24
+; enemy slot: anchor x.w y.w on screen, active.w (0 free, 1 not yet seen, 2 seen),
+; kind.w (index in kind_table), u.w v.w (1/16 px, camera-relative, as the original
+; +$18/+$16), path.l (next run), run.w (frames left, -1 = for ever), du.b dv.b
+; (current velocity), age.w, anim.l (next run), arun.w, frame.b ($FF = none), hp.b
+ENEMY_ENTRY	equ	32
+E_X		equ	0
+E_Y		equ	2
+E_ACT		equ	4
+E_KIND		equ	6
 E_U		equ	8
 E_V		equ	10
 E_PATH		equ	12
@@ -46,12 +50,27 @@ E_RUN		equ	16
 E_DU		equ	18
 E_DV		equ	19
 E_AGE		equ	20
-E_ANIM		equ	22		; animation frame (byte)
+E_ANIM		equ	22
+E_ARUN		equ	26
+E_FRAME		equ	28
+E_HP		equ	29
+; kind_table entry (generated, vpkinds.i): set.l, box x y w h (from the anchor),
+; class (0 air, 1 ground, 2 scenery), hit points
+KT_SET		equ	0
+KT_BX		equ	4
+KT_BY		equ	6
+KT_BW		equ	8
+KT_BH		equ	10
+KT_CLASS	equ	12
+KT_HP		equ	14
+KIND_GROUND	equ	1
+KIND_SCENERY	equ	2
+PATH_JUMP	equ	$FF		; path run: one frame moved by du.w dv.w
 ENEMY_LIFE	equ	3000		; ticks before a slot is reclaimed anyway
 NG_RATE		equ	59185		; original frames per 1000 s (59.185 Hz)
 CAMERA_DV	equ	8		; camera moves +8 v units per original frame
 HIT_MARGIN	equ	4		; shot centre may miss the sprite box by this much
-WAVE_ENTRY	equ	10		; tick.w, u.w, v.w, kind.w, path.w (generated, VP_WAVES)
+WAVE_ENTRY	equ	12		; tick.w u.w v.w kind.w path.w anim.w (generated, VP_WAVES)
 WAVE_PAUSE	equ	250		; ticks after the last spawn before the stage loops
 
 EXPL_MAX	equ	8
@@ -66,7 +85,8 @@ SCORE_INC	equ	100		; basic enemy (orig 10 BCD; kept 100 for prototype)
 EXTRA_LIFE_1	equ	50000		; first extra life threshold (orig default)
 EXTRA_LIFE_N	equ	30000		; then every N (orig default)
 CHARGE_TIME	equ	64		; charge shot threshold (orig 75 at 59Hz)
-HUD_Y		equ	193
+PLAY_H		equ	184		; lines 0-183: game; 184-199: opaque HUD band
+HUD_Y		equ	189
 
 main:
 	bsr	install_ikbd
@@ -307,24 +327,31 @@ logic:
 .pxok2:	tst.w	player_y
 	bge.s	.pyok
 	clr.w	player_y
-.pyok:	cmp.w	#SCR_H-64,player_y
+.pyok:	cmp.w	#PLAY_H-48,player_y
 	ble.s	.pyok2
-	move.w	#SCR_H-64,player_y
+	move.w	#PLAY_H-48,player_y
 .pyok2:
-	; Auto-scroll background left+down (isometric forward)
-	addq.w	#1,scroll_tick
-	cmp.w	#3,scroll_tick
-	blo.s	.nscr
-	clr.w	scroll_tick
-	subq.w	#1,cam_x
-	addq.w	#1,cam_y
-	cmp.w	#-VP_BG_PX,cam_x
-	bge.s	.wxok
-	add.w	#VP_BG_PX,cam_x
-.wxok:	cmp.w	#VP_BG_PY,cam_y
-	blt.s	.nscr
-	sub.w	#VP_BG_PY,cam_y
-.nscr:
+	; Floor scroll: the original camera moves +8 v units per frame, so the floor
+	; moves x -0.5, y +0.25 px per original frame (positions in 1/16 px)
+	move.w	ng_frames,d2
+	move.w	floor_fx,d3
+	move.w	floor_fy,d4
+	bra.s	.flin
+.flfr:	subq.w	#8,d3
+	addq.w	#4,d4
+.flin:	dbra	d2,.flfr
+	cmp.w	#-VP_BG_PX*16,d3
+	bgt.s	.flx
+	add.w	#VP_BG_PX*16,d3
+.flx:	cmp.w	#VP_BG_PY*16,d4
+	blt.s	.fly
+	sub.w	#VP_BG_PY*16,d4
+.fly:	move.w	d3,floor_fx
+	move.w	d4,floor_fy
+	asr.w	#4,d3
+	asr.w	#4,d4
+	move.w	d3,cam_x
+	move.w	d4,cam_y
 	; --- Projectile logic ---
 	; Shots fly along +v (isometric forward); after a hit they play the impact
 	lea	proj_data,a0
@@ -378,19 +405,30 @@ logic:
 	; --- Enemy logic ---
 	move.w	ng_frames,d5
 
-	; Play each enemy's path: velocity runs (count, du, dv) per original frame
+	; Play each enemy: path runs (count, du, dv) and animation runs (count,
+	; frame) per original frame, both simulated from the original scripts
 	lea	enemy_data,a0
 	moveq	#ENEMY_MAX-1,d1
-.emov:	tst.w	4(a0)
+.emov:	tst.w	E_ACT(a0)
 	beq	.enxt
 	move.w	d5,d3
-	bra.s	.ein
+	bra	.ein
 .estp:	tst.w	E_RUN(a0)
 	bne.s	.erun
-	move.l	E_PATH(a0),a1		; next run
+	move.l	E_PATH(a0),a1		; next path run
 	moveq	#0,d2
 	move.b	(a1)+,d2
-	move.b	(a1)+,E_DU(a0)
+	cmp.w	#PATH_JUMP,d2
+	bne.s	.enorm
+	addq.l	#2,a1			; jump: one frame moved by du.w dv.w
+	move.w	(a1)+,d4
+	add.w	d4,E_U(a0)
+	move.w	(a1)+,d4
+	subq.w	#CAMERA_DV,d4
+	add.w	d4,E_V(a0)
+	move.l	a1,E_PATH(a0)
+	bra.s	.eanim
+.enorm:	move.b	(a1)+,E_DU(a0)
 	move.b	(a1)+,E_DV(a0)
 	move.l	a1,E_PATH(a0)
 	tst.w	d2
@@ -404,57 +442,78 @@ logic:
 	ext.w	d2
 	subq.w	#CAMERA_DV,d2
 	add.w	d2,E_V(a0)
-	move.w	6(a0),d2		; spin animation, one frame per original frame
-	add.w	d2,d2
-	lea	enemy_frames,a2
-	addq.b	#1,E_ANIM(a0)
-	move.b	E_ANIM(a0),d4
-	cmp.b	(a2,d2.w),d4
-	blo.s	.eanok
-	clr.b	E_ANIM(a0)
-.eanok:	tst.w	E_RUN(a0)
-	bmi.s	.ein
+	tst.w	E_RUN(a0)
+	bmi.s	.eanim
 	subq.w	#1,E_RUN(a0)
+.eanim:	tst.w	E_ARUN(a0)
+	bne.s	.earun
+.efet:	move.l	E_ANIM(a0),a1		; next animation run
+	moveq	#0,d2
+	move.b	(a1)+,d2
+	moveq	#0,d4
+	move.b	(a1)+,d4
+	tst.w	d2
+	bne.s	.easet
+	tst.w	d4
+	beq.s	.eahold
+	add.w	d4,d4			; (0, n): back n runs from this marker
+	subq.l	#2,a1
+	sub.w	d4,a1
+	move.l	a1,E_ANIM(a0)
+	bra.s	.efet
+.eahold:
+	move.w	#-1,E_ARUN(a0)		; (0, 0): hold the frame
+	bra.s	.ein
+.easet:	move.b	d4,E_FRAME(a0)
+	move.w	d2,E_ARUN(a0)
+	move.l	a1,E_ANIM(a0)
+.earun:	tst.w	E_ARUN(a0)
+	bmi.s	.ein
+	subq.w	#1,E_ARUN(a0)
 .ein:	dbra	d3,.estp
 
-	; screen anchor X = (u+v)/16, Y = Y0 - (v-u)/32; sprite top-left = anchor - offset
+	; screen anchor X = (u+v)/16, Y = Y0 - (v-u)/32, rounded relative to the
+	; floor scroll (cam + (pos16 - floor16) / 16): a still object keeps the same
+	; offset in pixels from the floor instead of crossing pixels at other times
 	move.w	E_U(a0),d2
 	move.w	E_V(a0),d3
 	move.w	d3,d4
-	add.w	d2,d4
+	add.w	d2,d4			; x16 = u+v
+	sub.w	floor_fx,d4
 	asr.w	#4,d4
-	sub.w	d2,d3
-	asr.w	#5,d3
+	add.w	cam_x,d4
+	sub.w	d2,d3			; y16 = 16 Y0 - (v-u)/2
+	asr.w	#1,d3
 	neg.w	d3
-	add.w	#VP_SCREEN_Y0,d3
-	move.w	6(a0),d2
-	lsl.w	#2,d2
-	lea	enemy_anchor,a2
-	sub.w	(a2,d2.w),d4
-	sub.w	2(a2,d2.w),d3
-	move.w	d4,(a0)
-	move.w	d3,2(a0)
-	; mark seen once on screen; reclaim once it has left it (or too old)
-	move.w	6(a0),d2
-	add.w	d2,d2
-	lea	enemy_size,a2
-	move.w	(a2,d2.w),d2
+	add.w	#VP_SCREEN_Y0*16,d3
+	sub.w	floor_fy,d3
+	asr.w	#4,d3
+	add.w	cam_y,d3
+	move.w	d4,E_X(a0)
+	move.w	d3,E_Y(a0)
+	; mark seen once its box is on screen; reclaim once it has left (or too old)
+	move.w	E_KIND(a0),d2
+	lsl.w	#4,d2
+	lea	kind_table,a2
+	add.w	d2,a2
+	add.w	KT_BX(a2),d4
+	add.w	KT_BY(a2),d3
 	cmp.w	#SCR_W,d4
 	bge.s	.eoff
-	add.w	d2,d4
+	add.w	KT_BW(a2),d4
 	ble.s	.eoff
-	cmp.w	#SCR_H,d3
+	cmp.w	#PLAY_H,d3
 	bge.s	.eoff
-	add.w	d2,d3
+	add.w	KT_BH(a2),d3
 	ble.s	.eoff
-	move.w	#2,4(a0)
+	move.w	#2,E_ACT(a0)
 	bra.s	.eage
-.eoff:	cmp.w	#2,4(a0)
+.eoff:	cmp.w	#2,E_ACT(a0)
 	beq.s	.ekill
 .eage:	addq.w	#1,E_AGE(a0)
 	cmp.w	#ENEMY_LIFE,E_AGE(a0)
 	blo.s	.enxt
-.ekill:	clr.w	4(a0)
+.ekill:	clr.w	E_ACT(a0)
 .enxt:	lea	ENEMY_ENTRY(a0),a0
 	dbra	d1,.emov
 
@@ -465,32 +524,42 @@ logic:
 	bne.s	.wlive
 	move.w	stage_tick,d2		; end of table: loop the stage after a pause
 	cmp.w	#VP_WAVE_LAST+WAVE_PAUSE,d2
-	blo.s	.wdone
+	blo	.wdone
 	bsr	stage_start
-	bra.s	.wend
+	bra	.wend
 .wlive:	cmp.w	stage_tick,d2
-	bhi.s	.wdone
+	bhi	.wdone
 	lea	enemy_data,a0
 	moveq	#ENEMY_MAX-1,d1
-.efnd:	tst.w	4(a0)
+.efnd:	tst.w	E_ACT(a0)
 	beq.s	.espn
 	lea	ENEMY_ENTRY(a0),a0
 	dbra	d1,.efnd
 	bra.s	.wskip			; no free slot: this spawn is lost
 .espn:	move.w	2(a1),E_U(a0)
 	move.w	4(a1),E_V(a0)
-	move.w	6(a1),6(a0)		; kind
+	move.w	6(a1),d2
+	move.w	d2,E_KIND(a0)
+	lsl.w	#4,d2
+	lea	kind_table,a2
+	move.b	KT_HP+1(a2,d2.w),E_HP(a0)
 	moveq	#0,d2
 	move.w	8(a1),d2		; path stream offset
 	add.l	buffer,d2
 	add.l	#VP_PATHS,d2
 	move.l	d2,E_PATH(a0)
+	moveq	#0,d2
+	move.w	10(a1),d2		; animation stream offset
+	add.l	buffer,d2
+	add.l	#VP_ANIMS,d2
+	move.l	d2,E_ANIM(a0)
 	clr.w	E_RUN(a0)
+	clr.w	E_ARUN(a0)
 	clr.w	E_AGE(a0)
-	clr.b	E_ANIM(a0)
-	move.w	#-100,(a0)		; off screen until its first move
-	move.w	#-100,2(a0)
-	move.w	#1,4(a0)		; active, not yet seen
+	st	E_FRAME(a0)		; nothing shown until its first frame
+	move.w	#-1000,E_X(a0)
+	move.w	#-1000,E_Y(a0)
+	move.w	#1,E_ACT(a0)		; active, not yet seen
 .wskip:	lea	WAVE_ENTRY(a1),a1
 	bra	.wnext
 .wdone:	move.l	a1,wave_ptr
@@ -498,34 +567,43 @@ logic:
 .wend:
 
 	; --- Projectile-enemy collision ---
+	; shots hit air and ground enemies (box from the anchor, widened by HIT_MARGIN)
 	lea	proj_data,a0
 	moveq	#PROJ_MAX-1,d1
 .pcol:	cmp.w	#-1,4(a0)
 	bne	.pcnx
 	lea	enemy_data,a1
 	moveq	#ENEMY_MAX-1,d0
-.ecol:	tst.w	4(a1)
+.ecol:	tst.w	E_ACT(a1)
 	beq	.ecnx
-	; shot anchor inside the enemy box, widened by HIT_MARGIN
-	move.w	6(a1),d4
-	add.w	d4,d4
-	lea	enemy_size,a2
-	move.w	(a2,d4.w),d4
-	add.w	#HIT_MARGIN*2,d4	; d4 = box size + margins
-	move.w	(a0),d2			; proj x
-	sub.w	(a1),d2			; dx = proj_x - enemy_x
+	move.w	E_KIND(a1),d4
+	lsl.w	#4,d4
+	lea	kind_table,a2
+	add.w	d4,a2
+	cmp.w	#KIND_SCENERY,KT_CLASS(a2)
+	beq	.ecnx
+	move.w	(a0),d2			; shot x - (anchor x + box x) + margin
+	sub.w	E_X(a1),d2
+	sub.w	KT_BX(a2),d2
 	add.w	#HIT_MARGIN,d2
+	move.w	KT_BW(a2),d4
+	add.w	#HIT_MARGIN*2,d4
 	cmp.w	d4,d2
-	bhs.s	.ecnx			; unsigned: dx < 0 or dx >= size
-	move.w	2(a0),d2		; proj y
-	sub.w	2(a1),d2		; dy = proj_y - enemy_y
+	bhs.s	.ecnx			; unsigned: outside on either side
+	move.w	2(a0),d2
+	sub.w	E_Y(a1),d2
+	sub.w	KT_BY(a2),d2
 	add.w	#HIT_MARGIN,d2
+	move.w	KT_BH(a2),d4
+	add.w	#HIT_MARGIN*2,d4
 	cmp.w	d4,d2
 	bhs.s	.ecnx
-	; hit: shot plays its impact, enemy explodes, score + extra life
+	; hit: the shot plays its impact; the enemy loses a hit point
 	move.w	#1,4(a0)
-	bsr	expl_enemy
-	clr.w	4(a1)
+	subq.b	#1,E_HP(a1)
+	bhi.s	.pcnx
+	bsr	expl_enemy		; destroyed: explosion, score + extra life
+	clr.w	E_ACT(a1)
 	add.l	#SCORE_INC,score
 	move.l	score,d2
 	cmp.l	next_life,d2
@@ -542,35 +620,41 @@ logic:
 .pcnx:	addq.l	#PROJ_ENTRY,a0
 	dbra	d1,.pcol
 
-	; --- Player-enemy collision ---
+	; --- Player-enemy collision (air enemies only) ---
 	tst.w	invuln
-	bne.s	.dinv
+	bne	.dinv
 	lea	enemy_data,a0
 	moveq	#ENEMY_MAX-1,d1
-.pecl:	tst.w	4(a0)
+.pecl:	tst.w	E_ACT(a0)
 	beq.s	.penx
-	; enemy box [e, e+size) overlaps the ship box [p+4, p+28)
-	move.w	6(a0),d4
-	add.w	d4,d4
-	lea	enemy_size,a2
-	move.w	(a2,d4.w),d4		; size
-	move.w	d4,d3
-	add.w	#24,d3			; overlap when 0 <= e - p - 4 + size < size + 24
-	move.w	(a0),d2
+	move.w	E_KIND(a0),d4
+	lsl.w	#4,d4
+	lea	kind_table,a2
+	add.w	d4,a2
+	tst.w	KT_CLASS(a2)
+	bne.s	.penx
+	; enemy box overlaps the ship box [p+4, p+28)
+	move.w	E_X(a0),d2		; box left - (p+4) + width
+	add.w	KT_BX(a2),d2
 	sub.w	player_x,d2
-	add.w	d4,d2
 	subq.w	#4,d2
-	cmp.w	d3,d2
+	move.w	KT_BW(a2),d4
+	add.w	d4,d2
+	add.w	#24,d4			; overlap when 0 <= d2 < width + 24
+	cmp.w	d4,d2
 	bhs.s	.penx
-	move.w	2(a0),d2
+	move.w	E_Y(a0),d2
+	add.w	KT_BY(a2),d2
 	sub.w	player_y,d2
-	add.w	d4,d2
 	subq.w	#4,d2
-	cmp.w	d3,d2
+	move.w	KT_BH(a2),d4
+	add.w	d4,d2
+	add.w	#24,d4
+	cmp.w	d4,d2
 	bhs.s	.penx
 	move.l	a0,a1
 	bsr	expl_enemy
-	clr.w	4(a0)
+	clr.w	E_ACT(a0)
 	subq.w	#1,lives
 	bne.s	.nogo
 	move.w	#1,quit
@@ -697,7 +781,7 @@ draw:
 	move.l	d1,a2
 	move.l	d1,a3
 	move.l	a6,a0
-	move.w	#SCR_SIZE/40-1,d0
+	move.w	#PLAY_H*LINE_BYTES/40-1,d0
 .cls:	movem.l	d1-d7/a1-a3,(a0)
 	lea	40(a0),a0
 	dbra	d0,.cls
@@ -767,28 +851,36 @@ draw:
 .pskp:	addq.l	#PROJ_ENTRY,a4
 	dbra	d6,.pdr
 
-	; Pass 4: draw enemies (spinning frames around their anchor)
+	; Pass 4: draw enemies, ground and scenery first, then air enemies on top
+	moveq	#1,d5			; d5: 1 = ground pass, 0 = air pass
+.edpass:
 	lea	enemy_data,a4
 	moveq	#ENEMY_MAX-1,d6
-.edr:	tst.w	4(a4)
+.edr:	tst.w	E_ACT(a4)
 	beq.s	.eskp
-	move.w	6(a4),d2
-	lsl.w	#2,d2
-	lea	enemy_anchor,a2
-	move.w	(a4),d0
-	add.w	(a2,d2.w),d0
-	move.w	d0,render_ox
-	move.w	2(a4),d0
-	add.w	2(a2,d2.w),d0
-	move.w	d0,render_oy
-	lea	enemy_sets,a2
-	move.l	(a2,d2.w),a3
-	add.l	buffer,a3
 	moveq	#0,d2
-	move.b	E_ANIM(a4),d2
+	move.b	E_FRAME(a4),d2
+	cmp.b	#$FF,d2
+	beq.s	.eskp
+	move.w	E_KIND(a4),d0
+	lsl.w	#4,d0
+	lea	kind_table,a2
+	add.w	d0,a2
+	tst.w	KT_CLASS(a2)
+	sne	d0
+	and.w	#1,d0
+	cmp.w	d5,d0
+	bne.s	.eskp
+	move.w	E_X(a4),render_ox
+	move.w	E_Y(a4),render_oy
+	move.l	KT_SET(a2),a3
+	add.l	buffer,a3
+	move.w	d5,-(sp)
 	bsr	draw_set
+	move.w	(sp)+,d5
 .eskp:	lea	ENEMY_ENTRY(a4),a4
 	dbra	d6,.edr
+	dbra	d5,.edpass
 
 	; Pass 5: draw explosions (12-frame animation around the anchor)
 	lea	expl_data,a4
@@ -807,7 +899,14 @@ draw:
 .xskp:	addq.l	#EXPL_ENTRY,a4
 	dbra	d6,.xdr
 
-	; Pass 6: HUD (score + lives)
+	; Pass 6: HUD band, opaque in its own colours (no sprite reaches it)
+	move.l	a6,a0
+	add.l	#PLAY_H*LINE_BYTES,a0
+	movem.l	hud_bg_group,d1-d4
+	move.w	#(SCR_H-PLAY_H)*LINE_BYTES/16-1,d0
+.hbg:	movem.l	d1-d4,(a0)
+	lea	16(a0),a0
+	dbra	d0,.hbg
 	bsr	draw_score
 	bsr	draw_lives
 
@@ -956,7 +1055,7 @@ draw_tiles:
 	bge.s	.cmd
 	cmp.w	#-15,d0
 	blt.s	.cmd
-	cmp.w	#SCR_H,d1
+	cmp.w	#PLAY_H,d1
 	bge.s	.cmd
 	cmp.w	#-15,d1
 	blt.s	.cmd
@@ -978,9 +1077,9 @@ draw_tiles:
 	moveq	#0,d1
 .yt:	move.w	d1,d2
 	add.w	d7,d2
-	cmp.w	#SCR_H,d2
+	cmp.w	#PLAY_H,d2
 	ble.s	.yb
-	move.w	#SCR_H,d7
+	move.w	#PLAY_H,d7
 	sub.w	d1,d7
 	ble.s	.cmd
 .yb:
@@ -1133,9 +1232,8 @@ draw_tiles:
 .done:	rts
 
 ; --------------------------------------------------------------------------
-; draw_proj: 4x4 bright block (color 17 = near-white) at d0=x, d1=y
-; on screen a6.  Uses AND+OR to force exact color regardless of background.
-; Color 17 = b10001 = planes 0 and 4 set.
+; draw_proj: 4x4 block in the HUD colour at d0=x, d1=y on screen a6.
+; AND+OR on every plane forces the exact colour regardless of the background.
 ; --------------------------------------------------------------------------
 draw_proj:
 	tst.w	d0
@@ -1163,19 +1261,28 @@ draw_proj:
 	move.w	d3,d4
 	not.w	d4		; d4 = inverse mask (for AND clear)
 	moveq	#3,d2
-.row:	and.w	d4,(a0)		; clear plane 0
-	and.w	d4,2(a0)	; clear plane 1
-	and.w	d4,4(a0)	; clear plane 2
-	and.w	d4,6(a0)	; clear plane 3
-	and.w	d4,8(a0)	; clear plane 4
-	or.w	d3,(a0)		; set plane 0 (bit 0)
-	or.w	d3,8(a0)	; set plane 4 (bit 4)
+.row:	bsr.s	hud_pixels
 	lea	LINE_BYTES(a0),a0
 	dbra	d2,.row
 .rts:	rts
 
+; hud_pixels: write the pixels d3 (inverse mask d4) of the plane group a0 in
+; the HUD colour, on every plane.  Preserves all registers.
+hud_pixels:
+	movem.l	d6-d7/a0,-(sp)
+	move.w	#VP_HUD_COLOR,d7
+	moveq	#VP_NPLANES-1,d6
+.pl:	and.w	d4,(a0)
+	lsr.w	#1,d7
+	bcc.s	.pn
+	or.w	d3,(a0)
+.pn:	addq.l	#2,a0
+	dbra	d6,.pl
+	movem.l	(sp)+,d6-d7/a0
+	rts
+
 ; --------------------------------------------------------------------------
-; draw_digit: draw digit d0 (0-9) at d1=x, d2=y in color 17 on screen a6.
+; draw_digit: draw digit d0 (0-9) at d1=x, d2=y in the HUD colour on screen a6.
 ; Font is 4x5 pixels.  Trashes d0-d5, a0-a1.
 ; --------------------------------------------------------------------------
 draw_digit:
@@ -1199,15 +1306,12 @@ draw_digit:
 	move.b	(a1)+,d0
 	lsl.w	#8,d0
 	lsr.w	d3,d0
-	move.w	d0,d5
-	not.w	d5
-	and.w	d5,(a0)
-	and.w	d5,2(a0)
-	and.w	d5,4(a0)
-	and.w	d5,6(a0)
-	and.w	d5,8(a0)
-	or.w	d0,(a0)
-	or.w	d0,8(a0)
+	movem.w	d3-d4,-(sp)		; shift and row counter
+	move.w	d0,d3
+	move.w	d0,d4
+	not.w	d4
+	bsr	hud_pixels
+	movem.w	(sp)+,d3-d4
 	lea	LINE_BYTES(a0),a0
 	dbra	d4,.row
 .rts:	rts
@@ -1289,25 +1393,21 @@ spawn_expl:
 
 ; expl_enemy: explosion at the anchor of enemy a1.  Preserves all registers.
 expl_enemy:
-	movem.l	d0-d2/a1-a2,-(sp)
-	move.w	6(a1),d2
-	lsl.w	#2,d2
-	lea	enemy_anchor,a2
-	move.w	(a1),d0
-	add.w	(a2,d2.w),d0
-	move.w	2(a1),d1
-	add.w	2(a2,d2.w),d1
+	movem.l	d0-d2/a2,-(sp)
+	move.w	E_X(a1),d0
+	move.w	E_Y(a1),d1
 	bsr	spawn_expl
-	movem.l	(sp)+,d0-d2/a1-a2
+	movem.l	(sp)+,d0-d2/a2
 	rts
 	endc
 
 	section	data
 	ifd	RENDER_MODE
-enemy_size:	dc.w	16,32		; sprite box per enemy kind (disc, saucer)
-enemy_anchor:	dc.w	VP_DISC_AX,VP_DISC_AY,VP_SAUCER_AX,VP_SAUCER_AY
-enemy_sets:	dc.l	VP_DISC,VP_SAUCER	; sprite sets per kind (offsets in buffer)
-enemy_frames:	dc.b	VP_DISC_FRAMES,0,VP_SAUCER_FRAMES,0	; indexed by kind*2
+	include	"vpkinds.i"
+; one 16-pixel group of the HUD background colour on the 8 planes
+hud_bg_group:	dc.w	-(VP_HUD_BG&1),-((VP_HUD_BG>>1)&1),-((VP_HUD_BG>>2)&1)
+		dc.w	-((VP_HUD_BG>>3)&1),-((VP_HUD_BG>>4)&1),-((VP_HUD_BG>>5)&1)
+		dc.w	-((VP_HUD_BG>>6)&1),-((VP_HUD_BG>>7)&1)
 tilt_step:	dc.w	-TILT_ACCEL*21,-TILT_ACCEL*SHIP_DU,0
 		dc.w	TILT_ACCEL*SHIP_DU,TILT_ACCEL*21
 ; ship frame per roll band -4..4 ($80 + base: base..base+2 engine cycle)
@@ -1352,7 +1452,8 @@ pal_saved:	ds.l	256
 	ifd	RENDER_MODE
 cam_x:		ds.w	1
 cam_y:		ds.w	1
-scroll_tick:	ds.w	1
+floor_fx:	ds.w	1		; floor scroll in 1/16 px (cam_x = floor_fx/16)
+floor_fy:	ds.w	1
 bg_vy:		ds.w	1
 player_x:	ds.w	1
 player_y:	ds.w	1
