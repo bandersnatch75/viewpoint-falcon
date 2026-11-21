@@ -916,21 +916,24 @@ obj_boxes:
 ; damage is summed; gate fans spin, capsules break, the others lose hit points
 ; (every other test).  Preserves all registers.
 obj_hit:
-	movem.l	d0-d7/a1-a4,-(sp)
 	cmp.b	#8,KT_STATE(a2)		; items: only $BACE
-	beq	.out
+	beq.s	.quick
 	tst.w	E_SUB(a0)
-	bne	.out
+	bne.s	.quick
+	movem.l	d0/a1/a3,-(sp)		; (quick exits first: no box, other frame)
 	bsr	obj_boxes
-	beq	.out
+	beq.s	.q2
 	move.b	KT_STATE(a2),d0
 	cmp.b	#5,d0			; fans and capsules: $B73E every frame
-	beq	.every
+	beq.s	.every
 	cmp.b	#7,d0
-	beq	.every
+	beq.s	.every
 	bchg	#0,hit_toggle
-	beq	.out
-.every:	move.w	(a3)+,d0
+	bne.s	.every
+.q2:	movem.l	(sp)+,d0/a1/a3
+.quick:	rts
+.every:	movem.l	d1-d7/a2/a4,-(sp)	; (d0/a1/a3 saved above)
+	move.w	(a3)+,d0
 	subq.w	#1,d0
 	move.w	d0,hit_nbox
 	move.l	a3,hit_boxes
@@ -955,15 +958,22 @@ obj_hit:
 	bra	.opts
 .touch:	bsr	player_touch
 	bra	.out
-.opts:	lea	opt_pool,a4		; options ($B82C): 1 each
-	moveq	#1,d3
+.opts:	tst.b	opt_pool+PO_ACT		; options ($B82C): 1 each
+	beq.s	.nopt
+	lea	opt_pool,a4
+	lea	2*PO_ENTRY(a4),a1
 	bsr	hit_pool
-	lea	shot_pool,a4		; shots ($B8BC)
-	moveq	#SHOT_MAX-1,d3
+.nopt:	cmp.w	#SHOT_MAX,shot_free	; shots ($B8BC)
+	beq.s	.nshot
+	lea	shot_pool,a4
+	lea	SHOT_MAX*PO_ENTRY(a4),a1
 	bsr	hit_pool
-	lea	bomb_pool,a4		; bombs ($B914)
-	moveq	#BOMB_SLOTS-1,d3
+.nshot:	tst.b	bomb_on			; bombs ($B914)
+	beq.s	.nbomb
+	lea	bomb_pool,a4
+	lea	BOMB_SLOTS*PO_ENTRY(a4),a1
 	bsr	hit_pool
+.nbomb:
 	tst.w	hit_flags
 	beq	.out
 	move.w	hit_dmg,d0
@@ -1000,14 +1010,24 @@ obj_hit:
 	blt.s	.f2
 	neg.w	d0
 .f2:	add.w	d0,E_SPIN(a0)
-.out:	movem.l	(sp)+,d0-d7/a1-a4
+.out:	movem.l	(sp)+,d1-d7/a2/a4
+	movem.l	(sp)+,d0/a1/a3
 	rts
 
 ; hit_boxes_test: does any box of the object a0 overlap the box d4 v, d5 u,
 ; d6 hv, d7 hu?  d4 = 1 and d6 = flag nibble when so.  Uses d0-d7, a3.
 hit_boxes_test:
-	movem.w	d4-d7,hit_other
 	move.l	hit_boxes,a3
+	tst.w	hit_nbox
+	bne.s	.multi
+	move.w	E_V(a0),d0		; one box (most objects)
+	add.w	(a3)+,d0
+	move.w	E_U(a0),d1
+	add.w	(a3)+,d1
+	move.w	(a3)+,d2
+	move.w	(a3),d3
+	bra	box_test
+.multi:	movem.w	d4-d7,hit_other
 	move.w	hit_nbox,d3
 .b:	move.w	E_V(a0),d0
 	add.w	(a3)+,d0
@@ -1023,18 +1043,16 @@ hit_boxes_test:
 	dbne	d3,.b
 	rts
 
-; hit_pool: the player objects a4 (d3 + 1 of them) touching the object a0 add
+; hit_pool: the player objects a4 (up to a1) touching the object a0 add
 ; their damage; shots stop unless they pierce, bombs are told.  Uses d0-d7, a3.
 hit_pool:
 .p:	tst.b	PO_COLL(a4)
 	beq	.nx
-	move.w	d3,-(sp)
 	move.w	PO_V(a4),d4
 	move.w	PO_U(a4),d5
 	move.w	PO_HV(a4),d6
 	move.w	PO_HU(a4),d7
 	bsr	hit_boxes_test
-	move.w	(sp)+,d3
 	tst.w	d4
 	beq	.nx
 	move.l	a4,hit_last
@@ -1057,7 +1075,8 @@ hit_pool:
 	bra	.nx
 .bomb:	clr.b	PO_FLY(a4)		; (+$36: the missile blasts)
 .nx:	lea	PO_ENTRY(a4),a4
-	dbra	d3,.p
+	cmp.l	a1,a4
+	blo	.p
 	rts
 
 ; solid_push: the player overlaps a solid box (d0 v, d1 u, d2 hv, d3 hu: the

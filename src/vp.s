@@ -4,6 +4,16 @@
 ; interleaved planes mode (320x200, BPS8).  Left/Right = change page, Esc = quit.
 
 VSETMODE_MODE	equ	$23		; BPS8 (3) | PAL (32)
+	ifd	BENCH
+NEED_PRINT	equ	1		; (print_dec)
+	endc
+	ifd	DRAWBENCH
+NEED_PRINT	equ	1
+	endc
+	ifd	PERF
+NEED_PRINT	equ	1
+PERF_LEN	equ	500		; measure window (ticks from stage tick PERF)
+	endc
 SCR_SIZE	equ	320*200
 
 	include	"falcon.i"
@@ -93,7 +103,8 @@ INVULN_ENTRY	equ	54		; after fly-in (orig 64 at 59Hz)
 SCORE_INC	equ	100		; basic enemy (orig 10 BCD; kept 100 for prototype)
 EXTRA_LIFE_1	equ	50000		; first extra life threshold (orig default)
 EXTRA_LIFE_N	equ	30000		; then every N (orig default)
-FLOOR_LINE	equ	52*16		; ring line: 32 groups + 20 repeated (copies stay contiguous)
+FLOOR_GROUP	equ	12		; ring group: planes 0-5 only (6 and 7 always 0)
+FLOOR_LINE	equ	52*FLOOR_GROUP	; ring line: 32 groups + 20 repeated (copies stay contiguous)
 FLOOR_SHIFT	equ	FLOOR_LINE*256	; one pre-shifted ring buffer (256 lines)
 FLOOR_TILE	equ	16*VP_NPLANES*2	; bytes per floor tile (planes only)
 FLOOR_BUDGET	equ	3		; floor cells built per tick while scrolling
@@ -125,6 +136,25 @@ main:
 	bsr	alloc_margin_tt
 	beq	.memory
 	move.l	d0,screen_back
+	move.l	#SCR_SIZE,d0		; triple buffering: a third screen
+	move.l	vga_margin,d1
+	bsr	alloc_margin_tt
+	beq	.memory
+	move.l	d0,screen_shown		; (not shown: free at the first image)
+	lea	screen_front,a1		; clear them: planes 6-7 are never drawn
+	moveq	#2,d2
+.clr:	move.l	(a1)+,a0
+	move.w	#SCR_SIZE/16-1,d1
+	moveq	#0,d0
+.clr2:	move.l	d0,(a0)+
+	move.l	d0,(a0)+
+	move.l	d0,(a0)+
+	move.l	d0,(a0)+
+	dbra	d1,.clr2
+	dbra	d2,.clr
+	move.l	$466.w,d0
+	subq.l	#1,d0
+	move.l	d0,show_vbl
 
 	move.w	#3,-(sp)
 	move.l	#VP_SIZE,-(sp)
@@ -208,6 +238,25 @@ main:
 	addq.l	#1,frames
 	cmp.l	#FREEZE,frames
 	bls.s	.fg
+	ifd	DRAWBENCH		; (frozen: 50 draws of this image timed)
+	move.l	$4ba.w,d0
+	moveq	#49,d7
+.dbl:	move.l	screen_back,a6
+	ifd	FLOORONLY
+	bsr	draw_floor
+	else
+	move.l	a6,a0
+	bsr	draw
+	endc
+	ifd	DRAWLOOP
+	moveq	#49,d7
+	endc
+	dbra	d7,.dbl
+	move.l	$4ba.w,d1
+	sub.l	d0,d1
+	move.l	d1,bench_ticks
+	bra	.end
+	endc
 .frozen:	bsr	vsync
 	tst.b	keys+KEY_ESC
 	beq.s	.frozen
@@ -225,18 +274,41 @@ main:
 	endc
 	subq.w	#1,d1
 	bmi.s	.render
+	ifd	PERF
+	move.l	$4ba.w,perf_mark
+	endc
 .tick:	bsr	logic
 	dbra	d1,.tick
+	ifd	PERF
+	lea	perf_logic,a0
+	bsr	perf_add
+	endc
 	tst.w	quit
 	bne.s	.end
 
 .render:
+	ifd	PERF
+	move.l	$4ba.w,perf_mark
+	endc
 	move.l	screen_back,a0
 	bsr	draw
-	move.l	screen_back,a0
-	bsr	show_screen
+	ifd	PERF
+	lea	perf_draw,a0
+	bsr	perf_add
+	bsr	perf_frame
+	endc
+	; triple buffering: screen_front was queued last; once a VBL has shown it
+	; (wait only when none has passed yet), the image drawn is queued and the
+	; screen shown before screen_front becomes free for the next one
+	move.l	$466.w,d0
+	cmp.l	show_vbl,d0
+	bne.s	.shown
 	bsr	vsync
-	move.l	screen_front,d0
+.shown:	move.l	screen_back,a0
+	bsr	show_screen
+	move.l	$466.w,show_vbl
+	move.l	screen_shown,d0		; free: the one shown until now
+	move.l	screen_front,screen_shown
 	move.l	screen_back,screen_front
 	move.l	d0,screen_back
 	bra	.loop
@@ -247,6 +319,21 @@ main:
 .file:
 	move.l	#msg_file,exit_msg
 .end:
+	ifd	PERF
+	bsr	perf_print
+	endc
+	ifd	DRAWBENCH
+	pea	drawbench_hdr
+	move.w	#9,-(sp)
+	trap	#1
+	addq.l	#6,sp
+	move.l	bench_ticks,d0
+	bsr	print_dec
+	pea	bench_tail
+	move.w	#9,-(sp)
+	trap	#1
+	addq.l	#6,sp
+	endc
 	lea	pal_saved,a0
 	move.l	palette_addr,a1
 	move.w	#255,d0
@@ -479,8 +566,9 @@ logic:
 	bra	.enxt
 .enob:	move.w	d5,d3
 	bra.s	.ein
-.estp:	bsr	vm_frame		; (free item, $DCBC: its v += a6+$A0A is
-					; overwritten by the floor motion)
+.estp:	movem.l	d1/d3/d5,-(sp)		; (free item, $DCBC: its v += a6+$A0A is
+	bsr	vm_frame_raw		; overwritten by the floor motion)
+	movem.l	(sp)+,d1/d3/d5
 	tst.l	E_CHILD(a0)
 	beq.s	.estat
 	bsr	run_parts
@@ -993,7 +1081,9 @@ bench_print:
 	trap	#1
 	addq.l	#6,sp
 	rts
+	endc
 
+	ifd	NEED_PRINT
 print_dec:
 	lea	dec_buf+11,a0
 	clr.b	(a0)
@@ -1012,12 +1102,84 @@ print_dec:
 	rts
 	endc
 
+	ifd	PERF
+; perf_add: in the measure window, (a0).l += 200 Hz ticks since perf_mark
+perf_add:
+	move.w	stage_tick,d0
+	cmp.w	#PERF,d0
+	blo.s	.out
+	move.l	$4ba.w,d0
+	sub.l	perf_mark,d0
+	add.l	d0,(a0)
+.out:	rts
+
+; perf_frame: one image shown: counted in the window (with the objects alive),
+; the game quits at its end
+perf_frame:
+	move.w	stage_tick,d0
+	cmp.w	#PERF,d0
+	blo.s	.out
+	cmp.w	#PERF+PERF_LEN,d0
+	blo.s	.in
+	move.w	#1,quit
+	rts
+.in:	tst.l	perf_frames
+	bne.s	.n
+	move.w	d0,perf_tick0
+.n:	addq.l	#1,perf_frames
+	lea	enemy_data,a0
+	moveq	#ENEMY_MAX-1,d0
+.e:	tst.w	E_ACT(a0)
+	beq.s	.en
+	addq.l	#1,perf_objs
+.en:	lea	ENEMY_ENTRY(a0),a0
+	dbra	d0,.e
+.out:	rts
+
+; perf_print: PERF t0 images ticks logic draw objects (200 Hz units, sums)
+perf_print:
+	lea	perf_list,a3
+.l:	move.l	(a3)+,d0
+	beq.s	.done
+	move.l	d0,-(sp)
+	move.w	#9,-(sp)
+	trap	#1
+	addq.l	#6,sp
+	move.l	(a3)+,a0
+	move.l	(a0),d0
+	cmp.l	#perf_tick0,a0
+	bne.s	.lg
+	move.w	(a0),d0
+	ext.l	d0
+.lg:	move.l	a3,-(sp)
+	bsr	print_dec
+	move.l	(sp)+,a3
+	bra.s	.l
+.done:	pea	perf_eol
+	move.w	#9,-(sp)
+	trap	#1
+	addq.l	#6,sp
+	rts
+perf_list:	dc.l	perf_s0,perf_tick0,perf_s1,perf_frames,perf_s2,perf_logic
+		dc.l	perf_s3,perf_draw,perf_s4,perf_objs,0
+perf_s0:	dc.b	"PERF t0 ",0
+perf_s1:	dc.b	" images ",0
+perf_s2:	dc.b	" logic ",0
+perf_s3:	dc.b	" draw ",0
+perf_s4:	dc.b	" objects ",0
+perf_eol:	dc.b	13,10,0
+	even
+	endc
+
 	ifd	RENDER_MODE
 ; --------------------------------------------------------------------------
 ; draw_tiles: render tiles from command list with offset.
 ; a4 = command list, a5 = tile bank base, a6 = screen base.
 ; render_ox/render_oy = offset applied to each tile position.
 ; --------------------------------------------------------------------------
+	ifne	VP_NPLANES&1
+	fail	"draw_tiles: planes handled two by two"
+	endc
 draw_tiles:
 .cmd:	move.w	(a4)+,d0
 	cmp.w	#$7FFF,d0
@@ -1077,105 +1239,129 @@ draw_tiles:
 	move.w	d0,d4
 	add.w	#16,d4
 	cmp.w	#SCR_W,d4
-	bgt.s	.nr
+	bgt	.nr
 
 	tst.w	d3
 	beq	.align
 
-	; --- Shifted, both groups ---
-	moveq	#16,d6
-	sub.w	d3,d6
-	subq.w	#1,d7
-.srow:	move.w	d7,-(sp)
-	move.w	VP_NPLANES*2(a0),d0
+	; Row loops: a0 = tile row (plane words + mask), a3 = screen row, d7 =
+	; rows - 1; fully transparent rows skipped.  Small loops: unrolled, they
+	; share i-cache lines with the code of each tile and run slower.
+	; --- Shifted, both groups: two planes per long.  Each 16-bit lane of
+	; a long is shifted: left = (long >> s) & M, right = (long << (16 - s))
+	; & ~M, with M = $FFFF >> s in both lanes; rows counted in a2 ---
+	move.w	d7,a2
+	moveq	#16,d7
+	sub.w	d3,d7			; d7: 16 - s
+	moveq	#-1,d6
+	lsr.w	d3,d6
+	move.w	d6,d0
+	swap	d6
+	move.w	d0,d6			; d6: M
+	move.l	a4,-(sp)		; (a4: end of the row's pairs)
+.srow:	move.w	VP_NPLANES*2(a0),d4	; mask -> d4 left, d5 right (inverted)
+	beq.s	.sskip
+	move.w	d4,d0
+	swap	d4
 	move.w	d0,d4
-	move.w	d0,d5
-	lsr.w	d3,d4
-	not.w	d4
-	lsl.w	d6,d5
-	not.w	d5
-	move.l	a3,a1
-	lea	16(a3),a2
-	moveq	#VP_NPLANES-1,d7
-.sp:	move.w	(a0)+,d0
-	move.w	d0,d1
-	lsr.w	d3,d0
-	lsl.w	d6,d1
-	move.w	(a1),d2
-	and.w	d4,d2
-	or.w	d0,d2
-	move.w	d2,(a1)+
-	move.w	(a2),d2
-	and.w	d5,d2
-	or.w	d1,d2
-	move.w	d2,(a2)+
-	dbra	d7,.sp
+	move.l	d4,d5
+	lsr.l	d3,d4
+	and.l	d6,d4
+	not.l	d4
+	lsl.l	d7,d5
+	or.l	d6,d5
+	eor.l	d6,d5
+	not.l	d5
+	move.l	a3,a1			; (small loop: it stays in the i-cache)
+	lea	VP_NPLANES*2(a3),a4
+.spr:	move.l	(a0)+,d0		; planes 2k, 2k+1
+	move.l	d0,d1
+	lsr.l	d3,d0
+	and.l	d6,d0			; d0: left parts
+	lsl.l	d7,d1
+	or.l	d6,d1
+	eor.l	d6,d1			; d1: right parts
+	move.l	(a1),d2
+	and.l	d4,d2
+	or.l	d0,d2
+	move.l	d2,(a1)
+	move.l	16(a1),d2
+	and.l	d5,d2
+	or.l	d1,d2
+	move.l	d2,16(a1)
+	addq.l	#4,a1
+	cmp.l	a4,a1
+	blo.s	.spr
 	addq.l	#2,a0
 	lea	LINE_BYTES(a3),a3
-	move.w	(sp)+,d7
-	dbra	d7,.srow
+	subq.l	#1,a2
+	tst.l	a2
+	bne.s	.srow
+	move.l	(sp)+,a4
+	bra	.cmd
+.sskip:	lea	VP_ROW_BYTES(a0),a0
+	lea	LINE_BYTES(a3),a3
+	subq.l	#1,a2
+	tst.l	a2
+	bne.s	.srow
+	move.l	(sp)+,a4
 	bra	.cmd
 
 .nr:	; --- Left group only ---
 	tst.w	d3
-	beq.s	.nra
-	moveq	#16,d6
-	sub.w	d3,d6
+	beq.s	.align
 	subq.w	#1,d7
-.nrs:	move.w	d7,-(sp)
-	move.w	VP_NPLANES*2(a0),d0
-	lsr.w	d3,d0
-	not.w	d0
-	move.w	d0,d4
+.nrs:	move.w	VP_NPLANES*2(a0),d4
+	beq.s	.nrsk
+	lsr.w	d3,d4
+	not.w	d4
 	move.l	a3,a1
-	moveq	#VP_NPLANES-1,d7
+	moveq	#VP_NPLANES-1,d6
 .nrp:	move.w	(a0)+,d0
 	lsr.w	d3,d0
 	move.w	(a1),d2
 	and.w	d4,d2
 	or.w	d0,d2
 	move.w	d2,(a1)+
-	dbra	d7,.nrp
+	dbra	d6,.nrp
 	addq.l	#2,a0
 	lea	LINE_BYTES(a3),a3
-	move.w	(sp)+,d7
+	dbra	d7,.nrs
+	bra	.cmd
+.nrsk:	lea	VP_ROW_BYTES(a0),a0
+	lea	LINE_BYTES(a3),a3
 	dbra	d7,.nrs
 	bra	.cmd
 
-.nra:	subq.w	#1,d7
-.nraa:	move.w	d7,-(sp)
-	move.w	VP_NPLANES*2(a0),d4
-	not.w	d4
-	move.l	a3,a1
-	moveq	#VP_NPLANES-1,d7
-.nrap:	move.w	(a0)+,d0
-	move.w	(a1),d2
-	and.w	d4,d2
-	or.w	d0,d2
-	move.w	d2,(a1)+
-	dbra	d7,.nrap
-	addq.l	#2,a0
-	lea	LINE_BYTES(a3),a3
-	move.w	(sp)+,d7
-	dbra	d7,.nraa
-	bra	.cmd
-
-.align:	; --- Aligned, both groups ---
+.align:	; --- Aligned: one group, two planes per long; opaque rows written ---
 	subq.w	#1,d7
-.arow:	move.w	d7,-(sp)
-	move.w	VP_NPLANES*2(a0),d4
-	not.w	d4
+.arow:	move.w	VP_NPLANES*2(a0),d4
+	beq.s	.ask
 	move.l	a3,a1
-	moveq	#VP_NPLANES-1,d7
-.ap:	move.w	(a0)+,d0
-	move.w	(a1),d2
-	and.w	d4,d2
-	or.w	d0,d2
-	move.w	d2,(a1)+
-	dbra	d7,.ap
+	moveq	#VP_NPLANES/2-1,d6
+	not.w	d4
+	beq.s	.aop
+	move.w	d4,d0
+	swap	d4
+	move.w	d0,d4
+.ap:	move.l	(a0)+,d0
+	move.l	(a1),d2
+	and.l	d4,d2
+	or.l	d0,d2
+	move.l	d2,(a1)+
+	dbra	d6,.ap
 	addq.l	#2,a0
 	lea	LINE_BYTES(a3),a3
-	move.w	(sp)+,d7
+	dbra	d7,.arow
+	bra	.cmd
+.aop:	move.l	(a0)+,(a1)+
+	dbra	d6,.aop
+	addq.l	#2,a0
+	lea	LINE_BYTES(a3),a3
+	dbra	d7,.arow
+	bra	.cmd
+.ask:	lea	VP_ROW_BYTES(a0),a0
+	lea	LINE_BYTES(a3),a3
 	dbra	d7,.arow
 	bra	.cmd
 
@@ -1186,23 +1372,25 @@ draw_tiles:
 	mulu.w	#LINE_BYTES,d2
 	lea	(a6,d2.l),a3	; screen at (0, y)
 	subq.w	#1,d7
-.lrow:	move.w	d7,-(sp)
-	move.w	VP_NPLANES*2(a0),d0
-	lsl.w	d3,d0		; shift mask left: clipped bits become 0
-	not.w	d0
-	move.w	d0,d4
+.lrow:	move.w	VP_NPLANES*2(a0),d4
+	lsl.w	d3,d4		; shift mask left: clipped bits become 0
+	beq.s	.lsk
+	not.w	d4
 	move.l	a3,a1
-	moveq	#VP_NPLANES-1,d7
+	moveq	#VP_NPLANES-1,d6
 .lp:	move.w	(a0)+,d0
-	lsl.w	d3,d0		; shift plane data left
+	lsl.w	d3,d0
 	move.w	(a1),d2
 	and.w	d4,d2
 	or.w	d0,d2
 	move.w	d2,(a1)+
-	dbra	d7,.lp
+	dbra	d6,.lp
 	addq.l	#2,a0		; skip mask word
 	lea	LINE_BYTES(a3),a3
-	move.w	(sp)+,d7
+	dbra	d7,.lrow
+	bra	.cmd
+.lsk:	lea	VP_ROW_BYTES(a0),a0
+	lea	LINE_BYTES(a3),a3
 	dbra	d7,.lrow
 	bra	.cmd
 
@@ -1505,7 +1693,7 @@ floor_cell:
 	move.w	d0,d3			; ring group of column c
 	and.w	#31,d3
 	move.w	d3,d7			; d7: repeated at +32 groups when < 20
-	lsl.w	#4,d3
+	mulu.w	#FLOOR_GROUP,d3
 	move.l	floor_buf,a4
 	add.w	d3,a4
 	move.l	#FLOOR_SHIFT,a3
@@ -1523,23 +1711,184 @@ floor_cell:
 	move.l	a6,a0
 	cmp.w	#20,d7
 	bhs	.single
-	rept	16
 	move.l	d0,d1
 	swap	d1
 	move.w	d1,(a0)
-	move.w	d1,32*16(a0)
+	move.w	d1,32*FLOOR_GROUP(a0)
 	add.l	d0,d0
 	add.l	a3,a0
-	endr
+	move.l	d0,d1
+	swap	d1
+	move.w	d1,(a0)
+	move.w	d1,32*FLOOR_GROUP(a0)
+	add.l	d0,d0
+	add.l	a3,a0
+	move.l	d0,d1
+	swap	d1
+	move.w	d1,(a0)
+	move.w	d1,32*FLOOR_GROUP(a0)
+	add.l	d0,d0
+	add.l	a3,a0
+	move.l	d0,d1
+	swap	d1
+	move.w	d1,(a0)
+	move.w	d1,32*FLOOR_GROUP(a0)
+	add.l	d0,d0
+	add.l	a3,a0
+	move.l	d0,d1
+	swap	d1
+	move.w	d1,(a0)
+	move.w	d1,32*FLOOR_GROUP(a0)
+	add.l	d0,d0
+	add.l	a3,a0
+	move.l	d0,d1
+	swap	d1
+	move.w	d1,(a0)
+	move.w	d1,32*FLOOR_GROUP(a0)
+	add.l	d0,d0
+	add.l	a3,a0
+	move.l	d0,d1
+	swap	d1
+	move.w	d1,(a0)
+	move.w	d1,32*FLOOR_GROUP(a0)
+	add.l	d0,d0
+	add.l	a3,a0
+	move.l	d0,d1
+	swap	d1
+	move.w	d1,(a0)
+	move.w	d1,32*FLOOR_GROUP(a0)
+	add.l	d0,d0
+	add.l	a3,a0
+	move.l	d0,d1
+	swap	d1
+	move.w	d1,(a0)
+	move.w	d1,32*FLOOR_GROUP(a0)
+	add.l	d0,d0
+	add.l	a3,a0
+	move.l	d0,d1
+	swap	d1
+	move.w	d1,(a0)
+	move.w	d1,32*FLOOR_GROUP(a0)
+	add.l	d0,d0
+	add.l	a3,a0
+	move.l	d0,d1
+	swap	d1
+	move.w	d1,(a0)
+	move.w	d1,32*FLOOR_GROUP(a0)
+	add.l	d0,d0
+	add.l	a3,a0
+	move.l	d0,d1
+	swap	d1
+	move.w	d1,(a0)
+	move.w	d1,32*FLOOR_GROUP(a0)
+	add.l	d0,d0
+	add.l	a3,a0
+	move.l	d0,d1
+	swap	d1
+	move.w	d1,(a0)
+	move.w	d1,32*FLOOR_GROUP(a0)
+	add.l	d0,d0
+	add.l	a3,a0
+	move.l	d0,d1
+	swap	d1
+	move.w	d1,(a0)
+	move.w	d1,32*FLOOR_GROUP(a0)
+	add.l	d0,d0
+	add.l	a3,a0
+	move.l	d0,d1
+	swap	d1
+	move.w	d1,(a0)
+	move.w	d1,32*FLOOR_GROUP(a0)
+	add.l	d0,d0
+	add.l	a3,a0
+	move.l	d0,d1
+	swap	d1
+	move.w	d1,(a0)
+	move.w	d1,32*FLOOR_GROUP(a0)
+	add.l	d0,d0
+	add.l	a3,a0
 	bra	.pln
 .single:
-	rept	16
 	move.l	d0,d1
 	swap	d1
 	move.w	d1,(a0)
 	add.l	d0,d0
 	add.l	a3,a0
-	endr
+	move.l	d0,d1
+	swap	d1
+	move.w	d1,(a0)
+	add.l	d0,d0
+	add.l	a3,a0
+	move.l	d0,d1
+	swap	d1
+	move.w	d1,(a0)
+	add.l	d0,d0
+	add.l	a3,a0
+	move.l	d0,d1
+	swap	d1
+	move.w	d1,(a0)
+	add.l	d0,d0
+	add.l	a3,a0
+	move.l	d0,d1
+	swap	d1
+	move.w	d1,(a0)
+	add.l	d0,d0
+	add.l	a3,a0
+	move.l	d0,d1
+	swap	d1
+	move.w	d1,(a0)
+	add.l	d0,d0
+	add.l	a3,a0
+	move.l	d0,d1
+	swap	d1
+	move.w	d1,(a0)
+	add.l	d0,d0
+	add.l	a3,a0
+	move.l	d0,d1
+	swap	d1
+	move.w	d1,(a0)
+	add.l	d0,d0
+	add.l	a3,a0
+	move.l	d0,d1
+	swap	d1
+	move.w	d1,(a0)
+	add.l	d0,d0
+	add.l	a3,a0
+	move.l	d0,d1
+	swap	d1
+	move.w	d1,(a0)
+	add.l	d0,d0
+	add.l	a3,a0
+	move.l	d0,d1
+	swap	d1
+	move.w	d1,(a0)
+	add.l	d0,d0
+	add.l	a3,a0
+	move.l	d0,d1
+	swap	d1
+	move.w	d1,(a0)
+	add.l	d0,d0
+	add.l	a3,a0
+	move.l	d0,d1
+	swap	d1
+	move.w	d1,(a0)
+	add.l	d0,d0
+	add.l	a3,a0
+	move.l	d0,d1
+	swap	d1
+	move.w	d1,(a0)
+	add.l	d0,d0
+	add.l	a3,a0
+	move.l	d0,d1
+	swap	d1
+	move.w	d1,(a0)
+	add.l	d0,d0
+	add.l	a3,a0
+	move.l	d0,d1
+	swap	d1
+	move.w	d1,(a0)
+	add.l	d0,d0
+	add.l	a3,a0
 .pln:	addq.l	#2,a6
 	dbra	d4,.pl
 	addq.w	#1,d5
@@ -1695,27 +2044,32 @@ draw_floor:
 	bsr	floor_view
 	move.w	d0,d2			; buffer of the fine shift: s * FLOOR_SHIFT
 	and.w	#15,d2
-	mulu.w	#FLOOR_SHIFT/$4000,d2
+	mulu.w	#FLOOR_LINE,d2		; (FLOOR_SHIFT = FLOOR_LINE x 256)
 	lsl.l	#8,d2
-	lsl.l	#6,d2
 	move.l	floor_buf,a2
 	add.l	d2,a2
 	asr.l	#4,d0			; first ring group
 	and.w	#31,d0
-	lsl.w	#4,d0
+	mulu.w	#FLOOR_GROUP,d0
 	add.w	d0,a2
 	move.l	a6,a1
 	move.w	d1,d6			; ring line of screen line 0
 	move.w	#PLAY_H-1,d7
-.line:	move.w	d6,d0
-	and.w	#255,d0
+.line:	move.w	d6,d0			; planes 0-5 of the 20 groups (planes 6-7
+	and.w	#255,d0			; of the screens stay 0)
 	mulu.w	#FLOOR_LINE,d0
 	lea	(a2,d0.l),a0
-	rept	8
-	movem.l	(a0)+,d0-d5/a3-a6
-	movem.l	d0-d5/a3-a6,(a1)
-	lea	40(a1),a1
+	rept	6
+	movem.l	(a0)+,d0-d5/a3-a5
+	movem.l	d0-d2,(a1)
+	movem.l	d3-d5,16(a1)
+	movem.l	a3-a5,32(a1)
+	lea	48(a1),a1
 	endr
+	movem.l	(a0)+,d0-d5
+	movem.l	d0-d2,(a1)
+	movem.l	d3-d5,16(a1)
+	lea	32(a1),a1
 	addq.w	#1,d6
 	dbra	d7,.line
 	movem.l	(sp)+,d0-d7/a0-a6
@@ -1923,6 +2277,18 @@ run_parts:
 ; wall ($DA98: push, shown posts), capsule ($DC50: its item follows it and
 ; runs its behaviour).  Preserves all registers.
 obj_state:
+	movem.l	d0/a2,-(sp)		; (only states 5-7 do something)
+	moveq	#0,d0
+	move.w	E_KIND(a0),d0
+	lsl.w	#KT_SHIFT,d0
+	lea	kind_table+KT_STATE,a2
+	move.b	(a2,d0.l),d0
+	subq.b	#5,d0
+	cmp.b	#2,d0
+	movem.l	(sp)+,d0/a2		; (movem: flags kept)
+	bls.s	.work
+	rts
+.work:
 	movem.l	d0-d7/a1-a4,-(sp)
 	move.w	E_KIND(a0),d0
 	lsl.w	#KT_SHIFT,d0
@@ -2847,13 +3213,18 @@ msg_memory:	dc.b	"Not enough memory",13,10,0
 msg_file:	dc.b	"VP.DAT unreadable (make, then emu/hd/)",13,10,0
 	ifd	BENCH
 bench_hdr:	dc.b	"MESURE: ",0
+	endc
+	ifd	NEED_PRINT
 bench_tail:	dc.b	" ticks / 100 images/s",13,10,0
+drawbench_hdr:	dc.b	"DRAWBENCH (x2 for 100 images): ",0
 	endc
 	even
 
 	section	bss
 screen_front:	ds.l	1
-screen_back:	ds.l	1
+screen_back:	ds.l	1		; drawn
+screen_shown:	ds.l	1		; shown (screen_front: queued, shown at the next VBL)
+show_vbl:	ds.l	1		; frame counter ($466) when screen_front was queued
 buffer:		ds.l	1
 last:		ds.l	1
 frames:		ds.l	1
@@ -2921,6 +3292,14 @@ hit_toggle:	ds.b	1		; alternate tests (a6+$5AAE)
 	even
 po_dx:		ds.w	1		; draw_po: x offset (px)
 clip_h:		ds.w	1		; sprites clipped below this line
+	ifd	PERF
+perf_mark:	ds.l	1		; PERF: 200 Hz counter at the start of a part
+perf_logic:	ds.l	1		; sums in the window: logic, draw (200 Hz)
+perf_draw:	ds.l	1
+perf_frames:	ds.l	1		; images shown, objects alive (sum per image)
+perf_objs:	ds.l	1
+perf_tick0:	ds.w	1
+	endc
 	even
 bomb_count:	ds.w	1		; bomb stock (a6+$D8E) and types (a6+$D8F)
 bomb_types:	ds.b	4
@@ -2952,7 +3331,14 @@ invuln:		ds.w	1
 	endc
 	ifd	BENCH
 bench_start:	ds.l	1
+	endc
+	ifd	NEED_PRINT
 bench_ticks:	ds.l	1
-dec_buf:	ds.b	12
+	endc
+	ifd	BENCH
+
 	even
+	endc
+	ifd	NEED_PRINT
+dec_buf:	ds.b	12
 	endc

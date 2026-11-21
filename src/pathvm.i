@@ -84,6 +84,12 @@ TRIG_SIN	equ	$46E		; quarter-wave table ($11494): sin, cos x 4096
 ; --------------------------------------------------------------------------
 vm_frame:
 	movem.l	d0-d7/a1-a4,-(sp)
+	bsr.s	vm_frame_raw
+	movem.l	(sp)+,d0-d7/a1-a4
+	rts
+
+; vm_frame_raw: the same, registers not preserved (but a0).
+vm_frame_raw:
 	bsr	vm_beh
 	tst.l	E_PC(a0)
 	beq	.np
@@ -93,8 +99,7 @@ vm_frame:
 	btst	#0,E_FLAGS1(a0)		; camera, handled by the caller)
 	beq	.nd
 	subq.w	#CAMERA_DV,E_V(a0)
-.nd:	movem.l	(sp)+,d0-d7/a1-a4
-	rts
+.nd:	rts
 
 ; vm_init: start the object a0 (cleared slot, E_U/E_V/E_PC/E_ATAB set) of the
 ; kind a2 (kind_table entry): object script of the type ($5A3A).
