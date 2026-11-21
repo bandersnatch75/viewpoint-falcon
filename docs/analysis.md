@@ -427,6 +427,31 @@ command (`$6B14`: word << 4); cleared (scroll stops) at `$918A` (boss). Debug: s
 x16 when bit 4 of $100088 is set and a button is held (`$6756`). At 0.5/frame the
 4288 units of stage 1 last ~8600 frames (~2 min 25 s) **to be checked in MAME**.
 
+### Stage floor maps
+
+The floor is drawn with sprite columns (16 px wide, 32 tiles = the whole 512-line
+sprite space) forming a flat image in screen space (the isometric view is in the art),
+scrolled in x and y. Decoded by `make_vp.py` (`area_floor`, `area_palettes`).
+
+- Area table: `$080000.l` -> one long per area index a6+$10 (0: launch sequence, 1: stage
+  1, ...). Descriptor (`$63DC`): LSPC mode byte, config byte (bits 0-1: 0 = one layer,
+  1-2 = two), `$b7e` decor object list (pos.w, x.w, gid.w: graphics created when the
+  camera gets within $150 px, `$6B6E`), `$a74` table, `$b88` checkpoint positions, then per
+  layer: mode.w (4 = normal speed, 8 = half, $C = double) and a segment list pointer.
+- Segment (10 bytes, `$64FC`): count.w (0 = repeated for ever, $FFFF = jump by the next
+  word), height.w and width.w in 16 px, block.l (0 = empty). Block: n.w, a dictionary of
+  n x 4 bytes of 2-tile strips (code.w, attr.w twice: 16x32 px), then width x height/2
+  strip offsets (column-major, byte offsets into the dictionary). Column uploads go
+  through RAM buffers at $107642 (`$6C96`).
+- Stage 1 (area 1): two layers at the same speed; layer 0 = block $087F8E (256 columns) then
+  block $08B700 (64 columns) repeated, layer 1 = block $08C192 (256 columns), 4096 + 1024 x
+  512 px, palettes 16-23.
+- Palettes (`$202A`): `$07A000.l` -> per area index + 1, a list of copies count.w, source.l,
+  palette RAM destination.l (area 1: $80 colours from $07A368 to palette 16), ending with 0.
+- Position (checked on two MAME snapshots): screen x 0 shows image x = a6+$A20 (= camera
+  pos + lateral), the Neo Geo screen top shows image row (92 - a6+$A1E) mod 512 (a6+$A1E =
+  pos / 2 without lateral camera).
+
 ### Object type scripts
 
 Type script (`$E372`), first byte = opcode:

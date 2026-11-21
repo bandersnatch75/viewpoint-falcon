@@ -775,6 +775,84 @@ def kind_info(p_rom, typ):
     return p_rom[s + 1], cls, max(1, p_rom[s + 3])
 
 
+# Stage floors (see docs/analysis.md, "Stage floor maps")
+STAGE_AREA = {1: 1}                 # stage -> area index a6+$10
+FLOOR_ROWS = 32                     # cells of 16 px: the 512-line sprite space
+NG_FLOOR_Y0 = 92                    # image row at the top of the Neo Geo screen: 92 - a6+$A1E
+
+
+def area_palettes(p_rom, area):
+    """Palette RAM loaded for an area ($202A): {palette index: 16 colour words}."""
+    L = lambda a: struct.unpack_from(">I", p_rom, a)[0]
+    W = lambda a: struct.unpack_from(">H", p_rom, a)[0]
+    a = L(0x7A000) + 2 * (area + 1)
+    a += W(a)
+    pals = {}
+    while True:
+        n = W(a)
+        a += 2
+        if n == 0:
+            return pals
+        assert not n & 0x8000, f"area {area}: palette command {n:#x} not handled"
+        src, dst = L(a), L(a + 4)
+        a += 8
+        for i in range(n):
+            col = (dst - 0x400000) // 2 + i
+            pals.setdefault(col // 16, [0] * 16)[col % 16] = W(src + 2 * i)
+
+
+def area_floor(p_rom, area):
+    """Floor of an area: (columns, loop start, loop width).
+
+    columns[c][r] = [(tile code, attr) or None per layer] for 16x16 cells,
+    from the layer segment lists ($64FC): count (0 = for ever), height,
+    width (in 16 px), block = dictionary of 2-tile strips + column-major
+    strip offsets.  Same-speed layers (mode 4) are merged; the segment of
+    layer 0 repeated for ever is the loop.
+    """
+    L = lambda a: struct.unpack_from(">I", p_rom, a)[0]
+    W = lambda a: struct.unpack_from(">H", p_rom, a)[0]
+    desc = L(L(0x80000) + 4 * area)
+    cfg = p_rom[desc + 1] & 3
+    q = desc + 14
+    layers = []
+    for _ in range(1 if cfg == 0 else 2):
+        mode, seg = W(q), L(q + 2)
+        q += 6
+        assert mode == 4, f"area {area}: layer mode {mode} not handled"
+        layers.append(seg)
+    cols = []
+    loop = None
+    for li, seg in enumerate(layers):
+        x = 0
+        a = seg
+        while True:
+            count, h, w, blk = W(a), W(a + 2), W(a + 4), L(a + 6)
+            assert count != 0xFFFF and h * 16 == FLOOR_ROWS * 16
+            for _ in range(1 if count == 0 else count):
+                for c in range(w):
+                    while len(cols) <= x + c:
+                        cols.append([[None] * len(layers) for _ in range(FLOOR_ROWS)])
+                    if blk:
+                        n = W(blk)
+                        a4 = blk + 2
+                        idx = a4 + n * 4
+                        for strip in range(FLOOR_ROWS // 2):
+                            e = a4 + W(idx + (c * (FLOOR_ROWS // 2) + strip) * 2)
+                            for k in range(2):
+                                code, attr = W(e + k * 4), W(e + k * 4 + 2)
+                                code |= ((attr >> 4) & 0xF) << 16
+                                if code:
+                                    cols[x + c][strip * 2 + k][li] = (code, attr)
+                x += w
+            if count == 0:
+                if li == 0:
+                    loop = (x - w, w)
+                break
+            a += 10
+    return cols[:loop[0] + loop[1]], loop[0], loop[1]
+
+
 def main_render():
     """Generate data for the runtime sprite renderer prototype.
 
@@ -797,82 +875,16 @@ def main_render():
 
     c1_data = open(C1_ROM, "rb").read()
     c2_data = open(C2_ROM, "rb").read()
-    pal_data = open(PALETTES_BIN, "rb").read()
-    scb1 = open(SCB1_BIN, "rb").read()
-    scb3 = open(SCB3_BIN, "rb").read()
-    scb4 = open(SCB4_BIN, "rb").read()
-    sprlist = open(SPRLIST_BIN, "rb").read()
-
-    # --- Parse sprite list (active sprites, in priority order) ---
-    active_order = []
-    for i in range(127):
-        if i * 2 + 2 > len(sprlist):
-            break
-        v = struct.unpack_from(">H", sprlist, i * 2)[0]
-        sn = v & 0x1FF
-        if sn == 0:
-            break
-        active_order.append(sn)
-    active_set = set(active_order)
-    print(f"Active sprites: {len(active_order)}")
-
-    # --- Parse SCB3/SCB4 for all sprites ---
-    spr_info = {}
-    for s in range(381):
-        v3 = struct.unpack_from(">H", scb3, s * 2)[0]
-        v4 = struct.unpack_from(">H", scb4, s * 2)[0]
-        spr_info[s] = {
-            "sticky": (v3 >> 6) & 1,
-            "height": (v3 & 0x3F) + 1,
-            "y_raw": (v3 >> 7) & 0x1FF,
-            "x_raw": (v4 >> 7) & 0x1FF,
-        }
-
-    # --- Build chains (only active sprites) ---
-    chains = []
-    cur = None
-    for s in range(381):
-        info = spr_info[s]
-        if not info["sticky"]:
-            if cur:
-                chains.append(cur)
-            if s not in active_set:
-                cur = None
-                continue
-            cur = {
-                "head": s,
-                "y_raw": info["y_raw"],
-                "height": info["height"],
-                "x_raw": info["x_raw"],
-                "sprites": [s],
-            }
-        elif cur:
-            if s not in active_set:
-                continue
-            cur["sprites"].append(s)
-    if cur:
-        chains.append(cur)
-
-    active_chains = [c for c in chains if c["y_raw"] != 0 or c["height"] != 1]
-    print(f"Active chains: {len(active_chains)}")
-
-    # --- Identify used palettes, build Falcon palette mapping ---
-    used_pals = set()
-    for chain in active_chains:
-        for s in chain["sprites"]:
-            for t in range(chain["height"]):
-                off = s * 128 + t * 4
-                if off + 4 > len(scb1):
-                    break
-                tn = struct.unpack_from(">H", scb1, off)[0]
-                attr = struct.unpack_from(">H", scb1, off + 2)[0]
-                if tn != 0:
-                    used_pals.add((attr >> 8) & 0xFF)
-    # Object graphics from the P-ROM tables: frames relative to their anchor,
-    # each set with its own palette (see docs/analysis.md, "Object graphics")
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import vp_waves
     p_rom = vp_waves.load_prom()
+    floor_cols, floor_loop, floor_loopw = area_floor(p_rom, STAGE_AREA[1])
+    floor_pals = area_palettes(p_rom, STAGE_AREA[1])
+    used_pals = sorted({t[1] >> 8 for col in floor_cols for cell in col for t in cell if t})
+    print(f"Floor: area {STAGE_AREA[1]}, {len(floor_cols)} columns (loop from {floor_loop}, "
+          f"{floor_loopw} wide), palettes {used_pals}")
+    # Object graphics from the P-ROM tables: frames relative to their anchor,
+    # each set with its own palette (see docs/analysis.md, "Object graphics")
     SPRITE_SETS = [                 # name, graphic id, frames (0-based)
         ("SHIP", 0x01, range(15)),      # tilt: 0-2 / 12-14 full, 6-8 level (engine cycle)
         ("SHOT", 0x05, range(8)),       # 0-1 in flight, 2-7 impact
@@ -905,20 +917,13 @@ def main_render():
                          [frame_tiles(p_rom, gid, f, pal_of) for f in used], (0, 0))
 
     # Assign palette slots (0-based, deduplicated by color data)
-    ng_pal_key = {}
-    for p in range(256):
-        ng_pal_key[p] = tuple(
-            struct.unpack_from(">H", pal_data, (p * 16 + j) * 2)[0]
-            for j in range(16)
-        )
     key_to_slot = {}
     slot_rgb = []
     pal_slot = {}
-    for p in sorted(used_pals):
-        key = ng_pal_key[p]
+    for p in used_pals:
+        key = tuple(floor_pals[p])
         if key not in key_to_slot:
-            slot = len(key_to_slot)
-            key_to_slot[key] = slot
+            key_to_slot[key] = len(key_to_slot)
             slot_rgb.append([ng_to_rgb(w) for w in key])
         pal_slot[p] = key_to_slot[key]
     for name, (_, frames, _) in sets.items():
@@ -1031,36 +1036,47 @@ def main_render():
             tile_bank_data += struct.pack(">H", mask_word)
         return idx
 
-    # --- Build render command lists ---
-    # All active chains are background (floor + floor decorations).
-    # The ship is NOT in the active sprite list; its tiles (79-82, pal 48)
-    # are extracted directly from the C-ROMs.
-    bg_cmds = []
-    for ci, chain in enumerate(reversed(active_chains)):
-        y_ng = 496 - chain["y_raw"]
-        h = chain["height"]
-        x_head = chain["x_raw"]
-        if x_head >= 0x1E0:
-            x_head -= 512
+    # --- Floor: merged layers per 16x16 cell, unmasked tiles (planes only) ---
+    floor_tile_map = {}             # pixel bytes -> floor tile index
+    floor_tile_data = bytearray()
+    floor_map = []                  # column-major: tile index per (column, row)
+    pix_cache = {}
 
-        for col_idx, s in enumerate(chain["sprites"]):
-            x_pos = x_head + col_idx * 16
-            for t in range(h):
-                off = s * 128 + t * 4
-                if off + 4 > len(scb1):
-                    break
-                tn = struct.unpack_from(">H", scb1, off)[0]
-                attr = struct.unpack_from(">H", scb1, off + 2)[0]
-                if tn == 0:
-                    continue
-                pal_idx = (attr >> 8) & 0xFF
-                hf = attr & 1
-                vf = (attr >> 1) & 1
-                p_slot = pal_slot.get(pal_idx, 0)
-                bank_idx = add_tile(tn, p_slot, hf, vf)
-                y_scr = y_ng + t * 16 - Y_CROP
-                if -15 <= y_scr < SCR_H and -15 <= x_pos < SCR_W:
-                    bg_cmds.append((x_pos, y_scr, bank_idx))
+    def cell_pixels(cell):
+        out = np.zeros((16, 16), dtype=np.uint8)
+        for t in cell:              # layer 0 first, upper layers over it
+            if not t:
+                continue
+            if t not in pix_cache:
+                code, attr = t
+                px = decode_tile_mame(c1_data, c2_data, code)
+                if attr & 1:
+                    px = px[:, ::-1]
+                if attr & 2:
+                    px = px[::-1, :]
+                slot = pal_slot[attr >> 8]
+                lut = np.array([color_remap.get((slot, ci), 0) for ci in range(16)], np.uint8)
+                pix_cache[t] = (px != 0, lut[px])
+            m, v = pix_cache[t]
+            out[m] = v[m]
+        return out
+
+    for col in floor_cols:
+        for cell in col:
+            px = cell_pixels(cell)
+            key = px.tobytes()
+            if key not in floor_tile_map:
+                floor_tile_map[key] = len(floor_tile_map)
+                for row in range(16):
+                    for p in range(n_planes):
+                        word = 0
+                        for x in range(16):
+                            if (px[row, x] >> p) & 1:
+                                word |= 1 << (15 - x)
+                        floor_tile_data += struct.pack(">H", word)
+            floor_map.append(floor_tile_map[key])
+    print(f"Floor: {len(floor_tile_map)} tiles ({len(floor_tile_data) // 1024} KB), "
+          f"map {len(floor_cols)} x {FLOOR_ROWS}")
 
     # Sprite sets: per frame, tiles relative to the frame anchor
     set_lists = {}
@@ -1093,23 +1109,17 @@ def main_render():
         kind_boxes.append((x0 + 2, y0 + 2, x1 - x0 - 4, y1 - y0 - 4))
 
     n_bank = len(tile_bank_map)
-    n_cmds = len(bg_cmds)
     print(f"Tile bank: {n_bank} tiles, {len(tile_bank_data)} bytes "
           f"({len(tile_bank_data) // 1024} KB)")
-    print(f"Render commands: {n_cmds} visible tiles")
 
     # Place ship at center-bottom of screen initially (top-left of its 32x32 box)
     pl_ox = (SCR_W - 32) // 2
     pl_oy = SCR_H - 48
 
-    print(f"  Background: {len(bg_cmds)} tiles")
     print(f"  Player: default pos ({pl_ox},{pl_oy})")
 
     # --- Pack command lists ---
-    bg_data = bytearray()
-    for x, y, idx in bg_cmds:
-        bg_data += struct.pack(">hhH", x, y, idx)
-    bg_data += struct.pack(">h", 0x7FFF)
+    floor_map_data = struct.pack(f">{len(floor_map)}H", *floor_map)
 
     # sprite sets: frame offset table (words, from the set start) then lists
     set_data = {}
@@ -1132,9 +1142,10 @@ def main_render():
     # --- Write output ---
     pal_size = len(videl_pal)
     bank_size = len(tile_bank_data)
-    bg_offset = pal_size + bank_size
+    ft_offset = pal_size + bank_size
+    fm_offset = ft_offset + len(floor_tile_data)
     set_offset = {}
-    off = bg_offset + len(bg_data)
+    off = fm_offset + len(floor_map_data)
     for name in set_data:
         set_offset[name] = off
         off += len(set_data[name])
@@ -1147,7 +1158,8 @@ def main_render():
     with open(raw_path, "wb") as f:
         f.write(videl_pal)
         f.write(tile_bank_data)
-        f.write(bg_data)
+        f.write(floor_tile_data)
+        f.write(floor_map_data)
         for name in set_data:
             f.write(set_data[name])
         f.write(wv_data)
@@ -1176,12 +1188,16 @@ def main_render():
                 f"({n_planes}p + mask, 16 rows)\n")
         f.write(f"VP_ROW_BYTES\tequ\t{tile_row_bytes}\t\t; bytes per tile row\n")
         f.write(f"VP_NPLANES\tequ\t{n_planes}\n")
-        f.write(f"VP_BG_CMDS\tequ\t{bg_offset}\t\t; background command list\n")
-        f.write(f"VP_BG_NCMDS\tequ\t{len(bg_cmds)}\t\t; background tile draws\n")
+        f.write(f"VP_FLOOR_TILES\tequ\t{ft_offset}\t\t; floor tiles: {n_planes} plane words per row\n")
+        f.write(f"VP_FLOOR_NTILES\tequ\t{len(floor_tile_map)}\n")
+        f.write(f"VP_FLOOR_MAP\tequ\t{fm_offset}\t\t; floor map: tile.w per cell, column-major\n")
+        f.write(f"VP_FLOOR_COLS\tequ\t{len(floor_cols)}\t\t; columns of 16 px\n")
+        f.write(f"VP_FLOOR_ROWS\tequ\t{FLOOR_ROWS}\t\t; rows of 16 px (the image wraps)\n")
+        f.write(f"VP_FLOOR_LOOP\tequ\t{floor_loop}\t\t; first column of the loop\n")
+        f.write(f"VP_FLOOR_LOOPW\tequ\t{floor_loopw}\t\t; loop width in columns\n")
+        f.write(f"VP_FLOOR_Y0\tequ\t{NG_FLOOR_Y0 + Y_CROP}\t\t; image row on line 0 = Y0 - pos/2\n")
         f.write(f"VP_PL_OX\tequ\t{pl_ox}\t\t; player origin X (top-left of its box)\n")
         f.write(f"VP_PL_OY\tequ\t{pl_oy}\t\t; player origin Y\n")
-        f.write(f"VP_CMDS\t\tequ\t{bg_offset}\t\t; (compat) first command list\n")
-        f.write(f"VP_NCMDS\tequ\t{n_cmds}\t\t; total tile draws\n")
         for name, (label, frames, (ax, ay)) in sets.items():
             f.write(f"VP_{name}\t\tequ\t{set_offset[name]}\t\t; {label}: "
                     f"frame offsets.w then lists\n")
@@ -1198,8 +1214,7 @@ def main_render():
         f.write(f"VP_HUD_COLOR\tequ\t{hud_color}\t\t; HUD band: text colour (reserved entry)\n")
         f.write(f"VP_HUD_BG\tequ\t{hud_bg}\t\t; HUD band: background colour (reserved entry)\n")
         f.write(f"VP_SCREEN_Y0\tequ\t{NG_SCREEN_Y0 - Y_CROP}\t\t; anchor Y = Y0 - (v-u)/32\n")
-        f.write(f"VP_BG_PX\tequ\t320\t\t; background X repeat period\n")
-        f.write(f"VP_BG_PY\tequ\t144\t\t; background Y repeat period\n")
+        f.write(f"VP_SCROLL_START\tequ\t{SCROLL_START}\t\t; camera pos at stage start (px)\n")
         f.write(f"VP_NPALS\tequ\t1\n")
         f.write(f"VP_PAGES\tequ\t1\n")
         f.write(f"RENDER_MODE\tequ\t1\n")

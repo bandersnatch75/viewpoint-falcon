@@ -85,6 +85,10 @@ SCORE_INC	equ	100		; basic enemy (orig 10 BCD; kept 100 for prototype)
 EXTRA_LIFE_1	equ	50000		; first extra life threshold (orig default)
 EXTRA_LIFE_N	equ	30000		; then every N (orig default)
 CHARGE_TIME	equ	64		; charge shot threshold (orig 75 at 59Hz)
+FLOOR_LINE	equ	52*16		; ring line: 32 groups + 20 repeated (copies stay contiguous)
+FLOOR_SHIFT	equ	FLOOR_LINE*256	; one pre-shifted ring buffer (256 lines)
+FLOOR_TILE	equ	16*VP_NPLANES*2	; bytes per floor tile (planes only)
+FLOOR_BUDGET	equ	2		; floor cells built per tick while scrolling
 PLAY_H		equ	184		; lines 0-183: game; 184-199: opaque HUD band
 HUD_Y		equ	189
 
@@ -115,6 +119,17 @@ main:
 	beq	.memory
 	move.l	d0,buffer
 
+	ifd	RENDER_MODE
+	move.w	#3,-(sp)		; 16 pre-shifted floor ring buffers
+	move.l	#FLOOR_SHIFT*16,-(sp)
+	move.w	#$44,-(sp)
+	trap	#1
+	addq.l	#8,sp
+	tst.l	d0
+	beq	.memory
+	move.l	d0,floor_buf
+	endc
+
 	lea	name_dat,a0
 	move.l	buffer,a1
 	bsr	lzb_load
@@ -134,6 +149,12 @@ main:
 	ifd	RENDER_MODE
 	move.w	#VP_PL_OX,player_x
 	move.w	#VP_PL_OY,player_y
+	move.l	buffer,d0
+	add.l	#VP_FLOOR_MAP,d0
+	move.l	d0,floor_map_ptr
+	move.l	buffer,d0
+	add.l	#VP_FLOOR_TILES,d0
+	move.l	d0,floor_tiles_ptr
 	bsr	stage_start
 	move.w	#INIT_LIVES,lives
 	clr.l	score
@@ -331,27 +352,17 @@ logic:
 	ble.s	.pyok2
 	move.w	#PLAY_H-48,player_y
 .pyok2:
-	; Floor scroll: the original camera moves +8 v units per frame, so the floor
-	; moves x -0.5, y +0.25 px per original frame (positions in 1/16 px)
+	; Camera: scroll position in 1/16 px, +8 per original frame (a6+$A12); the
+	; floor image is at x = pos, row Y0 - pos/2 on line 0 (calibrated in MAME)
 	move.w	ng_frames,d2
-	move.w	floor_fx,d3
-	move.w	floor_fy,d4
-	bra.s	.flin
-.flfr:	subq.w	#8,d3
-	addq.w	#4,d4
-.flin:	dbra	d2,.flfr
-	cmp.w	#-VP_BG_PX*16,d3
-	bgt.s	.flx
-	add.w	#VP_BG_PX*16,d3
-.flx:	cmp.w	#VP_BG_PY*16,d4
-	blt.s	.fly
-	sub.w	#VP_BG_PY*16,d4
-.fly:	move.w	d3,floor_fx
-	move.w	d4,floor_fy
-	asr.w	#4,d3
-	asr.w	#4,d4
-	move.w	d3,cam_x
-	move.w	d4,cam_y
+	ext.l	d2
+	lsl.l	#3,d2
+	add.l	d2,cam16
+	move.l	d0,-(sp)		; (d0: controls, still needed by the fire button)
+	bsr	floor_view
+	move.l	d3,cam_fy16
+	move.l	(sp)+,d0
+	bsr	floor_update
 	; --- Projectile logic ---
 	; Shots fly along +v (isometric forward); after a hit they play the impact
 	lea	proj_data,a0
@@ -473,22 +484,28 @@ logic:
 .ein:	dbra	d3,.estp
 
 	; screen anchor X = (u+v)/16, Y = Y0 - (v-u)/32, rounded relative to the
-	; floor scroll (cam + (pos16 - floor16) / 16): a still object keeps the same
-	; offset in pixels from the floor instead of crossing pixels at other times
+	; floor camera ((pos16 + floor16) / 16 - floor16 / 16): a still object keeps
+	; the same offset in pixels from the floor
 	move.w	E_U(a0),d2
 	move.w	E_V(a0),d3
 	move.w	d3,d4
 	add.w	d2,d4			; x16 = u+v
-	sub.w	floor_fx,d4
-	asr.w	#4,d4
-	add.w	cam_x,d4
+	ext.l	d4
+	move.l	cam16,d6
+	add.l	d6,d4
+	asr.l	#4,d4
+	asr.l	#4,d6
+	sub.l	d6,d4
 	sub.w	d2,d3			; y16 = 16 Y0 - (v-u)/2
 	asr.w	#1,d3
 	neg.w	d3
 	add.w	#VP_SCREEN_Y0*16,d3
-	sub.w	floor_fy,d3
-	asr.w	#4,d3
-	add.w	cam_y,d3
+	ext.l	d3
+	move.l	cam_fy16,d6
+	add.l	d6,d3
+	asr.l	#4,d3
+	asr.l	#4,d6
+	sub.l	d6,d3
 	move.w	d4,E_X(a0)
 	move.w	d3,E_Y(a0)
 	; mark seen once its box is on screen; reclaim once it has left (or too old)
@@ -767,47 +784,12 @@ draw:
 	move.l	a0,a6
 
 	ifd	RENDER_MODE
-	; --- render mode: clear screen, then draw tiles from command list ---
+	; Pass 1: the floor, copied from the pre-shifted ring buffers (covers the
+	; whole play area: no clear needed)
+	bsr	draw_floor
 
-	; Clear screen to black
-	moveq	#0,d1
-	move.l	d1,d2
-	move.l	d1,d3
-	move.l	d1,d4
-	move.l	d1,d5
-	move.l	d1,d6
-	move.l	d1,d7
-	move.l	d1,a1
-	move.l	d1,a2
-	move.l	d1,a3
-	move.l	a6,a0
-	move.w	#PLAY_H*LINE_BYTES/40-1,d0
-.cls:	movem.l	d1-d7/a1-a3,(a0)
-	lea	40(a0),a0
-	dbra	d0,.cls
-
-	; Set up tile bank base (shared by both passes)
-	move.l	buffer,a5
+	move.l	buffer,a5		; tile bank for the sprite passes
 	add.l	#VP_BANK,a5
-
-	; Draw background tiles (2x3 tiled copies for seamless scroll)
-	moveq	#2,d6
-	move.w	cam_y,bg_vy
-.bgvl:	move.w	cam_x,render_ox
-	move.w	bg_vy,render_oy
-	move.w	d6,-(sp)
-	move.l	buffer,a4
-	add.l	#VP_BG_CMDS,a4
-	bsr	draw_tiles
-	move.w	cam_x,d0
-	add.w	#VP_BG_PX,d0
-	move.w	d0,render_ox
-	move.l	buffer,a4
-	add.l	#VP_BG_CMDS,a4
-	bsr	draw_tiles
-	move.w	(sp)+,d6
-	sub.w	#VP_BG_PY,bg_vy
-	dbra	d6,.bgvl
 
 	; Pass 2: draw the ship (roll frame), flashing while invulnerable
 	tst.w	invuln
@@ -1369,12 +1351,240 @@ draw_set:
 	movem.l	(sp)+,d6/a4-a5
 	rts
 
-; stage_start: rewind the stage wave table
+; stage_start: rewind the stage wave table and the camera, rebuild the floor
 stage_start:
 	move.l	buffer,a0
 	add.l	#VP_WAVES,a0
 	move.l	a0,wave_ptr
 	clr.w	stage_tick
+	move.l	#VP_SCROLL_START*16,cam16
+	bsr	floor_view
+	move.l	d3,cam_fy16
+	bra	floor_init
+
+; --------------------------------------------------------------------------
+; Floor: the stage floor image (VP_FLOOR_MAP of 16x16 cells, wrapping every 512
+; lines) is kept in 16 ring buffers, one per horizontal fine shift s: in buffer s,
+; ring group c & 31 of line R & 255 holds image pixels 16c+s .. 16c+s+15 of row R
+; (groups 0-19 are repeated at 32-51).  Cells are built as the camera moves;
+; each frame copies 320 x PLAY_H pixels of the buffer of the current shift.
+; --------------------------------------------------------------------------
+
+; floor_view: d0.l = image x on screen column 0, d1.l = image row on line 0
+; (not wrapped), d3.l = that row in 1/16 px.
+floor_view:
+	move.l	cam16,d0
+	move.l	d0,d3
+	asr.l	#4,d0
+	asr.l	#1,d3
+	neg.l	d3
+	add.l	#VP_FLOOR_Y0*16,d3
+	move.l	d3,d1
+	asr.l	#4,d1
+	rts
+
+; floor_mapcol: d3.w = column of the floor map for image column d3.w (the end
+; of the area loops)
+floor_mapcol:
+	cmp.w	#VP_FLOOR_COLS,d3
+	blo.s	.ok
+	sub.w	#VP_FLOOR_LOOP,d3
+	and.w	#VP_FLOOR_LOOPW-1,d3	; (loop width: a power of two)
+	add.w	#VP_FLOOR_LOOP,d3
+.ok:	rts
+
+; floor_cell: build cell (column d0.w, row d1.w) in the 16 shifted buffers,
+; from the floor tiles of columns d0 and d0+1.  Preserves all registers.
+floor_cell:
+	movem.l	d0-d7/a0-a6,-(sp)
+	move.w	d1,d2			; map row * 2
+	and.w	#VP_FLOOR_ROWS-1,d2
+	add.w	d2,d2
+	move.l	floor_map_ptr,a5
+	move.l	floor_tiles_ptr,a6
+	move.w	d0,d3			; tile of column c
+	bsr.s	floor_mapcol
+	mulu.w	#VP_FLOOR_ROWS*2,d3
+	lea	(a5,d3.l),a1
+	moveq	#0,d4
+	move.w	(a1,d2.w),d4
+	mulu.w	#FLOOR_TILE,d4
+	lea	(a6,d4.l),a1
+	move.w	d0,d3			; tile of column c+1
+	addq.w	#1,d3
+	bsr.s	floor_mapcol
+	mulu.w	#VP_FLOOR_ROWS*2,d3
+	lea	(a5,d3.l),a2
+	moveq	#0,d4
+	move.w	(a2,d2.w),d4
+	mulu.w	#FLOOR_TILE,d4
+	lea	(a6,d4.l),a2
+	move.w	d0,d3			; ring group of column c
+	and.w	#31,d3
+	move.w	d3,d7			; d7: repeated at +32 groups when < 20
+	lsl.w	#4,d3
+	move.l	floor_buf,a4
+	add.w	d3,a4
+	move.l	#FLOOR_SHIFT,a3
+	move.w	d1,d5			; first line of the cell
+	lsl.w	#4,d5
+	moveq	#15,d6
+.row:	move.w	d5,d0
+	and.w	#255,d0
+	mulu.w	#FLOOR_LINE,d0
+	lea	(a4,d0.l),a6
+	moveq	#VP_NPLANES-1,d4
+.pl:	move.w	(a1)+,d0		; d0 = tile c << 16 | tile c+1 (plane word)
+	swap	d0
+	move.w	(a2)+,d0
+	move.l	a6,a0
+	cmp.w	#20,d7
+	bhs	.single
+	rept	16
+	move.l	d0,d1
+	swap	d1
+	move.w	d1,(a0)
+	move.w	d1,32*16(a0)
+	add.l	d0,d0
+	add.l	a3,a0
+	endr
+	bra	.pln
+.single:
+	rept	16
+	move.l	d0,d1
+	swap	d1
+	move.w	d1,(a0)
+	add.l	d0,d0
+	add.l	a3,a0
+	endr
+.pln:	addq.l	#2,a6
+	dbra	d4,.pl
+	addq.w	#1,d5
+	dbra	d6,.row
+	movem.l	(sp)+,d0-d7/a0-a6
+	rts
+
+; floor_init: build the whole window (columns col0..col0+20, rows r0-1..r0+12)
+floor_init:
+	movem.l	d0-d7,-(sp)
+	bsr	floor_view
+	asr.l	#4,d0
+	asr.l	#4,d1
+	move.w	d0,d6
+	add.w	#20,d6
+	move.w	d6,fl_chi
+	subq.w	#1,d1
+	move.w	d1,fl_rlo
+	clr.w	fl_job
+	move.w	d0,d4			; d4: column, d5: row
+.col:	move.w	fl_rlo,d5
+	moveq	#13,d7
+.r:	move.w	d4,d0
+	move.w	d5,d1
+	bsr	floor_cell
+	addq.w	#1,d5
+	dbra	d7,.r
+	addq.w	#1,d4
+	cmp.w	d6,d4
+	ble.s	.col
+	movem.l	(sp)+,d0-d7
+	rts
+
+; floor_update: build up to FLOOR_BUDGET cells of the next column (right) or
+; row (top) the camera will need.
+floor_update:
+	movem.l	d0-d7,-(sp)
+	bsr	floor_view
+	asr.l	#4,d0
+	asr.l	#4,d1
+	move.w	d0,fl_col0
+	move.w	d1,fl_row0
+	moveq	#FLOOR_BUDGET-1,d7
+.cell:	tst.w	fl_job
+	bne	.run
+	move.w	fl_col0,d0		; next column needed?
+	add.w	#20,d0
+	cmp.w	fl_chi,d0
+	ble.s	.tryrow
+	move.w	fl_chi,d0		; column job: rows r0-1 .. r0+12
+	addq.w	#1,d0
+	move.w	d0,fl_chi
+	move.w	d0,fl_jc
+	move.w	fl_row0,d0
+	subq.w	#1,d0
+	move.w	d0,fl_jr
+	add.w	#13,d0
+	move.w	d0,fl_jend
+	move.w	#1,fl_job
+	bra.s	.run
+.tryrow:
+	move.w	fl_row0,d0		; next row needed?
+	subq.w	#1,d0
+	cmp.w	fl_rlo,d0
+	bge	.done
+	move.w	fl_rlo,d0		; row job: built columns from col0
+	subq.w	#1,d0
+	move.w	d0,fl_rlo
+	move.w	d0,fl_jr
+	move.w	fl_col0,fl_jc
+	move.w	fl_col0,d0
+	add.w	#20,d0
+	cmp.w	fl_chi,d0
+	ble.s	.rend
+	move.w	fl_chi,d0
+.rend:	move.w	d0,fl_jend
+	move.w	#2,fl_job
+.run:	move.w	fl_jc,d0
+	move.w	fl_jr,d1
+	bsr	floor_cell
+	cmp.w	#1,fl_job
+	bne.s	.rjob
+	move.w	fl_jr,d0		; column job: next row
+	cmp.w	fl_jend,d0
+	bge.s	.jdone
+	addq.w	#1,fl_jr
+	bra.s	.next
+.rjob:	move.w	fl_jc,d0		; row job: next column
+	cmp.w	fl_jend,d0
+	bge.s	.jdone
+	addq.w	#1,fl_jc
+	bra.s	.next
+.jdone:	clr.w	fl_job
+.next:	dbra	d7,.cell
+.done:	movem.l	(sp)+,d0-d7
+	rts
+
+; draw_floor: copy the play area from the buffer of the current shift to the
+; screen a6.  Preserves all registers.
+draw_floor:
+	movem.l	d0-d7/a0-a6,-(sp)
+	bsr	floor_view
+	move.w	d0,d2			; buffer of the fine shift: s * FLOOR_SHIFT
+	and.w	#15,d2
+	mulu.w	#FLOOR_SHIFT/$4000,d2
+	lsl.l	#8,d2
+	lsl.l	#6,d2
+	move.l	floor_buf,a2
+	add.l	d2,a2
+	asr.l	#4,d0			; first ring group
+	and.w	#31,d0
+	lsl.w	#4,d0
+	add.w	d0,a2
+	move.l	a6,a1
+	move.w	d1,d6			; ring line of screen line 0
+	move.w	#PLAY_H-1,d7
+.line:	move.w	d6,d0
+	and.w	#255,d0
+	mulu.w	#FLOOR_LINE,d0
+	lea	(a2,d0.l),a0
+	rept	8
+	movem.l	(a0)+,d0-d5/a3-a6
+	movem.l	d0-d5/a3-a6,(a1)
+	lea	40(a1),a1
+	endr
+	addq.w	#1,d6
+	dbra	d7,.line
+	movem.l	(sp)+,d0-d7/a0-a6
 	rts
 
 ; spawn_expl: d0=x, d1=y.  Finds a free explosion slot and sets it up.
@@ -1450,11 +1660,19 @@ cur_pal:	ds.w	1
 nav_delay:	ds.w	1
 pal_saved:	ds.l	256
 	ifd	RENDER_MODE
-cam_x:		ds.w	1
-cam_y:		ds.w	1
-floor_fx:	ds.w	1		; floor scroll in 1/16 px (cam_x = floor_fx/16)
-floor_fy:	ds.w	1
-bg_vy:		ds.w	1
+cam16:		ds.l	1		; camera: scroll position in 1/16 px
+cam_fy16:	ds.l	1		; floor image row on line 0, 1/16 px (not wrapped)
+floor_buf:	ds.l	1		; 16 pre-shifted floor ring buffers
+floor_map_ptr:	ds.l	1
+floor_tiles_ptr:	ds.l	1
+fl_col0:	ds.w	1		; floor window: first column, first row of the view
+fl_row0:	ds.w	1
+fl_chi:		ds.w	1		; last column built, first row built
+fl_rlo:		ds.w	1
+fl_job:		ds.w	1		; 0 none, 1 column, 2 row being built
+fl_jc:		ds.w	1
+fl_jr:		ds.w	1
+fl_jend:	ds.w	1
 player_x:	ds.w	1
 player_y:	ds.w	1
 render_ox:	ds.w	1

@@ -68,3 +68,19 @@ repeated in `CLAUDE.md` (Architecture decisions).
 - Not handled yet: composite types (boss $06, tank $0C, cannons $0F), the $FF formation
   scripts, records placed with u & 3 = 1 or 3, enemy shots (path/animation spawn events),
   turrets aiming at the player (their directional frames use the start heading).
+
+## 2026-11-21: stage floor from the ROM, pre-shifted ring buffers
+- Context: the floor was a 320x144 pattern captured from MAME VRAM, redrawn every frame as
+  masked tiles in 6 wrapped copies after a full clear (965 ticks / 100 frames at the bench).
+  The owner wants the real map, built from the ROMs only (BYOR: no MAME capture as input).
+- Decision: `make_vp.py` decodes the stage floor (area descriptor, layer segments, blocks,
+  area palettes: docs/analysis.md, "Stage floor maps"), merges the layers into a 16x16 cell
+  map (stage 1: 320 x 32 cells, 1018 unmasked tiles) and no longer reads `assets/extracted`
+  in render mode. `vp.s` keeps 16 ring buffers (one per horizontal fine shift, 256 lines x
+  52 groups: 3.4 MB), builds the cells entering the view (2 per tick at most, about 1 on
+  average; the whole window at stage start), and copies 320 x 184 pixels per frame with
+  movem (no clear). Bench: 329 ticks / 100 frames. Objects are rounded relative to the
+  floor camera.
+- Doors left open: lateral camera (the image x would add the lateral position), other areas
+  (half/double speed layers need their own buffers), a 4 MB variant (fewer shifts, or
+  shifting at copy time), hardware scrolling once `RASTEST.PRG` R5/R6 pass on the Falcon.
