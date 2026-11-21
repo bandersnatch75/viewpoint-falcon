@@ -6,6 +6,18 @@
 VSETMODE_MODE	equ	$23		; BPS8 (3) | PAL (32)
 	ifd	BENCH
 NEED_PRINT	equ	1		; (print_dec)
+SKIP_TITLE	equ	1		; (test variants start the game at once)
+	endc
+	ifd	STICKTEST
+SKIP_TITLE	equ	1
+	endc
+	ifd	AUTOTEST
+SKIP_TITLE	equ	1
+	endc
+	ifd	FREEZE
+	ifnd	SKIP_TITLE
+SKIP_TITLE	equ	1
+	endc
 	endc
 	ifd	DRAWBENCH
 NEED_PRINT	equ	1
@@ -124,6 +136,7 @@ KEY_COIN	equ	$06		; key "5" (as MAME): a coin
 	include	"pathvm.i"		; original object scripts (enemy slots: E_*)
 	include	"weapons.i"		; player weapons (PO_*)
 	include	"gameover.i"		; continue, game over scene
+	include	"intro.i"		; title screens, launch level
 
 main:
 	bsr	install_ikbd
@@ -208,6 +221,11 @@ main:
 	move.l	buffer,d0
 	add.l	#VP_FLOOR_TILES,d0
 	move.l	d0,floor_tiles_ptr
+	move.w	#VP_FLOOR_COLS,floor_cols
+	move.w	#VP_FLOOR_LOOP,floor_loop
+	move.w	#VP_FLOOR_LOOPW-1,floor_loopm
+	move.l	#VP_FLOOR_Y0*16,floor_y0_16
+	move.w	#FLOOR_BUDGET,floor_budget
 	move.l	buffer,d0
 	add.l	#VP_ROM-VP_ROM_BASE,d0
 	move.l	d0,vm_rombias
@@ -223,7 +241,11 @@ main:
 	ifd	CONTTEST
 	move.w	#1,credits
 	endc
+	ifd	SKIP_TITLE		; (test variants: the game at once)
 	bsr	new_game		; (READY, the ship flies in)
+	else
+	bsr	title_begin
+	endc
 	ifd	BENCH			; (bench: the game picture at once)
 	sf	blackout
 	clr.w	game_state
@@ -876,11 +898,24 @@ draw:
 	bsr	draw_scene
 	bsr	draw_hud
 	bra	.rdone
-.game:	tst.b	blackout		; black play area (death, restart)
+.game:	cmp.w	#GS_TITLE,game_state	; title screens
+	beq.s	.title
+	cmp.w	#GS_TSTART,game_state
+	bne.s	.notit
+.title:	bsr	draw_title
+	bra	.rdone
+.notit:	cmp.w	#GS_LAUNCH,game_state	; launch level
+	bne.s	.nolch
+	bsr	draw_launch
+	bsr	draw_hud
+	bra	.rdone
+.nolch:	tst.b	blackout		; black play area (death, restart)
 	beq.s	.noblk
 	bsr	draw_black
+	cmp.w	#GS_RESTART,game_state
+	bne.s	.nordb
 	bsr	draw_ready
-	bsr	draw_hud
+.nordb:	bsr	draw_hud
 	bra	.rdone
 .noblk:
 	; Pass 1: the floor, copied from the pre-shifted ring buffers (covers the
@@ -1746,11 +1781,15 @@ floor_view:
 	move.l	d0,d3
 	sub.l	d2,d3
 	add.l	d2,d0
-	move.l	d0,d2
+	tst.w	floor_half		; (layer mode 8: half speed)
+	beq.s	.full
+	asr.l	#1,d0
+	asr.l	#1,d3
+.full:	move.l	d0,d2
 	asr.l	#4,d0
 	asr.l	#1,d3
 	neg.l	d3
-	add.l	#VP_FLOOR_Y0*16,d3
+	add.l	floor_y0_16,d3
 	move.l	d3,d1
 	asr.l	#4,d1
 	rts
@@ -1758,11 +1797,11 @@ floor_view:
 ; floor_mapcol: d3.w = column of the floor map for image column d3.w (the end
 ; of the area loops)
 floor_mapcol:
-	cmp.w	#VP_FLOOR_COLS,d3
+	cmp.w	floor_cols,d3
 	blo.s	.ok
-	sub.w	#VP_FLOOR_LOOP,d3
-	and.w	#VP_FLOOR_LOOPW-1,d3	; (loop width: a power of two)
-	add.w	#VP_FLOOR_LOOP,d3
+	sub.w	floor_loop,d3
+	and.w	floor_loopm,d3		; (loop width: a power of two)
+	add.w	floor_loop,d3
 .ok:	rts
 
 ; floor_cell: build cell (column d0.w, row d1.w) in the 16 shifted buffers,
@@ -2044,7 +2083,8 @@ floor_update:
 	subq.w	#1,d6
 	move.w	d1,d7
 	add.w	#12,d7
-	moveq	#FLOOR_BUDGET-1,d3
+	move.w	floor_budget,d3
+	subq.w	#1,d3
 .cell:	tst.w	fl_job
 	bne	.run
 	cmp.w	fl_chi,d5		; column on the right?
@@ -3327,7 +3367,27 @@ pal_saved:	ds.l	256
 cam16:		ds.l	1		; camera: scroll position in 1/16 px
 cam_fy16:	ds.l	1		; floor image row on line 0, 1/16 px (not wrapped)
 floor_buf:	ds.l	1		; 16 pre-shifted floor ring buffers
-floor_map_ptr:	ds.l	1
+floor_map_ptr:	ds.l	1		; floor of the area shown: map, tiles,
+floor_cols:	ds.w	1		; columns, loop start, loop width - 1,
+floor_loop:	ds.w	1		; image row on line 0 (x 16)
+floor_loopm:	ds.w	1
+floor_y0_16:	ds.l	1
+floor_half:	ds.w	1		; floor layer at half speed (mode 8)
+floor_budget:	ds.w	1		; floor cells built per tick
+ti_frames:	ds.w	1		; title: frames shown (blink), countdown
+ti_count:	ds.w	1
+ti_timer:	ds.w	1
+ti_ship:	ds.b	PO_ENTRY	; title ship (graphic $20)
+l_ship:		ds.b	PO_ENTRY	; launch: ship, sled, trail
+l_sled:		ds.b	PO_ENTRY
+l_trail:	ds.b	PO_ENTRY
+l_state:	ds.w	1		; launch: player state ($28-$34), timer (+$4C),
+l_timer:	ds.w	1		; ship boost speed (+$2E), scroll speed (16.16)
+l_vel:		ds.w	1
+l_speed:	ds.l	1
+l_endset:	ds.b	1
+	even
+base_cmds:	ds.b	21*13*6+2	; launch: base cells to draw (x y tile, $7FFF)
 floor_tiles_ptr:	ds.l	1
 fl_clo:		ds.w	1		; built cells: columns clo..chi, rows rlo..rhi
 fl_chi:		ds.w	1

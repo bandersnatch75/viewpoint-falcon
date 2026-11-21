@@ -158,6 +158,22 @@ repeated in `CLAUDE.md` (Architecture decisions).
 - The 2P side of the HUD blinks during the game, as the MVS BIOS does.
 - Test option `-DDIETEST=tick`: a death at that stage tick (with `-DINVULN`).
 
+## 2026-11-21: title screens and launch level
+- The game boots on the attract title, a coin (key 5) gives the start screen, START (key
+  1, Return, joypad Option, or fire) or the end of TIME starts the game: the launch
+  (stage 0), then stage 1. After the game over scene: back to the title. No attract demo,
+  ranking, Sammy intro or how-to-play screen. Test variants (`STICKTEST`, `AUTOTEST`,
+  `BENCH`, `FREEZE`) skip it all (`SKIP_TITLE`); `-DINTROTEST` inserts a coin and starts.
+- The title and the launch each have their own Falcon palette, background data and
+  sprite banks, like the game over scene: title logo pre-rendered with its black
+  background, ship graphic $20 as a set; launch area 0: the cloud layer runs on the
+  floor engine (now set per area: map, tiles, columns, loop, half speed, cells built per
+  tick), the base is drawn over it each frame as masked cells (up to 273: slower, for
+  these few seconds), ship / sled / trail as sets of its own bank.
+- Launch timeline as the original per original frame (timers, positions, speed curve);
+  "pos = $246" taken as the first frame with pos >= $246. The end fade scales the whole
+  palette (the original fades the sky palette only). No sounds.
+
 ## 2026-11-21: HUD of the original, flipped frames
 - HUD band laid out as the fix layer of the original (rows 26-27, measured in MAME):
   "1UP" (yellow), spare lives (icon $3A0, 5 at most), "HIGH SCORE" (red) / score,

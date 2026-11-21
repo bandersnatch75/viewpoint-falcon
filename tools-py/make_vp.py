@@ -994,6 +994,117 @@ def build_gameover(p_rom, c1, c2, s1, n_planes, max_colors, hud_bg, hud_color, h
     return bytes(blob), offs, len(letters)
 
 
+TITLE_GID = 0x20                    # title: spinning ship ($46DA, table $4754, anim $475A)
+TITLE_TEXTS = [                     # name, fix palette, text (message / blink entries, spec_title)
+    ("INSERT", 2, "INSERT COIN"), ("GAMEOVER", 2, " GAME OVER "), ("SAMMY", 0, "@SAMMY 1992"),
+    ("PUSH", 2, "PUSH"), ("START", 2, "START BUTTON"), ("TIME", 0, "TIME")]
+
+
+def build_title(p_rom, c1, c2, s1, n_planes, max_colors, hud_bg, hud_color, hud_rgb):
+    """Title screens (attract $2926, start screen $2AFE): own palette (black
+    background), the logo (big font char 9 of $105A8: 35 x 4 fix tiles, palette
+    6, visible rows 9-12, columns 3-37) in a raw image of the play area, the ship
+    (graphic $20) as a sprite set with its own bank, glyphs (8 x 8, background 0)
+    for the texts, CREDIT and the digits.  Returns (blob, offsets, glyph index)."""
+    W = lambda a: struct.unpack_from(">H", p_rom, a)[0]
+    fix_cols = [(16, 0), (16, 4), (24, 0), (24, 4), (0, 0), (0, 4), (8, 0), (8, 4)]
+    fixpal = lambda pal: [W(FIX_PALS + 32 * pal + 2 * i) for i in range(16)]
+    def fix_px(tile):
+        b = s1[tile * 32:tile * 32 + 32]
+        return [[(b[base + y] >> sh) & 15 for base, sh in fix_cols] for y in range(8)]
+    a = 0x105A8 + 2 * 9
+    a += W(a)
+    lcols, lrows = p_rom[a], p_rom[a + 1]
+    logo = [W(a + 2 + 2 * i) for i in range(lcols * lrows)]
+    glyphs = {}                         # (tile, palette) -> index
+    def glyph(tile, pal):
+        return glyphs.setdefault((tile, pal), len(glyphs))
+    for d in range(10):                 # (digits first: contiguous)
+        glyph(0x330 + d, 0)
+    msgs = {}
+    for name, pal, text in TITLE_TEXTS:
+        msgs[name] = [glyph(0x300 + ord(c), pal) if c != " " else -2 for c in text]
+    for i in range(5):
+        glyph(0x5A8 + i, 0)
+    for d in range(10):
+        glyph(0x5AE + d, 0)
+    def pal_of(gid, idx=0):
+        return rom_palette(p_rom, gid, idx)
+    nfr = rom_frame_count(p_rom, TITLE_GID)
+    ship = [frame_tiles(p_rom, TITLE_GID, f, pal_of) for f in range(nfr)]
+    colors = set()
+    for t in logo:
+        pw = fixpal(6)
+        colors |= {ng_to_rgb(pw[c]) for row in fix_px(t) for c in row if c}
+    for (t, pal) in glyphs:
+        pw = fixpal(pal)
+        colors |= {ng_to_rgb(pw[c]) for row in fix_px(t) for c in row if c}
+    for fl in ship:
+        for x, y, t, pal in fl:
+            code = t if isinstance(t, int) else t[0]
+            colors |= {ng_to_rgb(pal[c]) for c in set(decode_tile_mame(c1, c2, code).flatten()) if c}
+    colors = sorted(colors)
+    assert len(colors) <= max_colors, len(colors)
+    index = {c: k + 1 for k, c in enumerate(colors)}
+    rgb256 = [(0, 0, 0)] * 256
+    for c, k in index.items():
+        rgb256[k] = c
+    rgb256[hud_color], rgb256[hud_bg] = hud_rgb
+    def plane_words(idx16):
+        return b"".join(struct.pack(">H", sum(1 << (15 - x) for x in range(16) if (idx16[x] >> pl) & 1))
+                        for pl in range(n_planes))
+    # logo on black: play area image, planes 0-5
+    img = np.zeros((184, 320), np.uint8)
+    pw = fixpal(6)
+    for i, t in enumerate(logo):
+        r, c = divmod(i, lcols)
+        x0, y0 = (3 + c) * 8, (9 + r) * 8 - Y_CROP
+        for y, row in enumerate(fix_px(t)):
+            for x, v in enumerate(row):
+                if v and 0 <= y0 + y < 184:
+                    img[y0 + y, x0 + x] = index[ng_to_rgb(pw[v])]
+    bg = b"".join(plane_words(img[y, g * 16:g * 16 + 16]) for y in range(184) for g in range(20))
+    # ship
+    bank, bkeys = bytearray(), {}
+    def add(px, lut):
+        key = (px.tobytes(), tuple(lut))
+        if key not in bkeys:
+            bkeys[key] = len(bkeys)
+            for row in px:
+                bank.extend(plane_words([lut[c] for c in row]))
+                bank.extend(struct.pack(">H", sum(1 << (15 - x) for x in range(16) if row[x])))
+        return bkeys[key]
+    table, body = bytearray(), bytearray()
+    for fl in ship:
+        table += struct.pack(">H", 2 * len(ship) + len(body))
+        for x, y, t, pal in fl:
+            code, hf, vf = (t, 0, 0) if isinstance(t, int) else t
+            px = decode_tile_mame(c1, c2, code)
+            px = px[:, ::-1] if hf else px
+            px = px[::-1, :] if vf else px
+            body += struct.pack(">hhH", x, y, add(px, [0] + [index[ng_to_rgb(pal[c])] for c in range(1, 16)]))
+        body += struct.pack(">h", 0x7FFF)
+    shipset = table + body
+    # glyphs: 8 rows x n_planes bytes, background 0 (black)
+    gdata = bytearray()
+    for (t, pal), i in sorted(glyphs.items(), key=lambda kv: kv[1]):
+        pw = fixpal(pal)
+        for row in fix_px(t):
+            idx = [index[ng_to_rgb(pw[c])] if c else 0 for c in row]
+            gdata += bytes(sum(((v >> pl) & 1) << (7 - x) for x, v in enumerate(idx))
+                           for pl in range(n_planes))
+    blob, offs = bytearray(), {}
+    for name, part in (("PAL", videl_palette(rgb256)), ("BG", bg), ("BANK", bank), ("SHIP", shipset),
+                       ("GLYPHS", gdata)):
+        while len(blob) % 4:
+            blob.append(0)
+        offs[name] = len(blob)
+        blob += part
+    gi = dict(msgs=msgs, d0=glyphs[(0x330, 0)], cr0=glyphs[(0x5A8, 0)], c0=glyphs[(0x5AE, 0)])
+    print(f"Title: {len(colors)} colours, {len(bkeys)} ship tiles, {len(glyphs)} glyphs, {len(blob)} bytes")
+    return bytes(blob), offs, gi
+
+
 def flip_tile(t, h, v):
     """Tile code t (int, or (code, hflip, vflip)) flipped."""
     code, th, tv = (t, 0, 0) if isinstance(t, int) else t
@@ -1144,6 +1255,177 @@ def area_floor(p_rom, area):
                 break
             a += 10
     return cols[:loop[0] + loop[1]], loop[0], loop[1]
+
+
+def area_layers(p_rom, area):
+    """Layers of an area, back to front: [(mode, columns, loop start, loop width)],
+    columns[c][r] = (tile code, attr) or None (mode 4 normal speed, 8 half)."""
+    L = lambda a: struct.unpack_from(">I", p_rom, a)[0]
+    W = lambda a: struct.unpack_from(">H", p_rom, a)[0]
+    desc = L(L(0x80000) + 4 * area)
+    cfg = p_rom[desc + 1] & 3
+    q = desc + 14
+    out = []
+    for _ in range(1 if cfg == 0 else 2):
+        mode, a = W(q), L(q + 2)
+        q += 6
+        cols, x = [], 0
+        while True:
+            count, h, w, blk = W(a), W(a + 2), W(a + 4), L(a + 6)
+            assert count != 0xFFFF and h == FLOOR_ROWS
+            for _ in range(1 if count == 0 else count):
+                for c in range(w):
+                    col = [None] * FLOOR_ROWS
+                    if blk:
+                        n = W(blk)
+                        idx = blk + 2 + n * 4
+                        for strip in range(FLOOR_ROWS // 2):
+                            e = blk + 2 + W(idx + (c * (FLOOR_ROWS // 2) + strip) * 2)
+                            for k in range(2):
+                                code, attr = W(e + k * 4), W(e + k * 4 + 2)
+                                code |= ((attr >> 4) & 0xF) << 16
+                                if code:
+                                    col[strip * 2 + k] = (code, attr)
+                    cols.append(col)
+                x += w
+            if count == 0:
+                out.append((mode, cols, x - w, w))
+                break
+            a += 10
+    return out
+
+
+def build_area0(p_rom, c1, c2, s1, n_planes, max_colors, hud_bg, hud_color, hud_rgb, sprites):
+    """Launch area (area 0, before stage 1): its own palette (grey base, blue sky);
+    back layer (clouds, half speed) as a floor (map + opaque tiles, as area 1),
+    front layer (the base, normal speed) as masked cells drawn over it; the
+    sprites [(name, gid, frames)] in that palette with their own tile bank; the
+    HUD glyphs in that palette.  Returns (blob, offsets, info)."""
+    W = lambda a: struct.unpack_from(">H", p_rom, a)[0]
+    pals = area_palettes(p_rom, 0)
+    layers = area_layers(p_rom, 0)
+    (m0, back, bloop, bloopw), (m1, front, _, _) = layers
+    assert m0 == 8 and m1 == 4
+    front = [c for c in front if any(c)]          # the base (then empty for ever)
+    fix_cols = [(16, 0), (16, 4), (24, 0), (24, 4), (0, 0), (0, 4), (8, 0), (8, 4)]
+    def pal_of(gid, idx=0):
+        return rom_palette(p_rom, gid, idx)
+    def cell_px(cell):
+        code, attr = cell
+        px = decode_tile_mame(c1, c2, code)
+        px = px[:, ::-1] if attr & 1 else px
+        px = px[::-1, :] if attr & 2 else px
+        return px, [ng_to_rgb(w) for w in pals[attr >> 8]]
+    colors = set()
+    for cols in (back, front):
+        for col in cols:
+            for cell in col:
+                if cell:
+                    px, rgb = cell_px(cell)
+                    colors |= {rgb[c] for c in set(px.flatten()) if c}
+    spr_frames = []
+    for name, gid, frames in sprites:
+        fl = [frame_tiles(p_rom, gid, f, pal_of) for f in frames]
+        spr_frames.append((name, fl))
+        for tiles in fl:
+            for x, y, t, pal in tiles:
+                code = t if isinstance(t, int) else t[0]
+                px = decode_tile_mame(c1, c2, code)
+                colors |= {ng_to_rgb(pal[c]) for c in set(px.flatten()) if c}
+    fixpal = lambda pal: [W(FIX_PALS + 32 * pal + 2 * i) for i in range(16)]
+    for name, tile, pal in HUD_GLYPHS:
+        b = s1[tile * 32:tile * 32 + 32]
+        pw = fixpal(pal)
+        colors |= {ng_to_rgb(pw[(b[base + y] >> sh) & 15]) for y in range(8)
+                   for base, sh in fix_cols if (b[base + y] >> sh) & 15}
+    colors = sorted(colors)
+    groups, reps = {c: [c] for c in colors}, list(colors)
+    while len(reps) > max_colors:
+        arr = np.array(reps, float)
+        d = ((arr[:, None, :] - arr[None, :, :]) ** 2).sum(-1)
+        np.fill_diagonal(d, 1e18)
+        i, j = np.unravel_index(np.argmin(d), d.shape)
+        groups[reps[i]] += groups.pop(reps[j])
+        reps.pop(j)
+    index = {c: k + 1 for k, rep in enumerate(reps) for c in groups[rep]}
+    rgb256 = [(0, 0, 0)] * 256
+    for k, rep in enumerate(reps):
+        rgb256[k + 1] = tuple(int(v) for v in np.array(groups[rep], float).mean(0))
+    rgb256[hud_color], rgb256[hud_bg] = hud_rgb
+    def plane_words(idx16):
+        return b"".join(struct.pack(">H", sum(1 << (15 - x) for x in range(16) if (idx16[x] >> pl) & 1))
+                        for pl in range(n_planes))
+    # back layer: floor map (column-major tile index words) and opaque tiles
+    ftiles, fmap, fdata = {}, [], bytearray()
+    for col in back:
+        for cell in col:
+            if cell:
+                px, rgb = cell_px(cell)
+                idx = np.array([[index[rgb[c]] if c else 0 for c in row] for row in px], np.uint8)
+            else:
+                idx = np.zeros((16, 16), np.uint8)
+            key = idx.tobytes()
+            if key not in ftiles:
+                ftiles[key] = len(ftiles)
+                for row in idx:
+                    fdata += plane_words(row)
+            fmap.append(ftiles[key])
+    # front layer: map of masked cells (bank index + 1, 0 empty), column-major
+    bank, bmap, bkeys = bytearray(), [], {}
+    def add_masked(px, lut):
+        key = (px.tobytes(), tuple(lut))
+        if key not in bkeys:
+            bkeys[key] = len(bkeys)
+            for row in px:
+                bank.extend(plane_words([lut[c] for c in row]))
+                bank.extend(struct.pack(">H", sum(1 << (15 - x) for x in range(16) if row[x])))
+        return bkeys[key]
+    for col in front:
+        for cell in col:
+            if cell:
+                px, rgb = cell_px(cell)
+                bmap.append(add_masked(px, [0] + [index[rgb[c]] if rgb[c] in index else 0
+                                                  for c in range(1, 16)]) + 1)
+            else:
+                bmap.append(0)
+    # sprites: sets in the usual format over the same bank
+    sets = {}
+    for name, fl in spr_frames:
+        table, body = bytearray(), bytearray()
+        for tiles in fl:
+            table += struct.pack(">H", 2 * len(fl) + len(body))
+            for x, y, t, pal in tiles:
+                code, hf, vf = (t, 0, 0) if isinstance(t, int) else t
+                px = decode_tile_mame(c1, c2, code)
+                px = px[:, ::-1] if hf else px
+                px = px[::-1, :] if vf else px
+                lut = [0] + [index[ng_to_rgb(pal[c])] for c in range(1, 16)]
+                body += struct.pack(">hhH", x, y, add_masked(px, lut))
+            body += struct.pack(">h", 0x7FFF)
+        sets[name] = table + body
+    hud = bytearray()
+    for name, tile, pal in HUD_GLYPHS:
+        b = s1[tile * 32:tile * 32 + 32]
+        pw = fixpal(pal)
+        for y in range(8):
+            idx = [index[ng_to_rgb(pw[c])] if c else hud_bg
+                   for c in ((b[base + y] >> sh) & 15 for base, sh in fix_cols)]
+            hud += bytes(sum(((v >> pl) & 1) << (7 - x) for x, v in enumerate(idx))
+                         for pl in range(n_planes))
+    blob, offs = bytearray(), {}
+    parts = [("PAL", videl_palette(rgb256)), ("FMAP", struct.pack(f">{len(fmap)}H", *fmap)),
+             ("FTILES", fdata), ("BMAP", struct.pack(f">{len(bmap)}H", *bmap)), ("BANK", bank),
+             ("HUD", hud)] + [(f"S_{n}", d) for n, d in sets.items()]
+    for name, part in parts:
+        while len(blob) % 4:
+            blob.append(0)
+        offs[name] = len(blob)
+        blob += part
+    info = dict(cols=len(back), loop=bloop, loopw=bloopw, bcols=len(front),
+                frames={n: len(fl) for n, fl in spr_frames})
+    print(f"Launch area: {len(colors)} colours -> {len(reps)}, back {len(back)} columns "
+          f"({len(ftiles)} tiles), base {len(front)} columns, bank {len(bkeys)} tiles, {len(blob)} bytes")
+    return bytes(blob), offs, info
 
 
 def main_render():
@@ -1356,6 +1638,13 @@ def main_render():
                          for pl in range(n_planes)])
         hud_glyph_data.append((name, rows))
 
+    ti_blob, ti_offs, ti_glyphs = build_title(p_rom, c1_data, c2_data, s1_data, n_planes,
+                                              max_colors, hud_bg, hud_color,
+                                              (HUD_FG_RGB, HUD_BG_RGB))
+    a0_blob, a0_offs, a0_info = build_area0(p_rom, c1_data, c2_data, s1_data, n_planes,
+                                            max_colors, hud_bg, hud_color,
+                                            (HUD_FG_RGB, HUD_BG_RGB),
+                                            [("LSHIP", 0x01, range(40)), ("LTRAIL", 0x5E, range(17))])
     go_blob, go_offs, go_nframes = build_gameover(p_rom, c1_data, c2_data, s1_data, n_planes,
                                                   max_colors, hud_bg, hud_color,
                                                   (HUD_FG_RGB, HUD_BG_RGB))
@@ -1550,6 +1839,8 @@ def main_render():
     rom_offset = wv_offset + len(wv_data)
     trig_offset = rom_offset + len(rom_data)
     go_offset = (trig_offset + len(trig_data) + 3) & ~3
+    ti_offset = (go_offset + len(go_blob) + 3) & ~3
+    a0_offset = (ti_offset + len(ti_blob) + 3) & ~3
     tile_bytes = tile_row_bytes * 16
 
     raw_path = os.path.join(DATA, "vp.bin")
@@ -1565,6 +1856,10 @@ def main_render():
         f.write(trig_data)
         f.write(bytes(go_offset - trig_offset - len(trig_data)))
         f.write(go_blob)
+        f.write(bytes(ti_offset - go_offset - len(go_blob)))
+        f.write(ti_blob)
+        f.write(bytes(a0_offset - ti_offset - len(ti_blob)))
+        f.write(a0_blob)
     raw_size = os.path.getsize(raw_path)
     print(f"Raw: {raw_size} bytes")
 
@@ -1630,6 +1925,12 @@ def main_render():
         for nm, o in go_offs.items():
             f.write(f"VP_GO_{nm}\tequ\t{go_offset + o}\t\t; game over scene\n")
         f.write(f"VP_GO_NFRAMES\tequ\t{go_nframes}\n")
+        for nm, o in ti_offs.items():
+            f.write(f"VP_TI_{nm}\tequ\t{ti_offset + o}\t\t; title screens\n")
+        for nm, o in a0_offs.items():
+            f.write(f"VP_A0_{nm}\tequ\t{a0_offset + o}\t\t; launch area\n")
+        f.write(f"VP_A0_COLS\tequ\t{a0_info['cols']}\nVP_A0_LOOP\tequ\t{a0_info['loop']}\n"
+                f"VP_A0_LOOPW\tequ\t{a0_info['loopw']}\nVP_A0_BCOLS\tequ\t{a0_info['bcols']}\n")
         f.write(f"VP_WAVES\tequ\t{wv_offset}\t\t; stage 1 waves: tick.w u.w v.w kind.w param.w flags.w angle.w pad.w\n")
         f.write(f"VP_NWAVES\tequ\t{len(waves)}\t\t; spawns in stage 1\n")
         f.write(f"VP_WAVE_LAST\tequ\t{waves[-1][0]}\t\t; tick of the last spawn\n")
@@ -1695,6 +1996,30 @@ def main_render():
             f.write(f"\tdc.w\t{gf & 0xFF},{x16 >> 4},{NG_SCREEN_Y0 - (y8 >> 4) - Y_CROP}\n")
         fr, lp, ev = expand_anim(p_rom, 0x4614)
         f.write(f"anim_go:\t\t; $004614\n\tdc.w\t{len(fr)},{lp},{ev}\n")
+        for i in range(0, len(fr), 32):
+            f.write("\tdc.b\t" + ",".join(str(x) for x in fr[i:i + 32]) + "\n")
+        f.write("\teven\n")
+
+    # launch animations: ship $B416 (step 2), sled $B426 / $B466, trail $B1EC (step 2)
+    with open(os.path.join(DATA, "vpkinds.i"), "a") as f:
+        for name, a in (("lship", 0xB416), ("lsled", 0xB426), ("lsled_end", 0xB466),
+                        ("ltrail", 0xB1EC)):
+            fr, lp, ev = expand_anim(p_rom, a)
+            f.write(f"anim_{name}:\t\t; ${a:06X}\n\tdc.w\t{len(fr)},{lp},{ev}\n")
+            for i in range(0, len(fr), 32):
+                f.write("\tdc.b\t" + ",".join(str(x) for x in fr[i:i + 32]) + "\n")
+            f.write("\teven\n")
+
+    # title texts: glyph indices (-2 space, -1 end), digits and CREDIT glyphs; the
+    # ship animation ($475A)
+    with open(os.path.join(DATA, "vpkinds.i"), "a") as f:
+        for name, gl in ti_glyphs["msgs"].items():
+            f.write(f"ti_{name.lower()}:\tdc.b\t" + ",".join(str(g) for g in gl) + ",-1\n")
+        f.write("\teven\n")
+        f.write(f"TG_D0\tequ\t{ti_glyphs['d0']}\nTG_CR0\tequ\t{ti_glyphs['cr0']}\n"
+                f"TG_C0\tequ\t{ti_glyphs['c0']}\n")
+        fr, lp, ev = expand_anim(p_rom, 0x475A)
+        f.write(f"anim_title:\t\t; $00475A\n\tdc.w\t{len(fr)},{lp},{ev}\n")
         for i in range(0, len(fr), 32):
             f.write("\tdc.b\t" + ",".join(str(x) for x in fr[i:i + 32]) + "\n")
         f.write("\teven\n")

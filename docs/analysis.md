@@ -366,6 +366,22 @@ In short:
   screen centre (214 frames, damage 1, box +-$680), F = fire wall across the floor
   rolling forward (damage 4), H = 16 homing missiles (damage 3, blast 1).
 
+### Title screens and launch level
+
+Decoded in `docs/intro.md`. In short:
+- Attract title (`$2926`): the logo is big font char 9 on the fix layer (35 x 4 tiles
+  $523-$5A1, palette 6, rows 9-12), the ship graphic $20 turns under it (anim `$475A`,
+  144 frames), INSERT COIN / blank / GAME OVER / blank blinks (32 frames each), (c) SAMMY
+  1992. With a credit, the start screen (`$2AFE`): PUSH / START BUTTON blinking, TIME 30
+  (BIOS timer: 82 frames, then 60 per count); at 0 the BIOS starts the game itself.
+- After START: the how-to-play screen (`$6DD0`), then the launch (stage 0, `$31C2`): area
+  0 = sky with clouds (layer 0, half speed, repeated) under the grey base (layer 1, once,
+  ragged right edge); player states $24/$28-$34: ship (graphic $01 frame 36) in its sled
+  (frames 24-34), engines from timer $44, then the scroll speed rises by $2000 (16.16) per
+  frame up to 16 px; at pos $246 the sled engines stop, beyond $291 the sled falls behind
+  and the ship drifts back to v $700, detaches (trail graphic $5E), boosts off by +4 per
+  frame, fade; then READY and stage 1 (fly-in).
+
 ### End of a game (MVS, checked in MAME)
 
 - Death: player states $10/$14 (`$8CEA`: explosion, 3 debris), then state 0; the game

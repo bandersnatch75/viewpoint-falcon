@@ -48,7 +48,11 @@ game_flow:
 	cmp.w	#GS_FLYIN,d1
 	beq	.run
 	move.w	ng_frames,d7
-	cmp.w	#GS_DEAD,d1
+	cmp.w	#GS_TITLE,d1		; title screens, launch (intro.i)
+	blo.s	.notin
+	bsr	intro_flow
+	bra	.frozen
+.notin:	cmp.w	#GS_DEAD,d1
 	bne	.notdead
 	; --- ship lost: frozen game, the explosion plays ---
 	bsr	expl_tick
@@ -382,9 +386,13 @@ scene_letters:
 .out:	movem.l	(sp)+,d0-d3/a0-a2
 	rts
 
-; scene_end: a new game (credits and high score kept)
+; scene_end: back to the title (credits and high score kept)
 scene_end:
+	ifd	SKIP_TITLE
 	bra	new_game
+	else
+	bra	title_begin
+	endc
 
 ; draw_scene: the game over scene on the screen a6: background, letters
 draw_scene:
