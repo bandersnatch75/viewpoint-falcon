@@ -291,5 +291,16 @@ repeated in `CLAUDE.md` (Architecture decisions).
   (`SPAWNED_TYPES`), not the static walk of the paths: the walk misses code after a hold
   reached by a path pointer set from outside (stage 2: $63) and follows branches never
   taken (stage 2: $42 then $25). The walk is printed at build time as a hint for the next
-  stages. Stage 3's boss could not be killed in MAME (even at 1 hit point): its later
-  spawns are not measured.
+  stages. (Measured again with the player firing, see below: stage 3's boss then dies and
+  spawns $47 and $45.)
+
+## 2026-11-22: stage 4: attached shots, captures without fire
+
+- The MAME capture scripts looked for a "P1 Button 1" field that does not exist (the
+  Neo Geo buttons are "P1 A".."P1 D"): every MAME reference was taken without fire.
+  `STILLTEST` now matches them (still ship, no fire; `STILLFIRE` fires on 4 ticks / off
+  4); the earlier stage differences put on the push of the player (fish, boss) came
+  from the shots.
+- Enemy shots carry the set of their type (`E_LINK`, per-stage table `SH_SHOTS`, sets
+  `S<gid>` for the types listed in `SHOT_TYPES`, measured in MAME); kind 8 (attached:
+  flame throwers) is ported (`att_frame`); objects get a spawn serial (`E_SERIAL`).

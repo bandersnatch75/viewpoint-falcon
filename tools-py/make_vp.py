@@ -1422,9 +1422,23 @@ def build_area0(p_rom, c1, c2, s1, n_planes, max_colors, hud_bg, hud_color, hud_
     return bytes(blob), offs, info
 
 
-# Types spawned by the scripts (opcode $2F), per stage: measured in MAME (stage 3:
-# its boss was not killed, its later spawns are unknown)
-SPAWNED_TYPES = {2: (0x62, 0x63, 0x3C), 3: (0x1A,)}     # ($63: see docs/analysis.md, path holds)
+# Types spawned by the scripts (opcode $2F), per stage: measured in MAME with the
+# player firing (stage 4: its boss was not killed, its later spawns are unknown)
+SPAWNED_TYPES = {2: (0x62, 0x63, 0x3C, 0x6D), 3: (0x1A, 0x3F, 0x47, 0x45), 4: (0x4A, 0x10)}     # ($63: see docs/analysis.md, path holds)
+
+
+# Enemy shot types of each stage (definition table $2000C, opcode 6 and animation
+# $F5): those with a graphic of their own, measured in MAME (shot pool a6+$4CFE,
+# +$1C written by the kind 8 spawn $EB80; kinds 4, $C, $10 seen on screen)
+SHOT_TYPES = {1: (5,), 2: (3, 4), 3: (10,), 4: (11, 15, 16, 17)}
+
+
+def shot_graphic(p_rom, t):
+    """Graphic of the shot type t (high byte of the word before its animation)."""
+    W = lambda a: struct.unpack_from(">H", p_rom, a)[0]
+    a = struct.unpack_from(">I", p_rom, 0x2000C)[0] + 2 * t
+    d = a + W(a) + 2
+    return W(d + 12 + W(d + 12)) >> 8
 
 
 def stage_types(p_rom, stage):
@@ -1511,13 +1525,13 @@ STG_HDR = ["MAGIC", "FLOOR_TILES", "FLOOR_MAP", "FLOOR_COLS", "FLOOR_LOOP", "FLO
            "WAVES", "NWAVES", "WAVE_LAST", "NKINDS", "ITEM_BOMB", "ITEM_OPT", "BOSS_KIND",
            "NBANK", "STAGE", "AREA", "NRESTARTS", "NWALL_POSTS", "COPY", "RELOC", "NRELOC",
            "COUNTED", "FLOOR_ANIM", "FLOOR_ASTEP", "FLOOR_AMASK", "FLOOR_APM", "DECOR",
-           "NDECOR"]
+           "NDECOR", "SHOTS"]
 STG_HDR_SIZE = 4 * 32
 # tables copied into the program at a stage's load (src/vp.s stage_load), in this order
 STG_COPY = ["kind_table", "type_kind", "restart_table", "gate_table", "wall_posts",
             "floor_limit_list", "hud_glyphs", "overlay_glyphs"]
 SPRITE_WEIGHT = 0.5                 # sprite colours against the floor ones (palette k-means)
-STAGES = [1, 2, 3]                     # stages built (the others: not handled yet)
+STAGES = [1, 2, 3, 4]                     # stages built (the others: not handled yet)
 
 
 def main_render():
@@ -1650,6 +1664,18 @@ def main_render():
                              (0, 0))
         if decor:
             print(f"Decor: {len(decor)} objects")
+
+        # enemy shots with a graphic of their own (shot definition +$C: graphic.w
+        # then the animation; 0 or ESHOT_GID: the common ESHOT set)
+        shot_gid = {}
+        for t in SHOT_TYPES.get(stage, ()):
+            g = shot_graphic(p_rom, t)
+            if g and g != ESHOT_GID:
+                shot_gid[t] = g
+        for g in sorted(set(shot_gid.values())):
+            sets[f"S{g}"] = (f"shot graphic {g:#04x}",
+                             [frame_tiles(p_rom, g, f, pal_of) for f in range(rom_frame_count(p_rom, g))],
+                             (0, 0))
 
         # Assign palette slots (0-based, deduplicated by color data)
         key_to_slot = {}
@@ -2051,6 +2077,11 @@ def main_render():
         hdr["DECOR"] = put(b"".join(struct.pack(">HhIH", pos, h, dset[f"D{gf >> 8}"], (gf & 0xFF) - 1)
                                     for pos, h, gf in decor) + struct.pack(">H", 0x7FFF), 4)
         hdr["NDECOR"] = len(decor)
+        # shot sets per shot type (offsets from the buffer, 0: ESHOT)
+        sset = {name: put(set_data[name]) for name in set_data if name.startswith("S")
+                and name[1:].isdigit()}
+        hdr["SHOTS"] = put(struct.pack(">64I", *[sset[f"S{shot_gid[t]}"] if t in shot_gid else 0
+                                                 for t in range(64)]), 4)
         # hit boxes per kind ($18200): per frame field 1..n a box list count.w then
         # (dv, du, v half, u half + flag nibble) per box (pointers: relocated)
         box_ids, box_off = {}, {}

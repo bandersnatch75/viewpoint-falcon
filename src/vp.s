@@ -408,12 +408,14 @@ logic:
 	bset	#JOY_RIGHT,d0
 	bset	#JOY_FIRE,d0
 	else
-	ifd	STILLTEST		; (test: still ship, fire on 4 ticks / off 4, as
-	moveq	#0,d0			;  the MAME captures)
+	ifd	STILLTEST		; (test: still ship, no fire, as the MAME
+	moveq	#0,d0			;  captures: their fire field was never found)
+	ifd	STILLFIRE		; (fire on 4 ticks / off 4)
 	move.l	tick,d1
 	btst	#2,d1
 	beq.s	.cmd
 	bset	#JOY_FIRE,d0
+	endc
 	else
 	bsr	controls_read
 	endc
@@ -1107,9 +1109,12 @@ draw:
 	beq.s	.sskp
 	move.w	E_X(a4),render_ox
 	move.w	E_Y(a4),render_oy
+	move.l	E_LINK(a4),d0		; the set of its type
+	move.l	d0,a3
+	bne.s	.sset
 	move.l	buffer,a3
 	add.l	#VP_ESHOT,a3
-	bsr	draw_set
+.sset:	bsr	draw_set
 .sskp:	lea	ENEMY_ENTRY(a4),a4
 	dbra	d6,.sdr
 
@@ -1844,6 +1849,9 @@ stage_load:
 	move.w	SH_ITEM_OPT+2(a1),stg_item_opt
 	move.w	SH_NRESTARTS+2(a1),stg_nrestarts
 	move.w	SH_NWALL_POSTS+2(a1),stg_nwall_posts
+	move.l	SH_SHOTS(a1),d0
+	add.l	d3,d0
+	move.l	d0,shot_tab
 	moveq	#0,d0			; (N clear)
 .x:	movem.l	(sp)+,d0-d3/a0-a3
 	rts
@@ -2975,6 +2983,10 @@ part_init:
 .clr:	clr.w	(a1)+
 	dbra	d6,.clr
 	move.w	d0,E_KIND(a0)
+	addq.w	#1,obj_serial		; (never 0)
+	bne.s	.ser
+	addq.w	#1,obj_serial
+.ser:	move.w	obj_serial,E_SERIAL(a0)
 	lsl.w	#KT_SHIFT,d0
 	lea	kind_table,a2
 	add.w	d0,a2
@@ -3672,9 +3684,19 @@ vm_spawn_shot:
 .rts:	rts
 	else
 	movem.l	d4-d7/a1-a4,-(sp)
+	move.w	d1,sh_off		; (kind 8: the raw offset and distance words)
+	move.w	d2,sh_raw
 	move.w	d0,d7
 	and.w	#$FF,d7
 	move.w	d7,sh_cnt
+	move.w	d0,d7			; the set of the type (0: ESHOT)
+	lsr.w	#8,d7
+	lsl.w	#2,d7
+	move.l	shot_tab,a2
+	move.l	(a2,d7.w),d7
+	beq.s	.set0
+	add.l	buffer,d7
+.set0:	move.l	d7,sh_set
 	move.l	vm_rombias,a2		; definition: (($2000C) + type * 2).w + 2
 	add.l	#$2000C,a2
 	move.l	(a2),d4
@@ -3706,6 +3728,8 @@ vm_spawn_shot:
 	move.b	(a2),d0
 	cmp.b	#4,d0
 	beq.s	.aim
+	cmp.b	#8,d0
+	beq	.att
 	cmp.b	#$0C,d0
 	beq.s	.fix
 	cmp.b	#$10,d0
@@ -3785,12 +3809,35 @@ vm_spawn_shot:
 	move.b	#1,E_TIMER(a1)
 	move.b	#1,E_RATE(a1)
 	st	E_FRAME(a1)
+	move.l	sh_set,E_LINK(a1)
 	move.w	#-1000,E_X(a1)
 	move.w	#1,E_ACT(a1)
 	move.w	sh_step,d0
 	add.w	d0,sh_ang
 	subq.w	#1,sh_cnt
 	bgt	.one
+	bra	.out
+.att:	lea	eshot_data,a1		; kind 8 ($EB80): one shot attached to a0
+	moveq	#ESHOT_MAX-1,d0		;  (its screen position + offsets), state 1
+.afind:	tst.w	E_ACT(a1)
+	beq.s	.agot
+	lea	ENEMY_ENTRY(a1),a1
+	dbra	d0,.afind
+	bra	.out
+.agot:	move.l	a1,a3
+	moveq	#ENEMY_ENTRY/2-1,d0
+.aclr:	clr.w	(a3)+
+	dbra	d0,.aclr
+	move.w	sh_off,E_OFFV(a1)	; +$32, +$34
+	move.w	sh_raw,E_OFFU(a1)
+	move.l	a0,E_PARENT(a1)		; +$2A, +$29 = the parent's +$74
+	move.w	E_SERIAL(a0),E_SERIAL(a1)
+	move.l	sh_def,E_ATAB(a1)	; +$1C
+	move.l	sh_set,E_LINK(a1)
+	move.w	#1,E_SUB(a1)		; +$3D: 4 (init)
+	st	E_FRAME(a1)
+	move.w	#-1000,E_X(a1)
+	move.w	#1,E_ACT(a1)
 .out:	move.l	sh_def,a2		; the sound of the type, after the shots
 	move.w	-2(a2),d0		; ($EA30)
 	beq.s	.ns
@@ -3805,6 +3852,8 @@ vm_spawn_shot:
 ; Preserves all registers.
 eshot_frame:
 	movem.l	d0-d7/a1-a4,-(sp)
+	tst.w	E_SUB(a0)
+	bne	att_frame
 	tst.w	E_COUNT(a0)
 	beq.s	.mv
 	subq.w	#1,E_COUNT(a0)		; speed += acceleration << 8
@@ -3855,6 +3904,103 @@ eshot_frame:
 	rts
 .kill:	clr.w	E_ACT(a0)
 	bra.s	.done
+
+; att_frame ($EEB8): one original frame of an attached shot a0 (kind 8): state
+; 1 ($EED0) takes its speed, its first position and its animation; state 2
+; ($EF28) follows the parent's screen anchor + (+$32 + +$34, (+$32 - +$34) / 2)
+; + the definition's offset (+8, +$A) while the parent keeps its serial, and
+; animates; the end of the animation (or a move) lets it go: state 3 ($EFC2)
+; drifts by its speed along v (the lateral camera moves it like the other
+; shots) until v <= -$200.  Player hit as the other shots.  (Called inside
+; eshot_frame's register save.)
+att_frame:
+	move.l	E_ATAB(a0),a2
+	cmp.w	#1,E_SUB(a0)
+	bne.s	.s2
+	move.w	#2,E_SUB(a0)		; state 1
+	move.b	2+VM_DIFFICULTY(a2),d0
+	ext.w	d0
+	move.w	d0,E_TGTV(a0)		; +$2E: speed
+	lea	12(a2),a3		; animation: graphic.w then the script
+	add.w	(a3),a3
+	addq.l	#2,a3
+	move.l	a3,E_APTR(a0)
+	move.b	#1,E_TIMER(a0)
+	move.b	#1,E_RATE(a0)
+	move.l	E_PARENT(a0),a1
+	bsr	att_anchor		; d0 = x16, d1 = y16 of the parent
+	add.w	E_OFFV(a0),d0		; (x += +$32, y += +$34 here, $EEF4)
+	add.w	E_OFFU(a0),d1
+	bra	.uv
+.s2:	cmp.w	#2,E_SUB(a0)
+	bne	.s3
+	tst.w	E_SERIAL(a0)		; state 2: attached?
+	beq.s	.an2
+	move.l	E_PARENT(a0),a1
+	tst.w	E_ACT(a1)
+	beq	.kill
+	move.w	E_SERIAL(a1),d0
+	cmp.w	E_SERIAL(a0),d0
+	bne	.kill
+	bsr	att_anchor
+	move.w	E_OFFV(a0),d2		; + (+$32 + +$34, (+$32 - +$34) / 2) + def
+	move.w	E_OFFU(a0),d3
+	add.w	d2,d0
+	add.w	d3,d0
+	sub.w	d3,d2
+	asr.w	#1,d2
+	add.w	d2,d1
+	add.w	8(a2),d0
+	add.w	10(a2),d1
+	bsr	.uvset
+.an2:	bsr	vm_anim_tick
+	tst.w	d1
+	beq.s	.nf2
+	move.b	d1,E_FIELD(a0)
+.nf2:	tst.b	d4			; end or move: let it go
+	beq.s	.hit
+	cmp.w	#1,d2
+	bne.s	.go3
+	clr.w	E_SERIAL(a0)
+.go3:	move.w	#3,E_SUB(a0)
+	bra.s	.hit
+.s3:	move.w	E_V(a0),d0		; state 3: drift
+	add.w	E_TGTV(a0),d0
+	move.w	d0,E_V(a0)
+	cmp.w	#-$200,d0
+	ble.s	.kill
+	bsr	vm_anim_tick
+	btst	#OF_ANIMEND,E_OFLAGS(a0)
+	bne.s	.kill
+	tst.w	d1
+	beq.s	.hit
+	move.b	d1,E_FIELD(a0)
+.hit:	bsr	eshot_block		; ($BB46)
+	bne.s	.kill
+.done:	movem.l	(sp)+,d0-d7/a1-a4
+	rts
+.kill:	clr.w	E_ACT(a0)
+	bra.s	.done
+.uv:	bsr.s	.uvset
+	bra.s	.done
+.uvset:	move.w	d0,d2			; v = y + x / 2, u = x / 2 - y
+	asr.w	#1,d2
+	move.w	d1,d3
+	add.w	d2,d3
+	move.w	d3,E_V(a0)
+	sub.w	d1,d2
+	move.w	d2,E_U(a0)
+	rts
+
+; att_anchor: d0 = x16 (u + v), d1 = y16 ((v - u) / 2) of the object a1.
+att_anchor:
+	move.w	E_U(a1),d2
+	move.w	E_V(a1),d1
+	move.w	d1,d0
+	add.w	d2,d0
+	sub.w	d2,d1
+	asr.w	#1,d1
+	rts
 
 ; player_hit: the ship is destroyed (explosion), a life is lost.  Preserves all
 ; registers.
@@ -4065,6 +4211,11 @@ cur_pal:	ds.w	1
 nav_delay:	ds.w	1
 pal_saved:	ds.l	256
 	ifd	RENDER_MODE
+sh_off:		ds.w	1		; vm_spawn_shot: raw offset, distance words
+sh_raw:		ds.w	1
+sh_set:		ds.l	1		; vm_spawn_shot: the set of the type (0: ESHOT)
+shot_tab:	ds.l	1		; the stage's set per shot type (SH_SHOTS)
+obj_serial:	ds.w	1		; spawn serial (a6+$5AAC)
 draw_order:	ds.l	ENEMY_MAX	; draw: the objects of a pass by Y
 decor_ptr:	ds.l	1		; the next decor object of the list
 decor_pool:	ds.b	DECOR_MAX*DC_ENTRY	; decor objects shown (a6+$BA0)

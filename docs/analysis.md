@@ -480,6 +480,17 @@ Decoded in `docs/intro.md`. In short:
   (a6+$A10, $A0E); freed below x = -160 px. They are the $1E0 display list, drawn after
   the $1D8 one (`$5492`): over all the objects. Stage 3: graphic $55 (forest, mushrooms,
   nets); their y often wraps (the Neo Geo lines loop at 512).
+- Enemy shots (`$EA0A`, pool a6+$4CFE of 32 x $40, state +$3C: 4 moving `$ED36`, 8
+  attached `$EEB8`): the definition ($2000C table, per type) holds the kind (4 aimed, 8
+  attached, $C fixed, $10 along the heading) and, before its animation, a graphic word
+  (high byte; 0: the common shot graphic $37). Kind 8 (`$EB80`: flame throwers, stages
+  1-4) keeps the parent (+$2A), its serial (+$29 = parent +$74, a6+$5AAC) and the raw
+  offset and distance words (+$32, +$34); it follows the parent's screen anchor + (+$32 +
+  +$34, (+$32 - +$34) / 2) + definition (+8, +$A) while the serial matches, animates, and
+  at the end of the animation or a move ($F2, d1 = 1 also detaches) drifts along v by
+  its speed (definition +2 + difficulty) until v <= -$200. Shot types with a graphic of
+  their own seen per stage: 1: 5 ($46), 2: 3 ($46), 3: 10 ($46), 4: 11 ($5D), 15 and 16
+  ($66), 17 (kind $C, $E7).
 - Display lists: a6+$1D8 (and a6+$1DC, chosen by a6+$2E6 at insertion, `$605A`, drawn
   after it with higher sprite numbers) are linked lists (+$E next, +$12 previous) kept
   sorted by +8 (screen height), descending: insertion `$5CC4`, re-sort each frame `$5F46`.

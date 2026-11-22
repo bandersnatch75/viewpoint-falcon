@@ -69,7 +69,8 @@ E_LOCKS		equ	122		; .b missiles of a bomb H on it (+$7B)
 E_ANIMW		equ	124		; animation frame word kept (+$26: behaviours 3, 8, 9)
 E_TGTV		equ	126		; motion 7: the target v, u (+$32, +$34)
 E_TGTU		equ	128
-ENEMY_ENTRY	equ	130
+E_SERIAL	equ	130		; spawn serial (+$74, a6+$5AAC): attached shots
+ENEMY_ENTRY	equ	132
 
 VM_DIFFICULTY	equ	1		; a6+$A during stage 1 (measured in MAME)
 
@@ -143,7 +144,8 @@ vm_init:
 	move.b	#1,E_RATE(a0)
 	bsr	vm_beh
 	bra	.done
-.anim:	bsr	vm_set_anim
+.anim:	and.w	#$FF,d0			; (unsigned: $E6AC, $E71C)
+	bsr	vm_set_anim_u
 	bra.s	.done
 .hd:	bset	#5,E_OFLAGS(a0)
 	move.w	#$FF00,E_ANIMW(a0)
@@ -182,7 +184,8 @@ vm_shown:
 ; vm_set_anim: d0.b = animation index (negative: directional frame)
 vm_set_anim:
 	ext.w	d0
-	bmi	.dir
+	bmi	vm_set_dir
+vm_set_anim_u:				; (d0.w >= 0: an animation index)
 	move.l	E_ATAB(a0),a1
 	add.w	d0,d0
 	add.w	d0,a1
@@ -193,7 +196,7 @@ vm_set_anim:
 	bclr	#VF_DIR,E_VFLAGS(a0)
 	and.b	#$DE,E_OFLAGS(a0)
 	rts
-.dir:	move.b	d0,E_DIR(a0)
+vm_set_dir:	move.b	d0,E_DIR(a0)
 	bset	#VF_DIR,E_VFLAGS(a0)
 	bset	#5,E_OFLAGS(a0)
 	rts
