@@ -44,7 +44,7 @@ def main():
     data = open(out, "rb").read()
     p = vp_waves.load_prom()
     import vp_camera
-    limits = vp_camera.area_limits(p, 1)
+    limits = vp_camera.area_limits(p, cases[0].get("area", 1)) if cases else None
     pos, bad = 0, 0
     names = ("v", "u", "vel_v", "vel_u", "field", "spawn")
     for i, c in enumerate(cases):

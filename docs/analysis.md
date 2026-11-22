@@ -411,6 +411,87 @@ Decoded in `docs/intro.md`. In short:
 - Fix layer texts (`$124B6`): message table `$FF26` (Japan) / `$FF6E`, bytes = tile $300
   + char; $0A row col, $0C palette, $0D next line, $0E big font.
 
+### End of a stage (MVS loop `$3526`, `$3608`; checked in MAME)
+
+- Stage and area: a6+$10 = a6+$E (stage n uses area n, `$2D84`); 6 stages (word `$2824`),
+  then the ending (`$3EE2`, not ported).
+- Counted objects: at the stage start `$CB56` sets a6+$5AAD from the table `$CB2A` (1 for
+  stages 1-5, 5 for stage 6; when not 1, minus the section a6+$12 and a6+$21 set). An
+  object with +$1 bit 2 is counted: its last hit with a count of 1 sets a6+$1E bit 1 (the
+  player can no longer be hit: `$BAAC`, `$BB46`); its destruction (`$CF62` first part,
+  `$CFBA` part) decrements the count (a6+$21: `$DF10` also moves to the next section),
+  and at 0 sets a6+$20 (cleared).
+- With a6+$20 set: once the continue timers a6+$29/$2A are 0, music request $0A, 90
+  frames of game, then a6+$1F = 1: the ship flies away (state $18 `$8F0C`: speed 0,
+  $4C = $30 frames for P1; state $1C `$8F4E`: the countdown, then the trail graphic $5E
+  animation `$B1EC` at v - $90 and sound $D9, then v += speed, speed += 2 (`$856C`) up to
+  $80, until v >= $2000: hidden, a6+$1F = 0).
+- Then `$2082`, `$4828`, request $30, the bonus screen `$7F64`: 18 frames, 48 frames,
+  message 11 (big font, palette 0: "STAGE   CLEAR", fix row 11 column 7), the stage
+  number in palette 1 at `$726B` (column 19), message 12 ("CLEAR BONUS", yellow, row 15
+  column 14), the bonus (`$8008`: BCD, `$8110` per stage: 0, 5000, 8000, 10000, 15000,
+  20000, 25000, plus `$812C` per condition of `$AEDE`: no death in the stage (+$59 bit 7)
+  1000, options (+$12E) 500, shield (+$288) 500, 3 bombs (+$52) 500, all three 1000) at
+  `$7212` (`$70F0`: 8 digits, the first 6 blank while 0); 60 frames or a button; the count
+  (`$804E`: the highest place first, each step 5 frames, request $CE, into the score; a
+  button: the rest at once, `$80D8`). Then request $0A, fade, 60 frames, the next stage
+  (READY, the fly-in). MAME, from the ship gone: black +12, texts +88, the count from
+  +154 (6500: 11 steps), READY 120 frames after the count, the stage 28 frames later.
+
+### Stage 2 findings (checked in MAME)
+
+- Floor tile auto-animation: area descriptor byte 0 (`$63DC`) = LSPC auto-animation speed
+  (0: off, `$3C0006` bit 3); area 2 uses 8 (a step every 9 frames). Tiles with attr bit 2
+  take the counter's 2 low bits in their code (bit 3: 3 bits): stage 2's water, 1590
+  floor tiles, 4 frames each (not a colour permutation: ~80 pixels of 256 move).
+- Formation flags a6+$5AB0: set to $FF at every stage start (`$CB8E`), cleared by object
+  scripts (`$F726`, opcode $32); scripts test them (`$FA10`, test $16).
+- Path opcode $31 (`$F6E8`): sets +$57 bit 6 and yields; the next hit test (`$CDC6`,
+  `$CECE`) returns -1 and the object is removed (`$CF62`, no explosion). Removal by range
+  also goes through `$CF62`, which counts a counted object. (Stage 2: the param-4 cubes of
+  type $18 vanish this way at once.)
+- Behaviours (`$E546`, inits `$E510`): 2 frame by heading (32 directions, when it
+  changes), 3 animation base + 32 directions, 7-9 rate = |speed| / 8 + 1 then as 6 / 3 /
+  64 directions; inits: 2, 4 +$26 = $FFxx; 3, 5, 8, 9 animation 0; 6, 7, $0A the
+  animation of the frame field.
+- State 4 (`$D4FC`, type $17, op 1 chain): the head runs its script; each segment moves
+  along its heading at the speed of the one before, turns to it (atan2) and is put at its
+  distance +$2A; its animation starts after +$2C frames; the death: segments explode one
+  after the other (+$29).
+- Animation command $F6 (`$5BB8`): +$20 = duration, +$4 = the low byte of the next word,
+  the object's hardware palette (0: allocated by graphic, `$1FA6`). In stages 1-6 the
+  enemies only use $F6 00 (their own palette again); the items (types $01, $3E) also use
+  2 and $FB (their flashing): not ported.
+- Compound graphics (top byte 4): their parts are drawn from the back by height: the part
+  with the largest dy first (MAME's sprite numbers on the crab of stage 2, type $41,
+  graphic 49: parts 10, 9, 8, 7, 1, 0, 5, 4, 3, 2). In list order the crab's body went
+  under its leg segments (black face); reversed, the shadow of the stage 1 boss went over
+  it.
+- Compound parts carry their own flips (the attr word, the part node's +5: bit 0 mirror,
+  bit 1 vertical): the worm of stage 3 (type $12, graphic $1E, parts $FA) has its frames
+  25-48 as frames 1-24 mirrored this way; unflipped, the dark back of each segment showed
+  (black blocks).
+- Kind 8 frames (`$5724`) draw their parts in the palettes of the object's graphic (+4 is
+  kept, only the flips change), whatever the part's graphic.
+- Decor objects (`$6B6E`, `$6C26`, area descriptor +2): pos.w (image x), height.w,
+  gid:frame.w ($8000 end, $8001 jump: pos.w then a relative pointer, stage 5). The next one
+  is created (one per frame, 31 at most, pool a6+$BA0 of 10-byte nodes) when a6+$A20 +
+  $150 >= pos: x = (pos - A20) * 16, y = (height - A1E) * 16, then moved with the floor
+  (a6+$A10, $A0E); freed below x = -160 px. They are the $1E0 display list, drawn after
+  the $1D8 one (`$5492`): over all the objects. Stage 3: graphic $55 (forest, mushrooms,
+  nets); their y often wraps (the Neo Geo lines loop at 512).
+- Display lists: a6+$1D8 (and a6+$1DC, chosen by a6+$2E6 at insertion, `$605A`, drawn
+  after it with higher sprite numbers) are linked lists (+$E next, +$12 previous) kept
+  sorted by +8 (screen height), descending: insertion `$5CC4`, re-sort each frame `$5F46`.
+  Objects higher on the screen are drawn first, the lower ones over them (the bone serpent
+  $1A of stage 3: each segment covers the open back of the one before).
+- Path holds: `00 00` keeps +$4A on itself (`$F26C`); the code after it runs only when the
+  path pointer is set from outside. Stage 2: type $62 (path 0, $031A9A) holds at $031AB2,
+  yet MAME spawns its record $63 ($031AC4) 178 frames later: the mechanism is not found
+  (the port does not spawn $63).
+- The player is pushed by solid boxes only when vulnerable (`$B752`): captures made with
+  the player invulnerable differ from the port's INVULN variant there.
+
 ### Enemy/object system
 
 19 objects maximum, each $42 (66) bytes, stored at a6+$1848.

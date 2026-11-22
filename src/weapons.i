@@ -444,7 +444,7 @@ options_frame:
 	cmp.l	#opt_pool,a0
 	bne	.drop
 	movem.l	d0-d5,-(sp)
-	move.w	#VP_ITEM_OPT,d0
+	move.w	stg_item_opt,d0
 	moveq	#0,d1
 	move.w	PO_U(a0),d2
 	move.w	PO_V(a0),d3
@@ -541,6 +541,8 @@ player_touch:
 .abs:	moveq	#-1,d0
 	rts
 .noshd:	tst.w	invuln
+	bne	.not
+	tst.b	stage_clear
 	bne	.not
 	tst.w	quit
 	bne	.not
@@ -1001,6 +1003,8 @@ obj_hit:
 	tst.w	quit
 	bne	.opts
 	tst.w	invuln
+	bne	.opts
+	tst.b	stage_clear		; (cleared: a6+$1E bit 1, $BB46)
 	bne	.opts
 	tst.b	pl_dead
 	bne	.opts

@@ -24,7 +24,7 @@ ATAN = 0x11036                      # $10FC6: ratio table; base angles at ATAN -
 CAMERA_DV = 8                       # a6+$CF0 = $8000: 0.5 px per frame along v
 DIFFICULTY = 1                      # a6+$A during stage 1 (measured in MAME)
 LEN_OPS, LEN_CMDS, LEN_TESTS = 0xF126, 0xF11E, 0xF7C4   # skip length tables
-FORM_FLAGS = [0] * 256              # formation flags a6+$5AB0 (shared by the objects)
+FORM_FLAGS = [0xFF] * 256           # formation flags a6+$5AB0 (shared; $FF at a stage start)
 
 
 def limits_at(limits, pos):
@@ -103,8 +103,15 @@ class Obj:
         self.anim_tab = struct.unpack_from(">I", self.p, s + 8)[0] & 0xFFFFFF
         self.field = self.b(s + 2)
         self.flags1 = self.b(s + 7) & 0x1F     # +$1: bit 0 = moves with the floor
-        if self.beh in (6, 0x0A):
+        self.animw = 0                         # +$26 (behaviours 2, 3, 8, 9)
+        if self.beh in (6, 7, 0x0A):
             self.set_anim(self.field)
+        elif self.beh in (2, 4):            # $E5BC
+            self.flags0 |= 0x20
+            self.animw = 0xFF00
+        elif self.beh in (3, 5, 8, 9):      # $E5F0: animation 0
+            self.set_anim(0)
+            self.flags0 |= 0x20
         elif self.beh == 1:
             self.anim_ptr = self.anim_tab
             self.timer = self.rate = 1
@@ -198,11 +205,32 @@ class Obj:
             self.field = self.b(self.anim_tab + idx + 1)
             self.dir_frame = None
             return
+        if self.beh == 2:                   # $E5CA: 32 directions, when it changes
+            idx = ((self.angle >> 8) & 0xF8) >> 2
+            if idx != self.animw:
+                self.animw = idx
+                self.field = self.b(self.anim_tab + idx + 1)
+                self.dir_frame = None
+            return
+        if self.beh in (7, 8, 9):           # the rate from the speed
+            sp = self.speed & 0xFF
+            sp = (256 - sp) & 0xFF if sp & 0x80 else sp
+            self.rate = (sp >> 3) + 1
         c, f, d1 = self.anim_tick()
+        if self.beh in (3, 8, 9):           # $E61C / $E66E: base + direction
+            if f:
+                self.animw = f & 0xFFFF
+            if self.beh == 9:
+                idx = ((self.angle >> 8) & 0xFC) >> 1
+            else:
+                idx = ((self.angle >> 8) & 0xF8) >> 2
+            self.field = self.b(self.anim_tab + 3 + ((self.animw + idx) & 0xFFFF))
+            self.dir_frame = None
+            return
         if self.beh == 1:
             if f and not c:
                 self.field = f & 0xFF           # move.b d0,$3(a0)
-        elif self.beh == 6:
+        elif self.beh in (6, 7):
             if c:
                 if f:
                     self.field = f & 0xFF
@@ -377,6 +405,38 @@ class Obj:
             self.arc_k = s16(q)
             self.acc_v, self.acc_u = self.sincos(self.angle >> 8)
             self.count = 0
+        elif cmd == 7:                      # $FE0A: towards a point (v, u; $8000: one axis)
+            tv, tu = s16(self.w(a)), s16(self.w(a + 2))
+            a += 4
+            self.tgt_v, self.tgt_u = tv, tu
+            if tv == -0x8000:
+                ang, self.vel_v, d2 = 0x40, 0, s16(self.w(a))
+                a += 2
+                if s16(tu - self.u) < 0:
+                    d2, ang = s16(-d2), 0xC0
+                self.angle = (ang << 8) | (self.angle & 0xFF)
+                self.vel_v = d2
+            elif tu == -0x8000:
+                ang, self.vel_u, d2 = 0, 0, s16(self.w(a))
+                a += 2
+                if s16(tv - self.v) < 0:
+                    d2, ang = s16(-d2), 0x80
+                self.angle = (ang << 8) | (self.angle & 0xFF)
+                self.vel_v = d2
+            else:
+                du = s16(tu - s16(self.u + getattr(self, "lat", 0)))
+                dv = s16(tv - self.v)
+                ang = self.atan2(dv, du) & 0xFF
+                self.angle = (ang << 8) | (self.angle & 0xFF)
+                sn, cs = self.sincos(ang)
+                sp = s16(self.w(a))
+                a += 2
+                self.vel_v = s16(((cs * sp) & 0xFFFF)) >> 8     # asr.w #8 of the low word
+                self.vel_u = s16(((sn * sp) & 0xFFFF)) >> 8
+            self.count = 0
+            ang = self.angle >> 8
+            if (ang ^ (ang << 1)) & 0x40:   # mostly along u: the u test
+                self.motion += 4
         else:
             raise PathError(f"motion cmd {cmd} at ${a - 2:06X}")
         return a
@@ -458,6 +518,16 @@ class Obj:
                 else:
                     self.arc_left = (self.arc_left - d7) & 0xFFFF
                     self.count = 1
+        elif mt in (28, 32):                # $FEB2 / $FEC4: until the target is passed
+            if mt == 28:
+                d2, sg = s16(self.v - self.tgt_v), self.vel_v
+            else:
+                d2, sg = s16(self.u + getattr(self, "lat", 0) - self.tgt_u), self.vel_u
+            if (sg >= 0 and d2 < 0) or (sg < 0 and d2 > 0):
+                self.v = s16(self.v + self.vel_v)
+                self.u = s16(self.u + self.vel_u)
+            else:
+                self.count = 1
         elif mt:
             raise PathError(f"motion step {mt}")
 
@@ -794,6 +864,70 @@ class Obj:
         raise PathError("no yield in 64 opcodes")
 
 
+OP_LEN = {1: 2, 2: 2, 3: 4, 5: 2, 6: 10, 7: 2, 0x0E: 2, 0x0F: 2, 0x10: 2, 0x11: 2, 0x12: 4,
+          0x13: 2, 0x14: 2, 0x15: 4, 0x16: 2, 0x17: 2, 0x18: 2, 0x19: 2, 0x23: 2, 0x24: 2,
+          0x25: 4, 0x26: 2, 0x27: 4, 0x28: 2, 0x29: 2, 0x2A: 2, 0x2B: 2, 0x2C: 2, 0x2D: 4,
+          0x2E: 4, 0x30: 6, 0x31: 2, 0x32: 4, 0x33: 2, 0x34: 2, 0x35: 2}
+
+
+def path_records(p, pc, limit=4000):
+    """Records spawned by opcode $2F anywhere in the path from pc (static walk:
+    both ways of each test, gosubs, gotos; it stops at a hold and at an
+    opcode tick() does not handle): [(param, type, address)]."""
+    o = Obj(p, 0, (0, 0))
+    todo, seen, out = [pc], set(), []
+    while todo and len(seen) < limit:
+        a = todo.pop()
+        while a not in seen and len(seen) < limit:
+            seen.add(a)
+            op = o.b(a)
+            if op == 0xFF:
+                a = a + 2 + s16(o.w(a + 2))
+                continue
+            if op & 0x80:
+                try:
+                    _, na = o.test(op & 0x3F, o.b(a + 1), a + 2)
+                except Exception:
+                    break
+                off = s16(o.w(na))
+                if off:
+                    todo.append(na + off)
+                    a = na + 2
+                else:               # true: the next one; false: skip it
+                    todo.append(na + 2)
+                    n = o.insn_len(na + 2)
+                    if n is None:
+                        break
+                    a = na + 2 + n
+                continue
+            if op == 0:
+                if o.b(a + 1) == 0:
+                    break           # hold (+$4A stays)
+                try:                # motion command: its own length ($F11E differs)
+                    a = o.setup(o.b(a + 1), a + 2)
+                except Exception:
+                    break
+                continue
+            if op == 0x20:
+                a = a + 1 + s16(o.w(a + 1))
+                continue
+            if op == 0x21:
+                todo.append(a + 1 + s16(o.w(a + 1)))
+                a += 3
+                continue
+            if op == 0x22:
+                break
+            if op == 0x2F:
+                out.append((o.b(a + 8), o.b(a + 9), a + 2))   # record at op + 2
+                a += 12 if o.b(a + 9) == 0xFF else 10
+                continue
+            n = OP_LEN.get(op)      # the bytes tick() reads ($F126 differs)
+            if not n:
+                break
+            a += n
+    return out
+
+
 def path_addr(p, typ, param):
     W = lambda a: struct.unpack_from(">H", p, a)[0]
     L = lambda a: struct.unpack_from(">I", p, a)[0]
@@ -823,7 +957,7 @@ def script_path(p, s, param):
     if p[s + 6]:
         a = path + param * 2
         return a + struct.unpack_from(">h", p, a)[0]
-    return 0 if path == 0xFFFFFF else path
+    return 0                # +$48 = 0 ($E3DC): the path is never run ($F06C)
 
 
 def make_object(p, typ, param, player_vu=(1296, 1264), start=(0, 0), angle=0, script=None,
@@ -838,7 +972,7 @@ def make_object(p, typ, param, player_vu=(1296, 1264), start=(0, 0), angle=0, sc
     o.has_path = pc != 0
     o.u, o.v = start
     o.limits, o.pos16 = list(limits), pos16
-    FORM_FLAGS[:] = [0] * 256
+    FORM_FLAGS[:] = [0xFF] * 256
     o.hp = script_hp(p, s)
     o.t78 = o.hp >> 1
     o.init_script(s)

@@ -44,10 +44,30 @@ GO_LETTER_ENTRY	equ	8		; per letter: state.b, done.b, anim index.w, frame.w, pad
 game_flow:
 	movem.l	d0-d7/a0-a3,-(sp)
 	move.w	game_state,d1
+	bne.s	.np
+	tst.b	stage_clear		; the stage cleared (stageclr.i)
 	beq	.run
-	cmp.w	#GS_FLYIN,d1
+	tst.b	pl_dead
+	bne	.run
+	bsr	clear_begin
+	bra	.run
+.np:	cmp.w	#GS_FLYIN,d1
 	beq	.run
 	move.w	ng_frames,d7
+	cmp.w	#GS_FLYOUT,d1
+	beq	.run
+	cmp.w	#GS_CLEAR,d1
+	bne.s	.ncl
+	add.w	d7,gf_timer
+	cmp.w	#CLR_WAIT,gf_timer
+	blo	.run
+	bsr	flyout_begin
+	bra	.run
+.ncl:	cmp.w	#GS_BONUS,d1
+	bne.s	.nbn
+	bsr	bonus_flow
+	bra	.frozen
+.nbn:
 	cmp.w	#GS_TITLE,d1		; title screens, launch (intro.i)
 	blo.s	.notin
 	bsr	intro_flow
@@ -221,6 +241,7 @@ flyin_frame:
 	asr.w	#1,d0
 	move.w	d0,lat16
 	add.l	#CAMERA_DV,cam16
+	bsr	decor_frame
 	cmp.w	#GS_FLYIN,game_state
 	bne.s	.out
 	add.w	#FLYIN_DV,pl_v
@@ -256,6 +277,7 @@ start_pressed:
 death_start:
 	movem.l	d0-d2/a0,-(sp)
 	move.w	#GS_DEAD,game_state
+	st	stage_died		; (no-death bonus lost: player +$59 bit 7)
 	clr.w	gf_timer
 	st	pl_dead
 	move.w	#$1F,d0			; music off (the stage loop: $2DC8), the
@@ -266,7 +288,8 @@ death_start:
 	asr.l	#4,d1
 	lea	restart_table+6,a0
 	moveq	#0,d0
-	moveq	#RESTARTS-2,d2
+	move.w	stg_nrestarts,d2
+	subq.w	#2,d2
 .c:	cmp.w	(a0),d1
 	blo.s	.cd
 	addq.w	#1,d0
@@ -292,7 +315,7 @@ restart_begin:
 	sf	mus_keep		; goes on)
 	bne.s	.mk
 	clr.b	snd_music
-	moveq	#1,d0
+	move.w	stage_num,d0
 	bsr	stage_music
 .mk:	move.w	rs_point,d0
 	bsr	stage_restart
@@ -344,6 +367,7 @@ new_game:
 	move.l	#EXTRA_LIFE_1,next_life
 	clr.w	rs_point
 	sf	rs_dec
+	sf	stage_died
 	bsr	restart_begin
 	movem.l	(sp)+,d0/a0-a1
 	rts
@@ -419,6 +443,7 @@ scene_letters:
 
 ; scene_end: back to the title (credits and high score kept)
 scene_end:
+	bsr	stage_first		; (a new game: stage 1, the title shows its floor)
 	ifd	SKIP_TITLE
 	bra	new_game
 	else

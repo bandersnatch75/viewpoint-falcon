@@ -66,12 +66,16 @@ E_SUB		equ	116		; item: sub-state (+$3C: 8 held, $C free)
 E_MASK		equ	118		; gate wall: shown posts (bit per post)
 E_PARAM		equ	120		; record param (+$41)
 E_LOCKS		equ	122		; .b missiles of a bomb H on it (+$7B)
-ENEMY_ENTRY	equ	124
+E_ANIMW		equ	124		; animation frame word kept (+$26: behaviours 3, 8, 9)
+E_TGTV		equ	126		; motion 7: the target v, u (+$32, +$34)
+E_TGTU		equ	128
+ENEMY_ENTRY	equ	130
 
 VM_DIFFICULTY	equ	1		; a6+$A during stage 1 (measured in MAME)
 
 VF_DIR		equ	1		; E_VFLAGS: directional frame (E_DIR) shown
 VF_CHILD	equ	2		; part of a composite (placed by its first part)
+VF_KILL		equ	3		; removed at its next hit test (op $31: +$57 bit 6)
 VF_RUN		equ	6		; motion running (orig +$1 bit 6)
 VF_RAMPEND	equ	7		; ramp end ends the motion (orig +$1 bit 7)
 OF_ANIMEND	equ	0		; E_OFLAGS (orig +$0): animation ended
@@ -113,11 +117,25 @@ vm_init:
 	move.b	KT_BEH(a2),E_BEH(a0)
 	move.b	KT_FIELD(a2),d0
 	move.b	d0,E_FIELD(a0)
-	move.b	E_BEH(a0),d1
-	cmp.b	#6,d1
+	move.b	E_BEH(a0),d1		; behaviour init ($E510)
+	cmp.b	#6,d1			; 6, 7, $0A: the animation of the frame field
+	beq	.anim
+	cmp.b	#7,d1
 	beq	.anim
 	cmp.b	#$0A,d1
 	beq	.anim
+	cmp.b	#2,d1			; 2, 4 ($E5BC): no heading frame yet
+	beq.s	.hd
+	cmp.b	#4,d1
+	beq.s	.hd
+	cmp.b	#3,d1			; 3, 5, 8, 9 ($E5F0): animation 0
+	beq.s	.a0
+	cmp.b	#5,d1
+	beq.s	.a0
+	cmp.b	#8,d1
+	beq.s	.a0
+	cmp.b	#9,d1
+	beq.s	.a0
 	cmp.b	#1,d1
 	bne	.done
 	move.l	E_ATAB(a0),E_APTR(a0)	; behaviour 1: the table is the script
@@ -126,6 +144,13 @@ vm_init:
 	bsr	vm_beh
 	bra	.done
 .anim:	bsr	vm_set_anim
+	bra.s	.done
+.hd:	bset	#5,E_OFLAGS(a0)
+	move.w	#$FF00,E_ANIMW(a0)
+	bra.s	.done
+.a0:	moveq	#0,d0
+	bsr	vm_set_anim
+	bset	#5,E_OFLAGS(a0)
 .done:	movem.l	(sp)+,d0-d7/a1-a4
 	rts
 
@@ -300,14 +325,37 @@ vm_apply_move:
 	add.w	d2,E_U(a0)
 	rts
 
-; vm_beh: behaviour update (0 none, 1 animation, 6 animation + moves,
-; $0A animation with directional frames + moves)
+; vm_beh: behaviour update ($E546: 0 none, 1 animation, 2 frame by heading (32
+; directions), 3 animation + 32 directions, 4 frame by heading (64), 6 animation +
+; moves, 7 as 6, 8 as 3, 9 animation + 64 directions (7-9: the animation rate from
+; the speed), $0A animation with directional frames + moves)
 vm_beh:
 	move.b	E_BEH(a0),d0
 	beq	.rts
 	cmp.b	#4,d0
 	beq	.b4
-	bsr	vm_anim_tick
+	cmp.b	#2,d0
+	beq	.b2
+	cmp.b	#7,d0			; 7-9 ($E6CC, $E60C, $E66E): rate = |speed| / 8 + 1
+	blo.s	.nr
+	cmp.b	#9,d0
+	bhi.s	.nr
+	move.b	E_SPEED(a0),d1
+	bpl.s	.sp
+	neg.b	d1
+.sp:	lsr.b	#3,d1
+	addq.b	#1,d1
+	move.b	d1,E_RATE(a0)
+.nr:	bsr	vm_anim_tick
+	move.b	E_BEH(a0),d0
+	cmp.b	#3,d0			; 3, 8: base frame + 32 directions, 9: + 64
+	beq.s	.b3
+	cmp.b	#8,d0
+	beq.s	.b3
+	cmp.b	#9,d0
+	beq	.b9
+	cmp.b	#7,d0
+	beq	.b6
 	move.b	E_BEH(a0),d0
 	cmp.b	#1,d0
 	bne	.b6
@@ -336,6 +384,37 @@ vm_beh:
 .b10p:	bclr	#VF_DIR,E_VFLAGS(a0)
 	move.b	d1,E_FIELD(a0)
 	bra	.b6m
+.b3:	tst.w	d1			; ($E61C) a new frame word: the base kept
+	beq.s	.b3k
+	move.w	d1,E_ANIMW(a0)
+.b3k:	moveq	#0,d0
+	move.b	E_ANGLE(a0),d0
+	and.w	#$F8,d0
+	lsr.w	#2,d0
+.b3f:	add.w	E_ANIMW(a0),d0
+	move.l	E_ATAB(a0),a1
+	move.b	3(a1,d0.w),E_FIELD(a0)
+	bclr	#VF_DIR,E_VFLAGS(a0)
+	rts
+.b9:	tst.w	d1			; ($E66E) 64 directions
+	beq.s	.b9k
+	move.w	d1,E_ANIMW(a0)
+.b9k:	moveq	#0,d0
+	move.b	E_ANGLE(a0),d0
+	and.w	#$FC,d0
+	lsr.w	#1,d0
+	bra.s	.b3f
+.b2:	moveq	#0,d0			; 2 ($E5CA): frame by heading, 32 directions,
+	move.b	E_ANGLE(a0),d0		; when it changes (kept in E_ANIMW)
+	and.w	#$F8,d0
+	lsr.w	#2,d0
+	cmp.w	E_ANIMW(a0),d0
+	beq.s	.b2x
+	move.w	d0,E_ANIMW(a0)
+	move.l	E_ATAB(a0),a1
+	move.b	1(a1,d0.w),E_FIELD(a0)
+	bclr	#VF_DIR,E_VFLAGS(a0)
+.b2x:	rts
 .b4:	moveq	#0,d0			; 4 ($E64A): frame by heading, 64 directions
 	move.b	E_ANGLE(a0),d0
 	and.w	#$FC,d0
@@ -626,8 +705,9 @@ vm_tick:
 	bra	.next
 .op30:	addq.l	#6,a1			; event script pointer (ignored)
 	bra	.next
-.op31:	addq.l	#2,a1			; stop: no motion step this frame
-	move.l	a1,E_PC(a0)
+.op31:	addq.l	#2,a1			; remove ($F6E8: +$57 bit 6, the next hit
+	move.l	a1,E_PC(a0)		;  test, $CECE, removes the object), yield
+	bset	#VF_KILL,E_VFLAGS(a0)
 	rts
 .op33:	move.b	1(a1),d0		; +$1 |= b
 	or.b	d0,E_FLAGS1(a0)
@@ -1194,7 +1274,61 @@ vm_setup:
 	move.w	d1,E_ACCU(a0)
 	clr.w	E_COUNT(a0)
 	rts
-.c7:	clr.b	E_MOTION(a0)		; (not used by stage 1)
+.c7:	cmp.w	#7,d0			; 7 ($FE0A): towards a point v u ($8000: one axis),
+	bne	.c8			;  speed
+	movem.w	(a1)+,d2-d3
+	move.w	d2,E_TGTV(a0)
+	move.w	d3,E_TGTU(a0)
+	cmp.w	#$8000,d2
+	bne.s	.c7v
+	moveq	#$40,d4			; along u: heading $40 / $C0, the speed in vel v
+	clr.w	E_VELV(a0)
+	move.w	(a1)+,d5
+	sub.w	E_U(a0),d3
+	bpl.s	.c7s
+	neg.w	d5
+	move.b	#$C0,d4
+	bra.s	.c7s
+.c7v:	cmp.w	#$8000,d3
+	bne.s	.c7p
+	moveq	#0,d4			; along v: heading 0 / $80
+	clr.w	E_VELU(a0)
+	move.w	(a1)+,d5
+	sub.w	E_V(a0),d2
+	bpl.s	.c7s
+	neg.w	d5
+	move.b	#$80,d4
+.c7s:	move.b	d4,E_ANGLE(a0)
+	move.w	d5,E_VELV(a0)
+	bra.s	.c7e
+.c7p:	move.w	E_U(a0),d4		; towards the point: heading atan2, velocity =
+	add.w	lat16,d4		;  (cos, sin) x speed, asr.w 8
+	sub.w	d4,d3
+	sub.w	E_V(a0),d2
+	movem.l	d2-d3/a1,-(sp)
+	move.w	d2,d1
+	move.w	d3,d2
+	bsr	vm_atan2
+	move.b	d0,E_ANGLE(a0)
+	bsr	vm_sincos		; d0 sin, d1 cos
+	movem.l	(sp)+,d2-d3/a1
+	move.w	(a1)+,d5
+	muls.w	d5,d1
+	muls.w	d5,d0
+	asr.w	#8,d1
+	asr.w	#8,d0
+	move.w	d1,E_VELV(a0)
+	move.w	d0,E_VELU(a0)
+.c7e:	clr.w	E_COUNT(a0)
+	move.b	E_ANGLE(a0),d0		; mostly along u: the u test (motion 8)
+	move.b	d0,d1
+	add.b	d1,d1
+	eor.b	d1,d0
+	and.b	#$40,d0
+	beq.s	.c7x
+	addq.b	#4,E_MOTION(a0)
+.c7x:	rts
+.c8:	clr.b	E_MOTION(a0)		; (8: not used)
 	rts
 
 ; vm_speed_ramp ($FEF6): speed towards its target; d0.b = 1 when the ramp
@@ -1293,7 +1427,31 @@ vm_step:
 	bra	vm_speed_ramp
 .plin:	move.b	#4,E_MOTION(a0)
 	rts
-.arc:	move.b	E_SPEED(a0),d2		; heading += speed x k / 256
+.arc:	cmp.b	#28,d0			; 7 ($FEB2 / $FEC4): until the target is passed
+	blo.s	.arc0
+	bne.s	.tu
+	move.w	E_V(a0),d2		; (v: by the sign of vel v)
+	sub.w	E_TGTV(a0),d2
+	tst.w	E_VELV(a0)
+	bra.s	.tt
+.tu:	move.w	E_U(a0),d2		; (u + lateral camera: by the sign of vel u)
+	add.w	lat16,d2
+	sub.w	E_TGTU(a0),d2
+	tst.w	E_VELU(a0)
+.tt:	bmi.s	.tneg
+	tst.w	d2
+	blt.s	.tmv
+	bra.s	.tend
+.tneg:	tst.w	d2
+	bgt.s	.tmv
+.tend:	move.w	#1,E_COUNT(a0)
+	rts
+.tmv:	move.w	E_VELV(a0),d1
+	add.w	d1,E_V(a0)
+	move.w	E_VELU(a0),d1
+	add.w	d1,E_U(a0)
+	rts
+.arc0:	move.b	E_SPEED(a0),d2		; heading += speed x k / 256
 	ext.w	d2
 	muls.w	E_ARCK(a0),d2
 	asl.l	#8,d2

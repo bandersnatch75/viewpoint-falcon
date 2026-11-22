@@ -14,6 +14,9 @@ SKIP_TITLE	equ	1
 	ifd	AUTOTEST
 SKIP_TITLE	equ	1
 	endc
+	ifd	STILLTEST
+SKIP_TITLE	equ	1
+	endc
 	ifd	FREEZE
 	ifnd	SKIP_TITLE
 SKIP_TITLE	equ	1
@@ -106,6 +109,13 @@ BOMB_MAX	equ	3		; bomb stock (a6+$D8E)
 BONUS_MAX	equ	8		; bonus count (+$56)
 
 EXPL_MAX	equ	8
+DECOR_MAX	equ	32		; decor objects (a6+$BA0, 32 x 10 bytes)
+DC_POS		equ	0		; pos.w (image x), height.w, set.l, frame.w
+DC_H		equ	2
+DC_SET		equ	4		; (0: free)
+DC_FRAME	equ	8
+DC_ENTRY	equ	10
+DECOR_WRAP	equ	400		; draw_decor: Neo Geo lines >= this: - 512
 EXPL_TIME	equ	20		; ticks for the 12 frames (orig ~2 frames each at 59 Hz)
 EXPL_ENTRY	equ	6		; x.w, y.w (anchor), timer.w
 
@@ -121,6 +131,7 @@ FLOOR_LINE	equ	52*FLOOR_GROUP	; ring line: 32 groups + 20 repeated (copies stay 
 FLOOR_SHIFT	equ	FLOOR_LINE*256	; one pre-shifted ring buffer (256 lines)
 FLOOR_TILE	equ	16*VP_NPLANES*2	; bytes per floor tile (planes only)
 FLOOR_BUDGET	equ	3		; floor cells built per tick while scrolling
+FLOOR_ABUDGET	equ	32		; animated cells built again per image
 PLAY_H		equ	184		; lines 0-183: game; 184-199: opaque HUD band
 HUD_ROW1	equ	PLAY_H		; HUD rows (fix map rows 26, 27), columns of 8 px
 HUD_ROW2	equ	PLAY_H+8
@@ -137,6 +148,7 @@ KEY_COIN	equ	$06		; key "5" (as MAME): a coin
 	include	"pathvm.i"		; original object scripts (enemy slots: E_*)
 	include	"weapons.i"		; player weapons (PO_*)
 	include	"gameover.i"		; continue, game over scene
+	include	"stageclr.i"		; end of a stage: fly-away, bonus, next stage
 	include	"intro.i"		; title screens, launch level
 	include	"snd.i"			; sound: Z80 driver (snddrv.i), YM2610 on the DSP, requests
 
@@ -198,9 +210,16 @@ main:
 	move.l	d0,floor_buf
 	endc
 
-	lea	name_dat,a0
+	lea	name_dat,a0		; the common data, after the stage area
 	move.l	buffer,a1
+	add.l	#VP_STG_MAX,a1
 	bsr	lzb_load
+	bmi	.file
+	moveq	#1,d0			; stage 1 (the title screens show its floor)
+	ifd	STAGE
+	moveq	#STAGE,d0		; (test: the game starts at stage STAGE)
+	endc
+	bsr	stage_load
 	bmi	.file
 
 	; set the palette from the data
@@ -217,15 +236,7 @@ main:
 	ifd	RENDER_MODE
 	move.w	#PL_V0,pl_v		; player start (measured in MAME)
 	clr.w	pl_u
-	move.l	buffer,d0
-	add.l	#VP_FLOOR_MAP,d0
-	move.l	d0,floor_map_ptr
-	move.l	buffer,d0
-	add.l	#VP_FLOOR_TILES,d0
-	move.l	d0,floor_tiles_ptr
-	move.w	#VP_FLOOR_COLS,floor_cols
-	move.w	#VP_FLOOR_LOOP,floor_loop
-	move.w	#VP_FLOOR_LOOPW-1,floor_loopm
+	bsr	stage_floor
 	move.l	#VP_FLOOR_Y0*16,floor_y0_16
 	move.w	#FLOOR_BUDGET,floor_budget
 	move.l	buffer,d0
@@ -397,7 +408,15 @@ logic:
 	bset	#JOY_RIGHT,d0
 	bset	#JOY_FIRE,d0
 	else
+	ifd	STILLTEST		; (test: still ship, fire on 4 ticks / off 4, as
+	moveq	#0,d0			;  the MAME captures)
+	move.l	tick,d1
+	btst	#2,d1
+	beq.s	.cmd
+	bset	#JOY_FIRE,d0
+	else
 	bsr	controls_read
+	endc
 	endc
 	ifd	STICKTEST
 	move.l	tick,d1			; scripted stick (test of the camera)
@@ -472,6 +491,14 @@ logic:
 	beq.s	.alive
 	moveq	#0,d0
 .alive:
+	ifd	CLEARTEST		; (test: the stage cleared at a given stage tick)
+	cmp.w	#CLEARTEST,stage_tick
+	bne.s	.nct
+	tst.w	game_state
+	bne.s	.nct
+	st	stage_clear
+.nct:
+	endc
 	ifd	DIETEST			; (test: a death at a given stage tick)
 	cmp.w	#DIETEST,stage_tick
 	bne.s	.ndt
@@ -568,7 +595,13 @@ logic:
 	move.l	d0,-(sp)
 	move.w	ng_frames,d4
 	bra	.plin
-.plfr:	cmp.w	#GS_RESTART,game_state	; flying in: no control, no camera follow
+.plfr:	cmp.w	#GS_FLYOUT,game_state	; flying away, flying in: no control,
+	bne.s	.plnfo			;  no camera follow
+	bsr	flyout_frame
+	bra.s	.plw
+.plnfo:	cmp.w	#GS_CLEAR,game_state
+	beq.s	.plnf
+	cmp.w	#GS_RESTART,game_state
 	blo.s	.plnf
 	bsr	flyin_frame
 	bra.s	.plw
@@ -616,6 +649,8 @@ logic:
 	move.l	d3,cam_fy16
 	move.l	d2,cam_fx16
 	bsr	floor_update
+	move.w	ng_frames,d0
+	bsr	floor_animate
 	move.l	(sp)+,d0		; (d0: controls, still needed by the fire button)
 
 	; --- Enemy logic ---
@@ -639,7 +674,11 @@ logic:
 	bra	.enxt
 .enob:	move.w	d5,d3
 	bra.s	.ein
-.estp:	movem.l	d1/d3/d5,-(sp)		; (free item, $DCBC: its v += a6+$A0A is
+.estp:	btst	#VF_KILL,E_VFLAGS(a0)	; removed by its script (op $31, at the
+	beq.s	.enk			;  hit test $CDC6 -> $CF62)
+	bsr	kill_chain
+	bra	.enxt
+.enk:	movem.l	d1/d3/d5,-(sp)		; (free item, $DCBC: its v += a6+$A0A is
 	bsr	vm_frame_raw		; overwritten by the floor motion)
 	movem.l	(sp)+,d1/d3/d5
 	tst.l	E_CHILD(a0)
@@ -721,21 +760,7 @@ logic:
 .wnext:	move.w	(a1),d2
 	cmp.w	#$7FFF,d2
 	bne.s	.wlive
-	lea	enemy_data,a0		; end of table: wait for the end of the boss
-	moveq	#ENEMY_MAX-1,d1
-.wboss:	tst.w	E_ACT(a0)
-	beq.s	.wbn
-	cmp.w	#VP_BOSS_KIND,E_KIND(a0)
-	bne.s	.wbn
-	move.w	#VP_WAVE_LAST,stage_tick
-	bra	.wdone
-.wbn:	lea	ENEMY_ENTRY(a0),a0
-	dbra	d1,.wboss
-	move.w	stage_tick,d2		; then loop the stage after a pause
-	cmp.w	#VP_WAVE_LAST+WAVE_PAUSE,d2
-	blo	.wdone
-	bsr	stage_start
-	bra	.wend
+	bra	.wdone			; end of the table (the end: stageclr.i)
 .wlive:	cmp.w	stage_tick,d2
 	bhi	.wdone
 	bsr	spawn_wave
@@ -928,7 +953,12 @@ draw:
 	cmp.w	#GS_RESTART,game_state
 	bne.s	.nordb
 	bsr	draw_ready
-.nordb:	bsr	draw_hud
+.nordb:	cmp.w	#GS_BONUS,game_state	; the bonus screen
+	bne.s	.nobn
+	cmp.w	#BN_TEXT,gf_timer
+	blo.s	.nobn
+	bsr	draw_bonus
+.nobn:	bsr	draw_hud
 	bra	.rdone
 .noblk:
 	; Pass 1: the floor, copied from the pre-shifted ring buffers (covers the
@@ -948,6 +978,15 @@ draw:
 	bra.s	.pvis
 .nofly:	tst.b	pl_dead
 	bne	.pflash
+	tst.b	pl_gone			; (flown away)
+	bne	.pflash
+	cmp.w	#GS_FLYOUT,game_state	; flying away: its trail
+	bne.s	.nofo
+	lea	fo_trail,a4
+	moveq	#0,d6
+	bsr	draw_po
+	bra.s	.pvis
+.nofo:
 	tst.w	invuln
 	beq.s	.pvis
 	move.l	tick,d0
@@ -981,17 +1020,19 @@ draw:
 	moveq	#1,d6
 	bsr	draw_po
 
-	; Pass 4: draw enemies, ground and scenery first, then air enemies on top
+	; Pass 4: draw enemies, ground and scenery first, then air enemies on top;
+	; in each pass from the top of the screen down (the display list a6+$1D8
+	; is kept sorted by +8, descending: $5CC4, $5F46)
 	moveq	#1,d5			; d5: 1 = ground pass, 0 = air pass
 .edpass:
 	lea	enemy_data,a4
 	moveq	#ENEMY_MAX-1,d6
+	lea	draw_order,a1
+	moveq	#0,d7			; d7: objects in the list
 .edr:	tst.w	E_ACT(a4)
-	beq	.eskp
-	moveq	#0,d2
-	move.b	E_FRAME(a4),d2
-	cmp.b	#$FF,d2
-	beq	.eskp
+	beq.s	.eskp
+	cmp.b	#$FF,E_FRAME(a4)
+	beq.s	.eskp
 	move.w	E_KIND(a4),d0
 	lsl.w	#KT_SHIFT,d0
 	lea	kind_table,a2
@@ -1000,10 +1041,32 @@ draw:
 	sne	d0
 	and.w	#1,d0
 	cmp.w	d5,d0
-	bne	.eskp
+	bne.s	.eskp
+	move.w	E_Y(a4),d0		; insertion by Y (stable: after the equal ones)
+	move.w	d7,d1
+.eins:	beq.s	.eput
+	move.l	-4(a1,d1.w*4),a2
+	cmp.w	E_Y(a2),d0
+	bge.s	.eput
+	move.l	a2,(a1,d1.w*4)
+	subq.w	#1,d1
+	bra.s	.eins
+.eput:	move.l	a4,(a1,d1.w*4)
+	addq.w	#1,d7
+.eskp:	lea	ENEMY_ENTRY(a4),a4
+	dbra	d6,.edr
+	subq.w	#1,d7
+	bmi	.ednx
+.edl:	move.l	(a1)+,a4
+	moveq	#0,d2
+	move.b	E_FRAME(a4),d2
+	move.w	E_KIND(a4),d0
+	lsl.w	#KT_SHIFT,d0
+	lea	kind_table,a2
+	add.w	d0,a2
 	move.l	KT_SET(a2),a3
 	add.l	buffer,a3
-	move.w	d5,-(sp)
+	movem.l	d5/d7/a1,-(sp)
 	cmp.b	#6,KT_STATE(a2)		; gate wall: the posts one by one
 	beq.s	.ewall
 	move.w	E_X(a4),render_ox
@@ -1027,12 +1090,11 @@ draw:
 	movem.l	(sp)+,d4/a1/a3
 .ewn:	addq.l	#6,a1
 	addq.w	#1,d4
-	cmp.w	#WALL_POSTS,d4
+	cmp.w	stg_nwall_posts,d4
 	blo.s	.ewp
-.ewdn:	move.w	(sp)+,d5
-.eskp:	lea	ENEMY_ENTRY(a4),a4
-	dbra	d6,.edr
-	dbra	d5,.edpass
+.ewdn:	movem.l	(sp)+,d5/d7/a1
+	dbra	d7,.edl
+.ednx:	dbra	d5,.edpass
 
 	; Pass 4b: enemy shots, over the enemies
 	lea	eshot_data,a4
@@ -1073,11 +1135,16 @@ draw:
 .xskp:	addq.l	#EXPL_ENTRY,a4
 	dbra	d6,.xdr
 
+	; Pass 5b: the decor objects, over all the objects ($5492)
+	bsr	draw_decor
+
 	cmp.w	#GS_CONTINUE,game_state	; countdown over the frozen game
 	bne.s	.nocont
 	bsr	draw_continue
 .nocont:	cmp.w	#GS_RESTART,game_state	; READY until the ship is there
 	blo.s	.nordy
+	cmp.w	#GS_FLYIN,game_state
+	bhi.s	.nordy
 	bsr	draw_ready
 .nordy:
 	; Pass 6: HUD band, opaque (no sprite reaches it)
@@ -1730,6 +1797,185 @@ draw_set:
 	movem.l	(sp)+,d6/a4-a5
 	rts
 
+; stage_load: the stage d0.w (STGn.DAT at the start of the buffer): its pointers
+; relocated, its tables copied into the program (stage_copy), its values -> N set
+; when the file cannot be read.  Preserves all registers.
+stage_load:
+	movem.l	d0-d3/a0-a3,-(sp)
+	move.w	d0,stage_num
+	add.b	#'0',d0
+	move.b	d0,stg_name+3
+	lea	stg_name,a0
+	move.l	buffer,a1
+	bsr	lzb_load
+	bmi	.x
+	move.l	buffer,a1
+	move.l	a1,d3
+	move.l	SH_RELOC(a1),a0		; the pointers: + buffer
+	add.l	d3,a0
+	move.l	SH_NRELOC(a1),d1
+	bra.s	.rd
+.r:	move.l	(a0)+,d2
+	add.l	d3,(a1,d2.l)
+.rd:	subq.l	#1,d1
+	bpl.s	.r
+	move.l	SH_COPY(a1),a0		; the tables (offset.l, length.l each)
+	add.l	d3,a0
+	lea	stage_copy,a2
+.c:	move.l	(a2)+,d0
+	beq.s	.cd
+	move.l	d0,a3
+	move.l	(a0)+,d1
+	add.l	d3,d1
+	move.l	(a0)+,d2
+	move.l	d1,a1
+	bra.s	.cbd
+.cb:	move.b	(a1)+,(a3)+
+.cbd:	subq.l	#1,d2
+	bpl.s	.cb
+	bra.s	.c
+.cd:	move.l	buffer,a1
+	move.l	SH_WAVES(a1),d0
+	add.l	d3,d0
+	move.l	d0,stg_waves
+	move.w	SH_WAVE_LAST+2(a1),stg_wave_last
+	move.w	SH_BOSS_KIND+2(a1),stg_boss_kind
+	move.w	SH_ITEM_BOMB+2(a1),stg_item_bomb
+	move.w	SH_ITEM_OPT+2(a1),stg_item_opt
+	move.w	SH_NRESTARTS+2(a1),stg_nrestarts
+	move.w	SH_NWALL_POSTS+2(a1),stg_nwall_posts
+	moveq	#0,d0			; (N clear)
+.x:	movem.l	(sp)+,d0-d3/a0-a3
+	rts
+
+; stage_floor: the floor of the stage loaded (map, tiles, size, loop).  Preserves
+; all registers.
+stage_floor:
+	movem.l	d0/a0,-(sp)
+	move.l	buffer,a0
+	move.l	SH_FLOOR_MAP(a0),d0
+	add.l	a0,d0
+	move.l	d0,floor_map_ptr
+	move.l	SH_FLOOR_TILES(a0),d0
+	add.l	a0,d0
+	move.l	d0,floor_tiles_ptr
+	move.w	SH_FLOOR_COLS+2(a0),floor_cols
+	move.w	SH_FLOOR_LOOP+2(a0),floor_loop
+	move.w	SH_FLOOR_LOOPW+2(a0),d0
+	subq.w	#1,d0
+	move.w	d0,floor_loopm
+	move.l	SH_FLOOR_ANIM(a0),d0	; the tile animation
+	add.l	a0,d0
+	move.l	d0,floor_anim_ptr
+	move.l	SH_FLOOR_AMASK(a0),d0
+	add.l	a0,d0
+	move.l	d0,floor_amask_ptr
+	move.w	SH_FLOOR_ASTEP+2(a0),floor_astep
+	move.w	SH_FLOOR_APM+2(a0),floor_apm
+	ifd	NOFANIM			; (test: no tile animation)
+	clr.w	floor_astep
+	endc
+	movem.l	(sp)+,d0/a0
+	rts
+
+;
+; Decor objects ($6B6E, $6C26): graphics fixed on the floor (area descriptor
+; +2 list: pos.w = image x, height.w, set.l, frame.w).  Each original frame
+; creates the next one when the image x of screen column 0 + $150 reaches its
+; pos (one per frame, 31 at most); one is freed when it is 160 px left of the
+; screen.  Drawn after all the objects (the $1E0 list follows the $1D8 one,
+; $5492) at X = pos - A20, Y = Y0 - height + A1E (A20 = image x on column 0,
+; A1E = the floor row offset).
+;
+; decor_rewind: the list from its start, the pool empty.  Preserves all
+; registers.
+decor_rewind:
+	movem.l	d0/a0,-(sp)
+	move.l	buffer,a0
+	move.l	SH_DECOR(a0),d0
+	add.l	a0,d0
+	move.l	d0,decor_ptr
+	lea	decor_pool,a0
+	moveq	#DECOR_MAX-1,d0
+.c:	clr.l	DC_SET(a0)
+	lea	DC_ENTRY(a0),a0
+	dbra	d0,.c
+	movem.l	(sp)+,d0/a0
+	rts
+
+; decor_frame: one original frame of the decor objects.  Preserves all
+; registers.
+decor_frame:
+	movem.l	d0-d2/a0-a1,-(sp)
+	move.l	cam_fx16,d2		; d2: A20
+	asr.l	#4,d2
+	lea	decor_pool,a0		; free the ones far left
+	moveq	#DECOR_MAX-1,d1
+.f:	tst.l	DC_SET(a0)
+	beq.s	.fn
+	move.w	DC_POS(a0),d0
+	sub.w	d2,d0
+	cmp.w	#-160,d0
+	bgt.s	.fn
+	clr.l	DC_SET(a0)
+.fn:	lea	DC_ENTRY(a0),a0
+	dbra	d1,.f
+	move.l	decor_ptr,a1		; the next one
+	add.w	#$150,d2
+	cmp.w	(a1),d2
+	blt.s	.x
+	lea	decor_pool,a0
+	moveq	#DECOR_MAX-2,d1		; (31 at most, $6B66)
+.s:	tst.l	DC_SET(a0)
+	beq.s	.new
+	lea	DC_ENTRY(a0),a0
+	dbra	d1,.s
+	bra.s	.x
+.new:	move.l	(a1)+,(a0)+		; pos, height
+	move.l	(a1)+,d0		; set
+	add.l	buffer,d0
+	move.l	d0,(a0)+
+	move.w	(a1)+,(a0)
+	move.l	a1,decor_ptr
+.x:	movem.l	(sp)+,d0-d2/a0-a1
+	rts
+
+; draw_decor: the decor objects (the Neo Geo sprite lines wrap at 512: an
+; anchor at line DECOR_WRAP or below is above the screen).  Preserves a5.
+draw_decor:
+	ifd	NODECOR			; (test: no decor objects)
+	rts
+	endc
+	move.l	cam_fx16,d4		; d4: A20
+	asr.l	#4,d4
+	move.l	floor_y0_16,d5		; d5: 180 + A1E
+	sub.l	cam_fy16,d5
+	asr.l	#4,d5
+	add.w	#180,d5
+	lea	decor_pool,a4
+	moveq	#DECOR_MAX-1,d6
+.d:	move.l	DC_SET(a4),d0
+	beq.s	.n
+	move.l	d0,a3
+	move.w	DC_POS(a4),d0
+	sub.w	d4,d0
+	move.w	d0,render_ox
+	move.w	d5,d0		; Neo Geo line 180 - (height - A1E), mod 512
+	sub.w	DC_H(a4),d0
+	and.w	#511,d0
+	cmp.w	#DECOR_WRAP,d0
+	blo.s	.yw
+	sub.w	#512,d0
+.yw:	add.w	#VP_SCREEN_Y0-180,d0
+	move.w	d0,render_oy
+	move.w	DC_FRAME(a4),d2
+	movem.l	d4-d5,-(sp)
+	bsr	draw_set
+	movem.l	(sp)+,d4-d5
+.n:	lea	DC_ENTRY(a4),a4
+	dbra	d6,.d
+	rts
+
 ; stage_start: rewind the stage wave table and the camera, rebuild the floor
 stage_start:
 	moveq	#0,d0
@@ -1738,6 +1984,14 @@ stage_start:
 ; start, then after each checkpoint, $6360/$638E): objects and shots gone,
 ; camera at its scroll position, the waves of its section next ($DEAA).
 stage_restart:
+	move.l	a0,-(sp)		; counted objects ($CB56): for a count > 1,
+	move.l	buffer,a0		;  minus the section (a6+$12)
+	move.b	SH_COUNTED+3(a0),stg_count
+	cmp.b	#1,stg_count
+	beq.s	.cnt1
+	sub.b	d0,stg_count
+.cnt1:	sf	stage_clear
+	move.l	(sp)+,a0
 	lea	restart_table,a0
 	mulu	#6,d0
 	add.w	d0,a0
@@ -1745,20 +1999,20 @@ stage_restart:
 	move.w	(a0)+,stage_tick
 	move.w	(a0),d0
 	lsl.w	#4,d0			; (WAVE_ENTRY)
-	move.l	buffer,a0
-	add.l	#VP_WAVES,a0
+	move.l	stg_waves,a0
 	add.w	d0,a0
 	move.l	a0,wave_ptr
 	ext.l	d1
 	lsl.l	#4,d1
 	move.l	d1,cam16
+	bsr	decor_rewind
 	lea	expl_data,a0		; no explosion left
 	moveq	#EXPL_MAX*EXPL_ENTRY/2-1,d0
 .cx:	clr.w	(a0)+
 	dbra	d0,.cx
-	lea	form_flags,a0
+	lea	form_flags,a0		; ($FF at a stage start, MAME)
 	moveq	#256/4-1,d0
-.cff:	clr.l	(a0)+
+.cff:	move.l	#-1,(a0)+
 	dbra	d0,.cff
 	lea	enemy_data,a0		; no object left
 	move.w	#ENEMY_MAX*ENEMY_ENTRY/2-1,d0
@@ -1821,27 +2075,47 @@ floor_mapcol:
 ; from the floor tiles of columns d0 and d0+1.  Preserves all registers.
 floor_cell:
 	movem.l	d0-d7/a0-a6,-(sp)
+	tst.w	floor_astep		; (tile animation: the cell at the current phase
+	beq.s	.nph			;  in the 16 buffers)
+	lea	fl_cphase,a0
+	move.w	d0,d2
+	and.w	#31,d2
+	lsl.w	#4,d2
+	move.w	d1,d3
+	and.w	#15,d3
+	add.w	d3,d2
+	add.w	d2,a0
+	move.b	floor_aphase+1,d2
+	moveq	#15,d3
+.ph:	move.b	d2,(a0)
+	lea	512(a0),a0
+	dbra	d3,.ph
+.nph:
 	move.w	d1,d2			; map row * 2
 	and.w	#VP_FLOOR_ROWS-1,d2
 	add.w	d2,d2
 	move.l	floor_map_ptr,a5
 	move.l	floor_tiles_ptr,a6
 	move.w	d0,d3			; tile of column c
-	bsr.s	floor_mapcol
+	bsr	floor_mapcol
 	mulu.w	#VP_FLOOR_ROWS*2,d3
 	lea	(a5,d3.l),a1
 	moveq	#0,d4
 	move.w	(a1,d2.w),d4
-	mulu.w	#FLOOR_TILE,d4
+	bpl.s	.t1
+	bsr	floor_atile
+.t1:	mulu.w	#FLOOR_TILE,d4
 	lea	(a6,d4.l),a1
 	move.w	d0,d3			; tile of column c+1
 	addq.w	#1,d3
-	bsr.s	floor_mapcol
+	bsr	floor_mapcol
 	mulu.w	#VP_FLOOR_ROWS*2,d3
 	lea	(a5,d3.l),a2
 	moveq	#0,d4
 	move.w	(a2,d2.w),d4
-	mulu.w	#FLOOR_TILE,d4
+	bpl.s	.t2
+	bsr	floor_atile
+.t2:	mulu.w	#FLOOR_TILE,d4
 	lea	(a6,d4.l),a2
 	move.w	d0,d3			; ring group of column c
 	and.w	#31,d3
@@ -2054,6 +2328,250 @@ floor_cell:
 ; row0-1..row0+12.
 
 ; floor_init: build the whole window
+; floor_atile: d4.l = $8000 | animated cell entry -> its tile at the current
+; phase (floor_aphase).  Uses a0.
+floor_atile:
+	and.w	#$7FFF,d4
+	lsl.l	#4,d4
+	add.w	floor_aphase,d4
+	add.w	floor_aphase,d4
+	move.l	floor_anim_ptr,a0
+	move.w	(a0,d4.l),d4
+	rts
+
+; floor_animate: the tile animation (LSPC auto-animation): a phase every
+; floor_astep original frames (d0.w frames this tick).  Each pre-shifted buffer
+; keeps the phase of each of its cells (fl_cphase); floor_fresh brings the cells
+; in view of the buffer shown to the current phase, FLOOR_ABUDGET per image (all
+; of them would cost ~20 ms an image on a 16 MHz Falcon: a cell may show the
+; previous phase a few images).  Preserves all registers.
+floor_animate:
+	tst.w	floor_astep
+	beq.s	.x
+	move.l	d0,-(sp)
+	add.w	d0,floor_acount
+	move.w	floor_acount,d0
+	cmp.w	floor_astep,d0
+	blo.s	.out
+	sub.w	floor_astep,d0
+	move.w	d0,floor_acount
+	move.w	floor_aphase,d0
+	addq.w	#1,d0
+	and.w	floor_apm,d0
+	move.w	d0,floor_aphase
+.out:	move.l	(sp)+,d0
+.x:	rts
+
+; floor_fresh: the animated cells in view (d0.l, d1.l: image x, row of the screen's
+; top left, floor_view) of the buffer of shift d2.w (0-15) not at the current
+; phase built again (floor_cell1), at most FLOOR_ABUDGET, the columns from a
+; rotating start.  Preserves all registers.
+floor_fresh:
+	tst.w	floor_astep
+	beq	.x
+	movem.l	d0-d7/a0-a3,-(sp)
+	lea	fl_cphase,a0		; the phases of the buffer: 32 x 16 cells
+	move.w	d2,d3
+	lsl.w	#8,d3
+	add.w	d3,d3
+	add.w	d3,a0
+	move.b	floor_aphase+1,d3
+	asr.l	#4,d0			; columns col0..col0+20, rows row0-1..row0+12
+	asr.l	#4,d1
+	subq.w	#1,d1
+	move.w	d0,a2			; a2: col0, a3: first row
+	move.w	d1,a3
+	move.l	floor_amask_ptr,a1
+	moveq	#FLOOR_ABUDGET-1,d7
+	moveq	#20,d6			; 21 columns from fl_scan
+	move.w	fl_scan,d5
+.c:	move.w	d5,d0
+	add.w	a2,d0
+	move.w	d0,d4			; rows with an animated tile
+	exg	d3,d4
+	bsr	floor_mapcol
+	exg	d3,d4
+	add.w	d4,d4
+	add.w	d4,d4
+	move.l	(a1,d4.w),d4
+	beq.s	.nc
+	move.w	a3,d1
+	moveq	#13,d2			; (14 rows; d2: the shift again below)
+.r:	move.w	d1,-(sp)
+	and.w	#31,d1
+	btst	d1,d4
+	movem.w	(sp)+,d1		; (flags kept)
+	beq.s	.nr
+	move.w	d0,-(sp)		; its phase: buffer + (c & 31) x 16 + (r & 15)
+	and.w	#31,d0
+	lsl.w	#4,d0
+	move.w	d1,-(sp)
+	and.w	#15,d1
+	add.w	d1,d0
+	move.w	(sp)+,d1
+	cmp.b	(a0,d0.w),d3
+	beq.s	.same
+	move.b	d3,(a0,d0.w)
+	move.w	(sp)+,d0
+	move.w	d2,-(sp)
+	move.w	fl_shift,d2
+	bsr	floor_cell1
+	move.w	(sp)+,d2
+	subq.w	#1,d7
+	bmi.s	.full
+	bra.s	.nr
+.same:	move.w	(sp)+,d0
+.nr:	addq.w	#1,d1
+	dbra	d2,.r
+.nc:	addq.w	#1,d5
+	cmp.w	#21,d5
+	blo.s	.nw
+	moveq	#0,d5
+.nw:	dbra	d6,.c
+	bra.s	.out
+.full:	move.w	d5,fl_scan		; (budget spent: start there next image)
+.out:	movem.l	(sp)+,d0-d7/a0-a3
+.x:	rts
+
+; floor_cell1: cell (column d0.w, row d1.w) in the buffer of shift d2.w only (the
+; tile animation).  Preserves all registers.
+floor_cell1:
+	movem.l	d0-d7/a0-a6,-(sp)
+	move.w	d2,d7			; d7: shift
+	move.w	d1,d2			; map row * 2
+	and.w	#VP_FLOOR_ROWS-1,d2
+	add.w	d2,d2
+	move.l	floor_map_ptr,a5
+	move.l	floor_tiles_ptr,a6
+	move.w	d0,d3			; tile of column c
+	bsr	floor_mapcol
+	mulu.w	#VP_FLOOR_ROWS*2,d3
+	lea	(a5,d3.l),a1
+	moveq	#0,d4
+	move.w	(a1,d2.w),d4
+	bpl.s	.t1
+	bsr	floor_atile
+.t1:	mulu.w	#FLOOR_TILE,d4
+	lea	(a6,d4.l),a1
+	move.w	d0,d3			; tile of column c+1
+	addq.w	#1,d3
+	bsr	floor_mapcol
+	mulu.w	#VP_FLOOR_ROWS*2,d3
+	lea	(a5,d3.l),a2
+	moveq	#0,d4
+	move.w	(a2,d2.w),d4
+	bpl.s	.t2
+	bsr	floor_atile
+.t2:	mulu.w	#FLOOR_TILE,d4
+	lea	(a6,d4.l),a2
+	move.w	d0,d3			; ring group of column c, in the buffer of the shift
+	and.w	#31,d3
+	move.w	d3,d6			; d6: repeated at +32 groups when < 20
+	mulu.w	#FLOOR_GROUP,d3
+	move.l	floor_buf,a4
+	add.w	d3,a4
+	move.w	d7,d3
+	mulu.w	#FLOOR_LINE,d3		; (FLOOR_SHIFT = FLOOR_LINE x 256)
+	lsl.l	#8,d3
+	add.l	d3,a4
+	move.w	d1,d0			; first line of the cell (a cell never wraps:
+	lsl.w	#4,d0			;  16 lines from a multiple of 16)
+	and.w	#255,d0
+	mulu.w	#FLOOR_LINE,d0
+	lea	(a4,d0.l),a0
+	move.w	#FLOOR_LINE,a3
+	moveq	#15,d3
+	cmp.w	#20,d6
+	bhs	.sgl
+.rrow:
+	move.w	(a1)+,d0
+	swap	d0
+	move.w	(a2)+,d0
+	lsl.l	d7,d0
+	swap	d0
+	move.w	d0,0(a0)
+	move.w	d0,32*FLOOR_GROUP+0(a0)
+	move.w	(a1)+,d0
+	swap	d0
+	move.w	(a2)+,d0
+	lsl.l	d7,d0
+	swap	d0
+	move.w	d0,2(a0)
+	move.w	d0,32*FLOOR_GROUP+2(a0)
+	move.w	(a1)+,d0
+	swap	d0
+	move.w	(a2)+,d0
+	lsl.l	d7,d0
+	swap	d0
+	move.w	d0,4(a0)
+	move.w	d0,32*FLOOR_GROUP+4(a0)
+	move.w	(a1)+,d0
+	swap	d0
+	move.w	(a2)+,d0
+	lsl.l	d7,d0
+	swap	d0
+	move.w	d0,6(a0)
+	move.w	d0,32*FLOOR_GROUP+6(a0)
+	move.w	(a1)+,d0
+	swap	d0
+	move.w	(a2)+,d0
+	lsl.l	d7,d0
+	swap	d0
+	move.w	d0,8(a0)
+	move.w	d0,32*FLOOR_GROUP+8(a0)
+	move.w	(a1)+,d0
+	swap	d0
+	move.w	(a2)+,d0
+	lsl.l	d7,d0
+	swap	d0
+	move.w	d0,10(a0)
+	move.w	d0,32*FLOOR_GROUP+10(a0)
+	add.l	a3,a0
+	dbra	d3,.rrow
+	bra	.done
+.sgl:
+	move.w	(a1)+,d0
+	swap	d0
+	move.w	(a2)+,d0
+	lsl.l	d7,d0
+	swap	d0
+	move.w	d0,0(a0)
+	move.w	(a1)+,d0
+	swap	d0
+	move.w	(a2)+,d0
+	lsl.l	d7,d0
+	swap	d0
+	move.w	d0,2(a0)
+	move.w	(a1)+,d0
+	swap	d0
+	move.w	(a2)+,d0
+	lsl.l	d7,d0
+	swap	d0
+	move.w	d0,4(a0)
+	move.w	(a1)+,d0
+	swap	d0
+	move.w	(a2)+,d0
+	lsl.l	d7,d0
+	swap	d0
+	move.w	d0,6(a0)
+	move.w	(a1)+,d0
+	swap	d0
+	move.w	(a2)+,d0
+	lsl.l	d7,d0
+	swap	d0
+	move.w	d0,8(a0)
+	move.w	(a1)+,d0
+	swap	d0
+	move.w	(a2)+,d0
+	lsl.l	d7,d0
+	swap	d0
+	move.w	d0,10(a0)
+	add.l	a3,a0
+	dbra	d3,.sgl
+.done:
+	movem.l	(sp)+,d0-d7/a0-a6
+	rts
+
 floor_init:
 	movem.l	d0-d7,-(sp)
 	bsr	floor_view
@@ -2068,6 +2586,7 @@ floor_init:
 	add.w	#13,d1
 	move.w	d1,fl_rhi
 	clr.w	fl_job
+	move.w	fl_clo,d0
 	move.w	d0,d4			; d4: column, d5: row
 .col:	move.w	fl_rlo,d5
 	moveq	#13,d7
@@ -2198,6 +2717,8 @@ draw_floor:
 	bsr	floor_view
 	move.w	d0,d2			; buffer of the fine shift: s * FLOOR_SHIFT
 	and.w	#15,d2
+	move.w	d2,fl_shift
+	bsr	floor_fresh		; (its animated cells at the current phase)
 	mulu.w	#FLOOR_LINE,d2		; (FLOOR_SHIFT = FLOOR_LINE x 256)
 	lsl.l	#8,d2
 	move.l	floor_buf,a2
@@ -2328,10 +2849,12 @@ spawn_kind:
 	add.w	d0,a2
 	lsr.w	#KT_SHIFT,d0
 	move.w	E_U(a3),d2
-	add.w	KT_OFFU(a2),d2
 	move.w	E_V(a3),d3
+	cmp.b	#$FF,KT_STATE(a2)	; (a segment of a chain, op 1 $E456: at the
+	beq.s	.seg			;  first part; offsets: distance, delay)
+	add.w	KT_OFFU(a2),d2
 	add.w	KT_OFFV(a2),d3
-	bsr	part_init
+.seg:	bsr	part_init
 	move.l	a3,E_PARENT(a0)
 	move.l	a0,E_CHILD(a4)
 	bset	#VF_CHILD,E_VFLAGS(a0)
@@ -2343,6 +2866,90 @@ spawn_kind:
 .dest:	move.l	a0,a4
 	bra.s	.part
 .out:	movem.l	(sp)+,d0-d7/a0-a4
+	rts
+
+; run_chain: one original frame of the segments of the chain whose head is a0
+; (state 4, $D4FC): the first frame they are put in a line behind it ($D5C0),
+; then each one moves along its heading at the speed of the one before, turns
+; to it and is put at its distance (E_OFFV, +$2A) from it ($D716); its
+; animation starts after E_OFFU frames (+$2C).  Preserves all registers.
+run_chain:
+	movem.l	d0-d7/a0-a2,-(sp)
+	move.l	a0,a1			; a1: the one before
+	move.l	E_CHILD(a0),d0
+	beq	.out
+	move.l	d0,a0
+	tst.w	E_SUB(a1)		; the first frame ($D5C0)
+	bne.s	.run
+	move.w	#1,E_SUB(a1)
+	move.w	E_V(a1),d1		; heading from the first segment to the head
+	sub.w	E_V(a0),d1
+	move.w	E_U(a1),d2
+	sub.w	E_U(a0),d2
+	bsr	vm_atan2
+	move.b	d0,d7
+	add.b	#$80,d0
+	bsr	vm_sincos		; d0 sin, d1 cos
+	move.w	d0,d4
+	move.w	d1,d5
+.ini:	move.b	d7,E_ANGLE(a0)
+	move.w	E_OFFV(a0),d6
+	move.w	d4,d0
+	move.w	d5,d1
+	muls	d6,d0
+	muls	d6,d1
+	asr.l	#8,d0
+	asr.l	#8,d1
+	add.w	E_V(a1),d1
+	add.w	E_U(a1),d0
+	move.w	d1,E_V(a0)
+	move.w	d0,E_U(a0)
+	move.l	a0,a1
+	move.l	E_CHILD(a0),d0
+	beq	.out
+	move.l	d0,a0
+	bra.s	.ini
+.run:	moveq	#0,d0			; move along its heading at the speed of the
+	move.b	E_ANGLE(a0),d0		; one before ($D75C)
+	bsr	vm_sincos
+	move.b	E_SPEED(a1),d2
+	move.b	d2,E_SPEED(a0)
+	ext.w	d2
+	muls	d2,d0
+	muls	d2,d1
+	asr.l	#8,d0
+	asr.l	#8,d1
+	add.w	d1,E_V(a0)
+	add.w	d0,E_U(a0)
+	move.w	E_V(a1),d1		; turn to the one before, at its distance
+	sub.w	E_V(a0),d1
+	move.w	E_U(a1),d2
+	sub.w	E_U(a0),d2
+	bsr	vm_atan2
+	move.b	d0,E_ANGLE(a0)
+	add.b	#$80,d0
+	bsr	vm_sincos
+	move.w	E_OFFV(a0),d2
+	muls	d2,d0
+	muls	d2,d1
+	asr.l	#8,d0
+	asr.l	#8,d1
+	add.w	E_V(a1),d1
+	add.w	E_U(a1),d0
+	move.w	d1,E_V(a0)
+	move.w	d0,E_U(a0)
+	move.b	E_RATE(a1),E_RATE(a0)	; ($D7EA)
+	tst.w	E_OFFU(a0)		; its animation after a delay ($D81E)
+	beq.s	.beh
+	subq.w	#1,E_OFFU(a0)
+	bra.s	.nx
+.beh:	bsr	vm_frame
+.nx:	move.l	a0,a1
+	move.l	E_CHILD(a0),d0
+	beq.s	.out
+	move.l	d0,a0
+	bra	.run
+.out:	movem.l	(sp)+,d0-d7/a0-a2
 	rts
 
 ; free_slot: a0 = a free enemy slot (Z set when none).  Uses d7.
@@ -2402,8 +3009,17 @@ part_init:
 
 ; run_parts: one original frame of the parts of the first part a0 ($D460):
 ; each is placed at the first part + its offset, runs its scripts, and keeps
-; its new offset.  Preserves all registers.
+; its new offset (a chain, state 4: run_chain).  Preserves all registers.
 run_parts:
+	move.l	a2,-(sp)
+	move.w	E_KIND(a0),-(sp)
+	move.w	(sp),d0
+	lsl.w	#KT_SHIFT,d0
+	lea	kind_table,a2
+	cmp.b	#4,KT_STATE(a2,d0.w)
+	movem.w	(sp)+,d0		; (flags kept)
+	move.l	(sp)+,a2
+	beq	run_chain
 	movem.l	d0/a0-a1,-(sp)
 	move.l	a0,a1
 .p:	move.l	E_CHILD(a0),d0
@@ -2545,7 +3161,8 @@ obj_state:
 	addq.l	#4,a2
 	moveq	#0,d1
 	moveq	#0,d2
-	moveq	#WALL_POSTS-1,d3
+	move.w	stg_nwall_posts,d3
+	subq.w	#1,d3
 .wp:	cmp.w	E_LO(a0),d0
 	blt.s	.wh
 	cmp.w	E_HI(a0),d0
@@ -2613,11 +3230,13 @@ item_touch:
 item_take:
 	movem.l	d0-d2/a1,-(sp)
 	moveq	#4,d1			; type $02: options
-	cmp.w	#VP_ITEM_OPT,E_KIND(a0)
+	move.w	E_KIND(a0),d2
+	cmp.w	stg_item_opt,d2
 	beq.s	.give
 	bsr	vm_shown
-	move.w	d0,d2
-	cmp.w	#VP_ITEM_BOMB,E_KIND(a0)
+	move.w	E_KIND(a0),d2
+	sub.w	stg_item_bomb,d2
+	exg	d0,d2			; (d2 = frame, d0 = 0 for type $01; exg keeps the flags)
 	bne.s	.t3e
 	moveq	#1,d1			; type $01: W 1, H 3, F 2, star 6
 	cmp.w	#$F,d2
@@ -2763,7 +3382,12 @@ obj_hit_chain:
 ; kill_chain: remove the first part a0 and its parts.  Preserves all registers.
 kill_chain:
 	movem.l	d0/a0,-(sp)
-	move.l	E_LINK(a0),d0		; a capsule takes its held item ($DBF8),
+	btst	#2,E_FLAGS1(a0)		; ($CF62 also counts a counted object removed)
+	beq.s	.ncnt
+	subq.b	#1,stg_count
+	bgt.s	.ncnt
+	st	stage_clear
+.ncnt:	move.l	E_LINK(a0),d0		; a capsule takes its held item ($DBF8),
 	beq.s	.k			; a fan drops its wall ($D99A)
 	clr.l	E_LINK(a0)
 	exg	d0,a0
@@ -2785,7 +3409,12 @@ kill_chain:
 ; parts with it, a part leaves the chain.  Preserves all registers.
 destroy_part:
 	movem.l	d0/a0-a2,-(sp)
-	move.l	E_LINK(a1),d0		; capsule ($DC2C): its item is released,
+	btst	#2,E_FLAGS1(a1)		; a counted object ($CF64, $CFBC): the last one
+	beq.s	.ncnt			;  clears the stage ($CF86)
+	subq.b	#1,stg_count
+	bgt.s	.ncnt
+	st	stage_clear
+.ncnt:	move.l	E_LINK(a1),d0		; capsule ($DC2C): its item is released,
 	beq.s	.nolink			; animation [param + 1]
 	clr.l	E_LINK(a1)
 	move.l	d0,a0
@@ -3004,7 +3633,8 @@ player_frame:
 	add.w	d4,d1
 	move.w	d1,pl_u
 .follow:	move.w	d2,ce8		; $CE8 += d2 - $CE8
-.done:	movem.l	(sp)+,d0-d5
+.done:	bsr	decor_frame
+	movem.l	(sp)+,d0-d5
 	rts
 
 ; floor_limits: d2.w = floor row (scroll position units) -> d2.w lo, d3.w hi:
@@ -3261,9 +3891,9 @@ vm_selftest:
 	move.l	$4ba.w,vmt_time
 	lea	vmt_cases,a3
 	move.w	#VMT_NCASES-1,d7
-.case:	lea	form_flags,a0
+.case:	lea	form_flags,a0		; ($FF at a stage start, MAME)
 	moveq	#256/4-1,d0
-.cff:	clr.l	(a0)+
+.cff:	move.l	#-1,(a0)+
 	dbra	d0,.cff
 	lea	enemy_data,a0
 	movem.w	(a3)+,d0-d4		; kind, param, u, v, angle
@@ -3364,6 +3994,9 @@ expl_enemy:
 	section	data
 	ifd	RENDER_MODE
 	include	"vpkinds.i"
+; the stage tables (make_vp.py STG_COPY order): destination, 0 at the end
+stage_copy:	dc.l	kind_table,type_kind,restart_table,gate_table,wall_posts
+		dc.l	floor_limit_list,hud_glyphs,overlay_glyphs,0
 ; one 16-pixel group of the HUD background colour on the 8 planes
 hud_bg_group:	dc.w	-(VP_HUD_BG&1),-((VP_HUD_BG>>1)&1),-((VP_HUD_BG>>2)&1)
 		dc.w	-((VP_HUD_BG>>3)&1),-((VP_HUD_BG>>4)&1),-((VP_HUD_BG>>5)&1)
@@ -3384,6 +4017,7 @@ ship_tilt_frames:	dc.b	$80+12,11,10,9,$80+6,5,4,3,$80+0
 	even
 	endc
 name_dat:	dc.b	"VP.DAT",0
+stg_name:	dc.b	"STG1.DAT",0
 msg_memory:	dc.b	"Not enough memory",13,10,0
 msg_file:	dc.b	"VP.DAT unreadable (make, then emu/hd/)",13,10,0
 	ifd	BENCH
@@ -3395,6 +4029,27 @@ drawbench_hdr:	dc.b	"DRAWBENCH (x2 for 100 images): ",0
 	endc
 	even
 
+	section	bss
+	ifd	RENDER_MODE
+; the stage loaded (stage_load): its tables and values
+kind_table:	ds.b	VP_KIND_TABLE_SIZE
+type_kind:	ds.b	VP_TYPE_KIND_SIZE
+restart_table:	ds.b	VP_RESTART_TABLE_SIZE
+gate_table:	ds.b	VP_GATE_TABLE_SIZE+2
+wall_posts:	ds.b	VP_WALL_POSTS_SIZE+2
+floor_limit_list:	ds.b	VP_FLOOR_LIMIT_LIST_SIZE
+hud_glyphs:	ds.b	VP_HUD_GLYPHS_SIZE
+overlay_glyphs:	ds.b	VP_OVERLAY_GLYPHS_SIZE
+	even
+stg_waves:	ds.l	1
+stage_num:	ds.w	1
+stg_wave_last:	ds.w	1
+stg_boss_kind:	ds.w	1
+stg_item_bomb:	ds.w	1
+stg_item_opt:	ds.w	1
+stg_nrestarts:	ds.w	1
+stg_nwall_posts:	ds.w	1
+	endc
 	section	bss
 screen_front:	ds.l	1
 screen_back:	ds.l	1		; drawn
@@ -3410,6 +4065,9 @@ cur_pal:	ds.w	1
 nav_delay:	ds.w	1
 pal_saved:	ds.l	256
 	ifd	RENDER_MODE
+draw_order:	ds.l	ENEMY_MAX	; draw: the objects of a pass by Y
+decor_ptr:	ds.l	1		; the next decor object of the list
+decor_pool:	ds.b	DECOR_MAX*DC_ENTRY	; decor objects shown (a6+$BA0)
 cam16:		ds.l	1		; camera: scroll position in 1/16 px
 cam_fy16:	ds.l	1		; floor image row on line 0, 1/16 px (not wrapped)
 floor_buf:	ds.l	1		; 16 pre-shifted floor ring buffers
@@ -3435,6 +4093,15 @@ l_endset:	ds.b	1
 	even
 base_cmds:	ds.b	21*13*6+2	; launch: base cells to draw (x y tile, $7FFF)
 floor_tiles_ptr:	ds.l	1
+floor_anim_ptr:	ds.l	1		; animated cells: 8 tile words each (phases)
+floor_astep:	ds.w	1		; original frames per phase (0: none)
+floor_acount:	ds.w	1
+floor_aphase:	ds.w	1
+floor_apm:	ds.w	1		; phase mask (3: 4 phases, 7: 8)
+floor_amask_ptr:	ds.l	1	; per map column: rows with an animated cell
+fl_cphase:	ds.b	16*32*16	; the phase of each cell of each buffer
+fl_scan:	ds.w	1		; floor_fresh: the column it starts from
+fl_shift:	ds.w	1
 fl_clo:		ds.w	1		; built cells: columns clo..chi, rows rlo..rhi
 fl_chi:		ds.w	1
 fl_rlo:		ds.w	1

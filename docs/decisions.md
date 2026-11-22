@@ -245,3 +245,51 @@ repeated in `CLAUDE.md` (Architecture decisions).
 - Doors left open: a 4 MB machine needs only the referenced samples (~1.7 MB) with an address
   map; the TT (no DSP) would need the 68030 mixing of the kit's son_tt.i (FM synthesis
   there is not realistic: samples only); 32 780 Hz if the real DSP has room (E3).
+
+## 2026-11-21: one data file per stage, the end of a stage
+- Context: the generator and the game knew stage 1 only (one palette, one floor, the kind
+  table assembled into the program). Each stage has its own floor palettes and enemies;
+  in 6 planes the palette (61 colours) has to be made per stage.
+- Decision: `make_vp.py` builds `STGn.DAT` per stage (palette, the common sprite sets
+  recoloured, HUD and overlay glyphs, tile bank, floor, kinds, waves and tables) and
+  `VP.DAT` for what does not depend on the stage (title, launch, game over, the copies of
+  the P-ROM scripts and tables). The buffer holds a stage file, then `VP.DAT` after the
+  largest one. A stage file starts with a header of offsets; its fixed parts (palette,
+  common sets) are at the same offsets in every stage, so their constants stay; the stage
+  tables are copied into the program at the load (`stage_load`: relocation list, copy
+  list), so the code reading them is unchanged. Stage 1 checked identical to the pixel.
+- The end of a stage is ported as the original (counted objects, 90 frames, the
+  fly-away, the bonus screen, the next stage loaded from disk while the screen is black;
+  `src/stageclr.i`). Stages beyond the last one built loop to stage 1 (the ending
+  `$3EE2` is not ported yet).
+
+## 2026-11-21: stage 2: floor tile animation by budget, palette by weighted k-means
+- Floor animation: rebuilding the animated cells in the 16 pre-shifted buffers at each
+  phase costs ~20 ms an image (the buffer shown changes with the fine scroll almost every
+  image, ~150 cells, the tile reads from ST-RAM dominate). Kept: each buffer remembers the
+  phase of each cell (8 KB), at most FLOOR_ABUDGET (32) cells in view are rebuilt per
+  image in the buffer shown (stage 2 water: 291 images against 402 without the animation,
+  154 with all of them); a cell may show the previous phase a few images. An accelerated
+  machine can raise the budget.
+- Palette: 6 planes leave 61 colours; the closest-pair merging of unique colours lost the
+  dominant colours (stage 2: 433 merges, water and shells off). Replaced by a k-means
+  weighted by the pixels of each colour (floor map; sprite sets per frame, half the
+  floor's weight in all). Stage 1 changes too (closer to MAME); its pixel references are
+  to be made again.
+
+## 2026-11-22: stage 3: decor objects, spawned types measured
+
+- Decor objects (area descriptor +2, `$6B6E`): a pool of 32 like the original, created one
+  per original frame at image x of column 0 + $150 and freed 160 px to the left; drawn last
+  (`draw_decor`, after the explosions: the $1E0 list follows the $1D8 one). Their Y wraps at
+  512 lines as on the Neo Geo (`DECOR_WRAP`). In stage 3 they are copies of floor parts
+  (forest, nets) that must pass over the objects: identical to the floor when nothing is
+  under them.
+- Graphics: the part flips of compound graphics and the palette of kind 8 parts (the
+  object's) were missing; the worm of stage 3 showed the dark back of its segments.
+- Types spawned by the scripts (opcode $2F): a per-stage list measured in MAME
+  (`SPAWNED_TYPES`), not the static walk of the paths: the walk misses code after a hold
+  reached by a path pointer set from outside (stage 2: $63) and follows branches never
+  taken (stage 2: $42 then $25). The walk is printed at build time as a hint for the next
+  stages. Stage 3's boss could not be killed in MAME (even at 1 hit point): its later
+  spawns are not measured.

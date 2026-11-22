@@ -249,15 +249,7 @@ launch_begin:
 ; area1_set: the floor of stage 1 (area 1) back, the game palette and glyphs
 area1_set:
 	movem.l	d0/a0,-(sp)
-	move.l	buffer,d0
-	add.l	#VP_FLOOR_MAP,d0
-	move.l	d0,floor_map_ptr
-	move.l	buffer,d0
-	add.l	#VP_FLOOR_TILES,d0
-	move.l	d0,floor_tiles_ptr
-	move.w	#VP_FLOOR_COLS,floor_cols
-	move.w	#VP_FLOOR_LOOP,floor_loop
-	move.w	#VP_FLOOR_LOOPW-1,floor_loopm
+	bsr	stage_floor
 	clr.w	floor_half
 	move.w	#FLOOR_BUDGET,floor_budget
 	move.l	buffer,a0

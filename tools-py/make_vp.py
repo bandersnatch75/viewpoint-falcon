@@ -38,8 +38,10 @@ HUD_GLYPHS = ([(f"D{d}", 0x330 + d, 0) for d in range(10)] +
 # glyphs drawn over the play area (masked): "CONTINUE?" and the countdown in
 # the big font ($0E text mode: 2 x 2 tiles per character, table $105A8), the
 # yellow "INSERT COIN" / "PUSH START" below
-BIG_CHARS = "CONTIUE?0123456789"
-OVERLAY_SMALL = [(f"O{c}", 0x300 + ord(c), 2) for c in "INSERTCOPUHADY"]
+BIG_CHARS = "CONTIUE?0123456789SAGLR"
+BIG_RED = "0123456789"                  # the stage number of STAGE n CLEAR (fix palette 1)
+OVERLAY_SMALL = ([(f"O{c}", 0x300 + ord(c), 2) for c in "INSERTCOPUHADYLB"] +
+                 [(f"W{d}", 0x330 + d, 0) for d in range(10)])   # white digits (the bonus)
 GO_GID, GO_FRAME = 0x6D, 4          # game over scene ($448C): background + wreck
 GO_LETTERS = 0x61                   # its letters (8 x 24 frames, $45E4, anim $4614)
 P1_ROM = os.path.join(ROMS, "051-p1.p1")
@@ -679,25 +681,9 @@ def part_info(p_rom, s):
                 cls=KIND_SCENERY if flags & 2 else KIND_GROUND if flags & 1 else KIND_AIR,
                 hp=max(0, min(hp, 0x7FFF)),     # 0: not destroyed by shots (-16..-1)
                 atab=0 if atab == 0xFFFFFF else atab,
-                path=0 if path == 0xFFFFFF and not p_rom[s + 6] else path,
+                path=path if p_rom[s + 6] else 0,     # +$48 = 0: never run ($E3DC, $F06C)
                 off=(struct.unpack_from(">h", p_rom, s + 16)[0],
                      struct.unpack_from(">h", p_rom, s + 18)[0]) if extra != 0xFFFFFFFF else (0, 0))
-
-
-def kind_parts(p_rom):
-    """(parts, first part per type): parts chained by 'next' (-1 = last)."""
-    parts, first = [], {}
-    for typ in KIND_TYPES:
-        first[typ] = len(parts)
-        scripts = type_parts(p_rom, typ)
-        for i, sc in enumerate(scripts):
-            d = part_info(p_rom, sc)
-            d["type"] = typ
-            d["next"] = len(parts) + 1 if i + 1 < len(scripts) else -1
-            if i == 0:
-                d["off"] = (0, 0)
-            parts.append(d)
-    return parts, first
 
 
 def record_pos(r):
@@ -1112,10 +1098,11 @@ def flip_tile(t, h, v):
     return (code, th, tv) if th or tv else code
 
 
-def frame_tiles(p_rom, gid, frame, pal_of, depth=0):
+def frame_tiles(p_rom, gid, frame, pal_of, depth=0, pal_gid=None):
     """[(x, y, tile, palette words)] of a graphic frame, relative to its anchor.
 
-    Handles tile frames (kinds 0/4), kind 8 (parts of other frames) and
+    Handles tile frames (kinds 0/4), kind 8 (parts of other frames: drawn in
+    the palettes of the graphic of the object, pal_gid, $5724 keeps +4) and
     compound graphics (top byte 4: parts dy, dx, gid:frame (1-based), attr).
     """
     L = lambda a: struct.unpack_from(">I", p_rom, a)[0]
@@ -1128,18 +1115,25 @@ def frame_tiles(p_rom, gid, frame, pal_of, depth=0):
     out = []
     if raw >> 24 == 4:
         count = W(L(e - 4) & 0xFFFFFF)
-        for k in range(count):
+        # drawn from the back: the parts higher on the screen first (dy down; the
+        # sprite numbers of the crab of stage 2 in MAME follow it)
+        for k in sorted(range(count), key=lambda k: -sw(a + k * 8)):
             dy, dx, gf = sw(a + k * 8), sw(a + k * 8 + 2), W(a + k * 8 + 4)
+            attr = W(a + k * 8 + 6)     # flips of the part (its node +5, $55DE)
             if gf & 0xFF == 0 or abs(dy) > 0x800:
                 continue                # hidden part
             for x, y, t, pal in frame_tiles(p_rom, gf >> 8, (gf & 0xFF) - 1, pal_of, depth + 1):
-                out.append((x + (dx >> 4), y - (dy >> 4), t, pal))
+                if attr & 1:
+                    x = -x - 16
+                if attr & 2:
+                    y = -y - 16
+                out.append((x + (dx >> 4), y - (dy >> 4), flip_tile(t, attr & 1, attr & 2), pal))
         return out
     kind = W(a)
     if kind in (0, 4):                  # word 4: attribute: palette of the graphic << 8,
         cols, rows, attr = W(a + 2), W(a + 4), W(a + 8)     # bit 0 h flip, bit 1 v flip
         ax, ay = sw(a + 10) >> 4, sw(a + 12) >> 4
-        pal = pal_of(gid, attr >> 8)
+        pal = pal_of(gid if pal_gid is None else pal_gid, attr >> 8)
         for i in range(cols * rows):
             t = W(a + 14 + i * 2)
             if t:
@@ -1156,7 +1150,8 @@ def frame_tiles(p_rom, gid, frame, pal_of, depth=0):
             dx, dy, gf, attr = sw(q) >> 4, -(sw(q + 2) >> 4), W(q + 4), W(q + 6)
             if gf & 0xFF == 0:
                 continue
-            for x, y, t, pal in frame_tiles(p_rom, gf >> 8 or gid, (gf & 0xFF) - 1, pal_of, depth + 1):
+            for x, y, t, pal in frame_tiles(p_rom, gf >> 8 or gid, (gf & 0xFF) - 1, pal_of, depth + 1,
+                                            gid if pal_gid is None else pal_gid):
                 if attr & 1:
                     x = -x - 16
                 if attr & 2:
@@ -1180,7 +1175,6 @@ def rom_palette(p_rom, gid, idx=0):
 
 
 # Stage floors (see docs/analysis.md, "Stage floor maps")
-STAGE_AREA = {1: 1}                 # stage -> area index a6+$10
 FLOOR_ROWS = 32                     # cells of 16 px: the 512-line sprite space
 NG_FLOOR_Y0 = 92                    # image row at the top of the Neo Geo screen: 92 - a6+$A1E
 
@@ -1428,15 +1422,109 @@ def build_area0(p_rom, c1, c2, s1, n_planes, max_colors, hud_bg, hud_color, hud_
     return bytes(blob), offs, info
 
 
-def main_render():
-    """Generate data for the runtime sprite renderer prototype.
+# Types spawned by the scripts (opcode $2F), per stage: measured in MAME (stage 3:
+# its boss was not killed, its later spawns are unknown)
+SPAWNED_TYPES = {2: (0x62, 0x63, 0x3C), 3: (0x1A,)}     # ($63: see docs/analysis.md, path holds)
 
-    Reads MAME VRAM dumps (SCB1-4, sprite list, palette) and C-ROMs.
-    Outputs:
-      - Videl palette (1024 bytes)
-      - Tile bank: pre-converted tiles in Falcon interleaved planes + mask
-      - Render command list: (x, y, tile_bank_index) triples, back to front
-    """
+
+def stage_types(p_rom, stage):
+    """Object types of a stage, in kind order: stage 1 keeps its hand-made list
+    (KIND_TYPES); the others: the record types, the types of their $FF records
+    (ring members, gate wall and fan, capsule and item), the items, then the
+    types their parts spawn by records ($2F), found by running their paths."""
+    if stage == 1:
+        return list(KIND_TYPES)
+    import vp_waves
+    W = lambda a: struct.unpack_from(">H", p_rom, a)[0]
+    _, _, recs = vp_waves.stage_records(p_rom, stage)
+    types = []
+
+    def add(t):
+        if t not in types and t != 0xFF:
+            types.append(t)
+    for r in recs:
+        if r["type"] != 0xFF:
+            add(r["type"])
+            continue
+        a = r["script"]
+        k = W(a)
+        if k == 4:
+            add(W(a + 2))
+            add(W(a + 10))
+        elif k == 8:
+            add(W(a + 2))
+            add(p_rom[a + 5])
+        elif k == 0:
+            for i in range(W(a + 2)):
+                add(p_rom[a + 10 + 2 * i + 1])
+    for t in (0x01, 0x02, 0x3E):
+        add(t)
+    # the types the scripts spawn (opcode $2F records): measured in MAME (write of
+    # +$40 by the record spawn $E0F6, whole stage); the static walk of the paths
+    # (vp_paths.path_records) misses the code after a hold reached by a path
+    # pointer set from outside, and finds branches never taken (stage 2: the crab
+    # leads to $42 then $25, the boss of stage 3): it is only printed as a hint
+    for t in SPAWNED_TYPES.get(stage, ()):
+        add(t)
+    import vp_paths
+    todo = [(r["type"], r["param"]) for r in recs if r["type"] != 0xFF]
+    done, hint = set(), []
+    while todo:
+        tp = todo.pop(0)
+        if tp in done:
+            continue
+        done.add(tp)
+        for sc in type_parts(p_rom, tp[0]):
+            pc = vp_paths.script_path(p_rom, sc, tp[1])
+            for prm, typ, _ in (vp_paths.path_records(p_rom, pc) if pc else ()):
+                if typ != 0xFF:
+                    if typ not in types and typ not in hint:
+                        hint.append(typ)
+                    todo.append((typ, prm))
+    if hint:
+        print(f"Stage {stage}: spawned types found by the path walk, not in SPAWNED_TYPES: "
+              + " ".join(f"{t:#04x}" for t in hint))
+    return types
+
+
+def kind_parts(p_rom, types=None):
+    """(parts, first part per type): parts chained by 'next' (-1 = last)."""
+    parts, first = [], {}
+    for typ in (KIND_TYPES if types is None else types):
+        first[typ] = len(parts)
+        scripts = type_parts(p_rom, typ)
+        for i, sc in enumerate(scripts):
+            d = part_info(p_rom, sc)
+            d["type"] = typ
+            d["next"] = len(parts) + 1 if i + 1 < len(scripts) else -1
+            if i == 0:
+                d["off"] = (0, 0)
+            parts.append(d)
+    return parts, first
+
+
+# Stage data files (STGn.DAT, loaded at the start of the data buffer; VP.DAT, the
+# common data, after the largest of them): a header of longs (offsets from the
+# file's start), then the parts at fixed offsets (palette, the common sprite sets,
+# the HUD glyphs: the same sizes in every stage), then the rest.
+STG_HDR = ["MAGIC", "FLOOR_TILES", "FLOOR_MAP", "FLOOR_COLS", "FLOOR_LOOP", "FLOOR_LOOPW",
+           "WAVES", "NWAVES", "WAVE_LAST", "NKINDS", "ITEM_BOMB", "ITEM_OPT", "BOSS_KIND",
+           "NBANK", "STAGE", "AREA", "NRESTARTS", "NWALL_POSTS", "COPY", "RELOC", "NRELOC",
+           "COUNTED", "FLOOR_ANIM", "FLOOR_ASTEP", "FLOOR_AMASK", "FLOOR_APM", "DECOR",
+           "NDECOR"]
+STG_HDR_SIZE = 4 * 32
+# tables copied into the program at a stage's load (src/vp.s stage_load), in this order
+STG_COPY = ["kind_table", "type_kind", "restart_table", "gate_table", "wall_posts",
+            "floor_limit_list", "hud_glyphs", "overlay_glyphs"]
+SPRITE_WEIGHT = 0.5                 # sprite colours against the floor ones (palette k-means)
+STAGES = [1, 2, 3]                     # stages built (the others: not handled yet)
+
+
+def main_render():
+    """The game's data: VP.DAT (common: title, launch, game over, the original's
+    scripts and tables) and STGn.DAT per stage (palette, tile bank, floor, kinds,
+    waves and tables), constants in build/data/vp.i, the stage-independent
+    tables in vpkinds.i, the VM self-test (stage 1) in vmt.i."""
     os.makedirs(DATA, exist_ok=True)
     os.makedirs(HD, exist_ok=True)
 
@@ -1450,14 +1538,18 @@ def main_render():
 
     c1_data = open(C1_ROM, "rb").read()
     c2_data = open(C2_ROM, "rb").read()
+    s1_data = open(S1_ROM, "rb").read()
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import vp_waves
+    import vp_paths
+    import vp_camera
     p_rom = vp_waves.load_prom()
-    floor_cols, floor_loop, floor_loopw = area_floor(p_rom, STAGE_AREA[1])
-    floor_pals = area_palettes(p_rom, STAGE_AREA[1])
-    used_pals = sorted({t[1] >> 8 for col in floor_cols for cell in col for t in cell if t})
-    print(f"Floor: area {STAGE_AREA[1]}, {len(floor_cols)} columns (loop from {floor_loop}, "
-          f"{floor_loopw} wide), palettes {used_pals}")
+    # non-zero indices available to the game; the top two belong to the HUD band
+    max_colors = (1 << n_planes) - 1 - HUD_RESERVED
+    hud_color = max_colors + 2
+    hud_bg = max_colors + 1
+    tile_row_bytes = (n_planes + 1) * 2  # planes + mask, all words
+    tile_bytes = tile_row_bytes * 16
     # Object graphics from the P-ROM tables: frames relative to their anchor,
     # each set with its own palette (see docs/analysis.md, "Object graphics")
     SPRITE_SETS = [                 # name, graphic id, frames (0-based)
@@ -1475,266 +1567,352 @@ def main_render():
     ]
     FLIPPED = {"MISSILE"}           # sets followed by their frames flipped horizontally
     pal_cache = {}
+
     def pal_of(gid, idx=0):
         if (gid, idx) not in pal_cache:
             pal_cache[gid, idx] = rom_palette(p_rom, gid, idx)
         return pal_cache[gid, idx]
-    # sets: name -> (label, [frame tiles [(x, y, tile, palette)]], anchor of frame 0)
-    sets = {}
+    common_sets = {}
     for name, gid, frames in SPRITE_SETS:
         fl = [frame_tiles(p_rom, gid, f, pal_of) for f in frames]
         if name in FLIPPED:             # tile code (code, hflip): x mirrored around the anchor
             fl += [[(-x - 16, y, flip_tile(t, 1, 0), pal) for x, y, t, pal in tiles] for tiles in fl]
         compound = struct.unpack_from(">I", p_rom, struct.unpack_from(">I", p_rom, 0x40000)[0]
                                       + s8b(gid) * 4)[0] >> 24 == 4
-        sets[name] = (f"graphic {gid:#04x}", fl,
-                      (0, 0) if compound else rom_graphic(p_rom, gid, frames[0])[3])
-
-    # Enemy kinds: every frame of the graphic (set index = frame - 1); the
-    # objects run the original scripts at runtime (src/pathvm.i)
-    import vp_paths
-    parts, first_part = kind_parts(p_rom)
-    waves, gates = stage_waves(p_rom, 1, first_part)
-    print(f"Stage 1 waves: {len(waves)} spawns, last at tick {waves[-1][0]}; {len(parts)} parts")
-    # spawn of every part (children: parent position + offset), for the self-test
-    import vp_camera
-    limits = vp_camera.area_limits(p_rom, STAGE_AREA[1])
-    part_spawns = []                # (kind, param, u, v, angle, pos16)
-    for tick, u0, v0, k, param, wf, ang, typ, pos16, pad in waves:
-        if wf & WF_GATE:                # the fan of a gate
-            fk, dv, du = gates[pad][:3]
-            part_spawns.append((fk, param, u0 + du, v0 + dv, 0, pos16))
-        if wf & WF_CAPSULE:             # the item held by a capsule
-            part_spawns.append((pad & 0xFF, pad >> 8, u0, v0, 0, pos16))
-        while k >= 0:
-            pt = parts[k]
-            part_spawns.append((k, param, u0 + pt["off"][1], v0 + pt["off"][0], ang, pos16))
-            k = pt["next"]
-    for k, pt in enumerate(parts):
-        sp = next((x for x in part_spawns if x[0] == k), None)
-        fr = 0
-        if sp:
-            out, _ = vp_paths.simulate(p_rom, pt["type"], sp[1], 300, PLAYER_VU, True,
-                                       (sp[2], sp[3]), True, sp[4], pt["script"], limits, sp[5])
-            nfr = rom_frame_count(p_rom, pt["gid"])
-            fr = next((f for *_, f in out if 0 <= f < nfr), 0)
-        pt["first"] = fr
-        gid = pt["gid"]
-        if pt["state"] == 6:            # sliding wall ($DA98): posts shown one by one
-            pt["posts"] = compound_posts(p_rom, gid)
-            gid = pt["posts"][0][2] >> 8
-        pt["set_gid"] = gid
-        sets[f"K{k}"] = (f"type {pt['type']:#04x} graphic {gid:#04x}",
-                         [frame_tiles(p_rom, gid, f, pal_of)
-                          for f in range(rom_frame_count(p_rom, gid))], (0, 0))
-
-    # Assign palette slots (0-based, deduplicated by color data)
-    key_to_slot = {}
-    slot_rgb = []
-    pal_slot = {}
-    for p in used_pals:
-        key = tuple(floor_pals[p])
-        if key not in key_to_slot:
-            key_to_slot[key] = len(key_to_slot)
-            slot_rgb.append([ng_to_rgb(w) for w in key])
-        pal_slot[p] = key_to_slot[key]
-    for name, (_, frames, _) in sets.items():
-        for tiles in frames:
-            for _, _, _, key in tiles:
-                if key is not None and key not in key_to_slot:
-                    key_to_slot[key] = len(key_to_slot)
-                    slot_rgb.append([ng_to_rgb(w) for w in key])
-    n_slots = len(key_to_slot)
-    print(f"Palette slots: {n_slots} (from {len(used_pals)} floor palettes + sprite sets)")
-
-    # Build Falcon palette and color remapping
-    # non-zero indices available to the game; the top two belong to the HUD band
-    max_colors = (1 << n_planes) - 1 - HUD_RESERVED
-    if n_slots * 15 <= max_colors:
-        # Enough room for slot*16 layout (8-plane path)
-        rgb256 = [BG_COLOR] * 256
-        color_remap = {}  # (slot, ng_ci) -> falcon_idx
-        for slot, rgb_list in enumerate(slot_rgb):
-            for ci, (r, g, b) in enumerate(rgb_list):
-                idx = slot * 16 + ci
-                if idx < 256:
-                    rgb256[idx] = (r, g, b) if ci > 0 else BG_COLOR
-                color_remap[(slot, ci)] = idx if ci > 0 else 0
-    else:
-        # Deduplicated global palette (fewer planes)
-        all_rgb = {}  # rgb -> global_idx
-        color_remap = {}  # (slot, ng_ci) -> falcon_idx
-        next_idx = 1  # 0 = transparent/background
-        for slot, rgb_list in enumerate(slot_rgb):
-            for ci, rgb in enumerate(rgb_list):
-                if ci == 0:
-                    color_remap[(slot, ci)] = 0
-                    continue
-                if rgb not in all_rgb:
-                    all_rgb[rgb] = next_idx
-                    next_idx += 1
-                color_remap[(slot, ci)] = all_rgb[rgb]
-        # Merge closest colors if over budget
-        while next_idx - 1 > max_colors:
-            rgbs = list(all_rgb.keys())
-            best_d, best_a, best_b = 1e9, None, None
-            for i in range(len(rgbs)):
-                for j in range(i + 1, len(rgbs)):
-                    d = sum((a - b) ** 2 for a, b in zip(rgbs[i], rgbs[j]))
-                    if d < best_d:
-                        best_d, best_a, best_b = d, rgbs[i], rgbs[j]
-            keep, drop = best_a, best_b
-            keep_idx = all_rgb[keep]
-            drop_idx = all_rgb[drop]
-            for k, v in color_remap.items():
-                if v == drop_idx:
-                    color_remap[k] = keep_idx
-            del all_rgb[drop]
-            # Compact: shift indices above drop_idx down
-            for rgb in list(all_rgb):
-                if all_rgb[rgb] > drop_idx:
-                    old = all_rgb[rgb]
-                    all_rgb[rgb] = old - 1
-                    for k, v in color_remap.items():
-                        if v == old:
-                            color_remap[k] = old - 1
-            next_idx -= 1
-            print(f"  Merged colors {keep} and {drop} (dist={best_d:.0f})")
-        rgb256 = [BG_COLOR] * 256
-        for rgb, idx in all_rgb.items():
-            rgb256[idx] = rgb
-        print(f"Global palette: {next_idx - 1} unique colors "
-              f"(max {max_colors} for {n_planes} planes)")
-    # HUD band colours: reserved entries at the top of the palette
-    hud_color = max_colors + 2
-    hud_bg = max_colors + 1
-    rgb256[hud_color] = HUD_FG_RGB
-    rgb256[hud_bg] = HUD_BG_RGB
-    videl_pal = videl_palette(rgb256)
-
-    # HUD glyphs: fix tiles (S1 ROM, 8 x 8, 4 bits) in the fix palettes of the
-    # P-ROM, each colour as the closest game colour (no palette entry of their
-    # own); transparent pixels in the HUD background.  Per glyph, 8 rows of
-    # n_planes bytes (planes of the 8 pixels).
-    s1_data = open(S1_ROM, "rb").read()
+        common_sets[name] = (f"graphic {gid:#04x}", fl,
+                             (0, 0) if compound else rom_graphic(p_rom, gid, frames[0])[3])
     fix_cols = [(16, 0), (16, 4), (24, 0), (24, 4), (0, 0), (0, 4), (8, 0), (8, 4)]
-    near_cache = {}
 
-    def nearest(rgb):
-        if rgb not in near_cache:
-            cands = list(range(1, max_colors + 1)) + [hud_color]
-            near_cache[rgb] = min(cands, key=lambda i: sum((a - b) ** 2
-                                                            for a, b in zip(rgb256[i], rgb)))
-        return near_cache[rgb]
-    hud_glyph_data = []
-    for name, tile, pal in HUD_GLYPHS:
-        b = s1_data[tile * 32:tile * 32 + 32]
-        pw = [struct.unpack_from(">H", p_rom, FIX_PALS + 32 * pal + 2 * i)[0] for i in range(16)]
-        rows = []
-        for y in range(8):
-            idx = [nearest(ng_to_rgb(pw[c])) if c else hud_bg
-                   for c in ((b[base + y] >> sh) & 15 for base, sh in fix_cols)]
-            rows.append([sum(((v >> pl) & 1) << (7 - x) for x, v in enumerate(idx))
-                         for pl in range(n_planes)])
-        hud_glyph_data.append((name, rows))
+    def build_stage(stage):
+        """One stage's file: (raw bytes, header {name: value}, fixed offsets
+        {name: offset}, info for the program's constants and the self-test)."""
+        area = stage
+        print(f"--- Stage {stage} (area {area}) ---")
+        floor_cols, floor_loop, floor_loopw = area_floor(p_rom, area)
+        floor_pals = area_palettes(p_rom, area)
+        used_pals = sorted({t[1] >> 8 for col in floor_cols for cell in col for t in cell if t})
+        print(f"Floor: {len(floor_cols)} columns (loop from {floor_loop}, "
+              f"{floor_loopw} wide), palettes {used_pals}")
+        sets = dict(common_sets)
+        # Enemy kinds: every frame of the graphic (set index = frame - 1); the
+        # objects run the original scripts at runtime (src/pathvm.i)
+        types = stage_types(p_rom, stage)
+        parts, first_part = kind_parts(p_rom, types)
+        waves, gates = stage_waves(p_rom, stage, first_part)
+        # types spawned by the parts' records ($2F): added (once) after a run of
+        # their paths, then the kinds rebuilt
+        limits = vp_camera.area_limits(p_rom, area)
+        print(f"Waves: {len(waves)} spawns, last at tick {waves[-1][0]}; {len(parts)} parts "
+              f"of {len(types)} types")
+        # spawn of every part (children: parent position + offset), for the self-test
+        part_spawns = []                # (kind, param, u, v, angle, pos16)
+        for tick, u0, v0, k, param, wf, ang, typ, pos16, pad in waves:
+            if wf & WF_GATE:                # the fan of a gate
+                fk, dv, du = gates[pad][:3]
+                part_spawns.append((fk, param, u0 + du, v0 + dv, 0, pos16))
+            if wf & WF_CAPSULE:             # the item held by a capsule
+                part_spawns.append((pad & 0xFF, pad >> 8, u0, v0, 0, pos16))
+            while k >= 0:
+                pt = parts[k]
+                part_spawns.append((k, param, u0 + pt["off"][1], v0 + pt["off"][0], ang, pos16))
+                k = pt["next"]
+        for k, pt in enumerate(parts):
+            sp = next((x for x in part_spawns if x[0] == k), None)
+            fr = 0
+            if sp:
+                out, _ = vp_paths.simulate(p_rom, pt["type"], sp[1], 300, PLAYER_VU, True,
+                                           (sp[2], sp[3]), True, sp[4], pt["script"], limits, sp[5])
+                nfr = rom_frame_count(p_rom, pt["gid"])
+                fr = next((f for *_, f in out if 0 <= f < nfr), 0)
+            pt["first"] = fr
+            gid = pt["gid"]
+            if pt["state"] == 6:            # sliding wall ($DA98): posts shown one by one
+                pt["posts"] = compound_posts(p_rom, gid)
+                gid = pt["posts"][0][2] >> 8
+            pt["set_gid"] = gid
+            sets[f"K{k}"] = (f"type {pt['type']:#04x} graphic {gid:#04x}",
+                             [frame_tiles(p_rom, gid, f, pal_of)
+                              for f in range(rom_frame_count(p_rom, gid))], (0, 0))
 
-    ti_blob, ti_offs, ti_glyphs = build_title(p_rom, c1_data, c2_data, s1_data, n_planes,
-                                              max_colors, hud_bg, hud_color,
-                                              (HUD_FG_RGB, HUD_BG_RGB))
-    a0_blob, a0_offs, a0_info = build_area0(p_rom, c1_data, c2_data, s1_data, n_planes,
-                                            max_colors, hud_bg, hud_color,
-                                            (HUD_FG_RGB, HUD_BG_RGB),
-                                            [("LSHIP", 0x01, range(40)), ("LTRAIL", 0x5E, range(17))])
-    go_blob, go_offs, go_nframes = build_gameover(p_rom, c1_data, c2_data, s1_data, n_planes,
-                                                  max_colors, hud_bg, hud_color,
-                                                  (HUD_FG_RGB, HUD_BG_RGB))
+        # decor objects of the area ($6B6E, list at descriptor + 2): pos.w (image x),
+        # height.w, gid:frame.w; $8000 the end ($8001: a jump, stage 5, not handled)
+        decor = []
+        Lw = lambda a: struct.unpack_from(">I", p_rom, a)[0]
+        Ww = lambda a: struct.unpack_from(">H", p_rom, a)[0]
+        dl = Lw(Lw(Lw(0x80000) + 4 * area) + 2) & 0xFFFFFF
+        if dl:
+            while Ww(dl + 2) not in (0x8000, 0x8001):
+                decor.append((Ww(dl), struct.unpack_from(">h", p_rom, dl + 2)[0], Ww(dl + 4)))
+                dl += 6
+        for g in sorted({d[2] >> 8 for d in decor}):
+            sets[f"D{g}"] = (f"decor graphic {g:#04x}",
+                             [frame_tiles(p_rom, g, f, pal_of) for f in range(rom_frame_count(p_rom, g))],
+                             (0, 0))
+        if decor:
+            print(f"Decor: {len(decor)} objects")
 
-    # overlay glyphs: 8 rows of (mask byte, n_planes bytes), transparent pixels kept
-    def overlay_glyph(tile, pal):
-        b = s1_data[tile * 32:tile * 32 + 32]
-        pw = [struct.unpack_from(">H", p_rom, FIX_PALS + 32 * pal + 2 * i)[0] for i in range(16)]
-        rows = []
-        for y in range(8):
-            cs = [(b[base + y] >> sh) & 15 for base, sh in fix_cols]
-            idx = [nearest(ng_to_rgb(pw[c])) if c else 0 for c in cs]
-            mask = sum((1 << (7 - x)) for x, c in enumerate(cs) if c)
-            rows.append([mask] + [sum(((v >> pl) & 1) << (7 - x) for x, v in enumerate(idx))
-                                  for pl in range(n_planes)])
-        return rows
-    W_ = lambda a: struct.unpack_from(">H", p_rom, a)[0]
-    overlay_data = []
-    for ch in BIG_CHARS:
-        a = 0x105A8 + 2 * ord(ch)
-        a += W_(a)
-        assert p_rom[a] == 2 and p_rom[a + 1] == 2, ch
-        for k in range(4):              # top left, top right, bottom left, bottom right
-            overlay_data.append((f"BIG{BIG_CHARS.index(ch)}_{k}", overlay_glyph(W_(a + 2 + 2 * k), 0)))
-    for name, tile, pal in OVERLAY_SMALL:
-        overlay_data.append((name, overlay_glyph(tile, pal)))
+        # Assign palette slots (0-based, deduplicated by color data)
+        key_to_slot = {}
+        slot_rgb = []
+        pal_slot = {}
+        for p in used_pals:
+            key = tuple(floor_pals[p])
+            if key not in key_to_slot:
+                key_to_slot[key] = len(key_to_slot)
+                slot_rgb.append([ng_to_rgb(w) for w in key])
+            pal_slot[p] = key_to_slot[key]
+        for name, (_, frames, _) in sets.items():
+            for tiles in frames:
+                for _, _, _, key in tiles:
+                    if key is not None and key not in key_to_slot:
+                        key_to_slot[key] = len(key_to_slot)
+                        slot_rgb.append([ng_to_rgb(w) for w in key])
+        n_slots = len(key_to_slot)
+        print(f"Palette slots: {n_slots} (from {len(used_pals)} floor palettes + sprite sets)")
 
-    # --- Build tile bank ---
-    # Key: (tile_code, pal_slot, hflip, vflip) -> bank index
-    tile_bank_map = {}
-    tile_bank_data = bytearray()
-    tile_row_bytes = (n_planes + 1) * 2  # planes + mask, all words
+        # Build Falcon palette and color remapping
+        if n_slots * 15 <= max_colors:
+            # Enough room for slot*16 layout (8-plane path)
+            rgb256 = [BG_COLOR] * 256
+            color_remap = {}  # (slot, ng_ci) -> falcon_idx
+            for slot, rgb_list in enumerate(slot_rgb):
+                for ci, (r, g, b) in enumerate(rgb_list):
+                    idx = slot * 16 + ci
+                    if idx < 256:
+                        rgb256[idx] = (r, g, b) if ci > 0 else BG_COLOR
+                    color_remap[(slot, ci)] = idx if ci > 0 else 0
+        else:
+            # Deduplicated global palette (fewer planes)
+            all_rgb = {}  # rgb -> global_idx
+            color_remap = {}  # (slot, ng_ci) -> falcon_idx
+            next_idx = 1  # 0 = transparent/background
+            for slot, rgb_list in enumerate(slot_rgb):
+                for ci, rgb in enumerate(rgb_list):
+                    if ci == 0:
+                        color_remap[(slot, ci)] = 0
+                        continue
+                    if rgb not in all_rgb:
+                        all_rgb[rgb] = next_idx
+                        next_idx += 1
+                    color_remap[(slot, ci)] = all_rgb[rgb]
+            # Over budget: weighted k-means of the colours (weight: their pixels in
+            # the floor map, and in the sprite sets per frame, the sprites as half
+            # the floor in all), then each colour to its closest centre
+            n_merged = 0
+            if next_idx - 1 > max_colors:
+                tcache = {}
 
-    def add_tile(tile_code, p_slot, hflip, vflip):
-        nonlocal tile_bank_data
-        key = (tile_code, p_slot, hflip, vflip)
-        if key in tile_bank_map:
-            return tile_bank_map[key]
-        pix = decode_tile_mame(c1_data, c2_data, tile_code)
-        if hflip:
-            pix = pix[:, ::-1]
-        if vflip:
-            pix = pix[::-1, :]
-        remap_lut = np.array([color_remap.get((p_slot, ci), 0)
-                              for ci in range(16)], dtype=np.uint8)
-        remapped = remap_lut[pix]
-        idx = len(tile_bank_map)
-        tile_bank_map[key] = idx
-        for row in range(16):
-            bits = remapped[row]
-            mask_word = 0
-            for p in range(n_planes):
-                word = 0
+                def counts(code):
+                    if code not in tcache:
+                        tcache[code] = np.bincount(decode_tile_mame(c1_data, c2_data, code).ravel(),
+                                                   minlength=16)
+                    return tcache[code]
+                wf, ws = np.zeros((n_slots, 16)), np.zeros((n_slots, 16))
+                for col in floor_cols:
+                    for cell in col:
+                        for t in cell:
+                            if t:
+                                wf[pal_slot[t[1] >> 8]] += counts(t[0])
+                for name, (_, frames, _) in sets.items():
+                    for tiles in frames:
+                        for _, _, t, key in tiles:
+                            if key is not None:
+                                code = t if isinstance(t, int) else t[0]
+                                ws[key_to_slot[key]] += counts(code) / max(1, len(frames))
+                wf[:, 0] = ws[:, 0] = 0
+                if ws.sum():
+                    ws *= SPRITE_WEIGHT * max(wf.sum(), 1) / ws.sum()
+                rgbs = list(all_rgb.keys())
+                pts = np.array(rgbs, float)
+                idx_of = {v: rgbs.index(r) for r, v in all_rgb.items()}
+                wfc, wsc = np.zeros(len(rgbs)), np.zeros(len(rgbs))
+                for (slot, ci), idx in color_remap.items():
+                    if ci:
+                        wfc[idx_of[idx]] += wf[slot, ci]
+                        wsc[idx_of[idx]] += ws[slot, ci]
+
+                def to_lab(rgb):                  # sRGB -> CIELAB (perceived differences)
+                    c = rgb / 255.0
+                    c = np.where(c > 0.04045, ((c + 0.055) / 1.055) ** 2.4, c / 12.92)
+                    xyz = c @ np.array([[0.4124, 0.2126, 0.0193], [0.3576, 0.7152, 0.1192],
+                                        [0.1805, 0.0722, 0.9505]])
+                    xyz /= np.array([0.9505, 1.0, 1.089])
+                    f = np.where(xyz > 0.008856, np.cbrt(xyz), 7.787 * xyz + 16 / 116)
+                    return np.stack([116 * f[:, 1] - 16, 500 * (f[:, 0] - f[:, 1]),
+                                     200 * (f[:, 1] - f[:, 2])], 1)
+                X = to_lab(pts)
+                rng = np.random.default_rng(1)
+
+                def kmeans(sel, w, k):
+                    """Weighted k-means++ of the colours sel (indices) -> centres (Lab)."""
+                    Xs, ws_ = X[sel], np.maximum(w[sel], 1e-3 * w[sel].max())
+                    k = min(k, len(sel))
+                    cent = [Xs[np.argmax(ws_)]]
+                    for _ in range(k - 1):
+                        d = np.min(((Xs[:, None] - np.array(cent)[None]) ** 2).sum(2), 1) * ws_
+                        cent.append(Xs[rng.choice(len(Xs), p=d / d.sum())] if d.sum() else Xs[0])
+                    cent = np.array(cent)
+                    for _ in range(40):
+                        lb = np.argmin(((Xs[:, None] - cent[None]) ** 2).sum(2), 1)
+                        for q in range(len(cent)):
+                            m = lb == q
+                            if m.any():
+                                cent[q] = (Xs[m] * ws_[m, None]).sum(0) / ws_[m].sum()
+                    return cent
+                # the floor's colours and the sprites' each get their own centres (the
+                # floor would take nearly all of them: rare sprite colours went beige)
+                k_spr = max_colors * 2 // 7
+                fsel = np.nonzero(wfc > 0)[0]
+                ssel = np.nonzero(wsc > 0)[0]
+                cents = []
+                if len(fsel):
+                    cents.append(kmeans(fsel, wfc, max_colors - min(k_spr, len(ssel))))
+                if len(ssel):
+                    cents.append(kmeans(ssel, wsc, max_colors - sum(len(c) for c in cents)))
+                cent = np.concatenate(cents)
+                wts = np.maximum(wfc + wsc, 1e-6)
+                lab = np.argmin(((X[:, None] - cent[None]) ** 2).sum(2), 1)
+                used = sorted(set(lab))
+                newc = {k: i + 1 for i, k in enumerate(used)}
+                crgb = {}                         # (each centre: the weighted mean colour)
+                for k in used:
+                    m = lab == k
+                    crgb[newc[k]] = tuple(int(round(v)) for v in
+                                          (pts[m] * wts[m, None]).sum(0) / wts[m].sum())
+                old_to_new = {all_rgb[r]: newc[lab[i]] for i, r in enumerate(rgbs)}
+                for k, v in color_remap.items():
+                    if v:
+                        color_remap[k] = old_to_new[v]
+                n_merged = len(rgbs) - len(used)
+                all_rgb = {rgb: idx for idx, rgb in crgb.items()}
+                next_idx = len(used) + 1
+            rgb256 = [BG_COLOR] * 256
+            for rgb, idx in all_rgb.items():
+                rgb256[idx] = rgb
+            print(f"Palette: {next_idx - 1} colours (max {max_colors} for {n_planes} planes, "
+                  f"{n_merged} merged)")
+        # HUD band colours: reserved entries at the top of the palette
+        rgb256[hud_color] = HUD_FG_RGB
+        rgb256[hud_bg] = HUD_BG_RGB
+        videl_pal = videl_palette(rgb256)
+
+        # HUD glyphs: fix tiles (S1 ROM, 8 x 8, 4 bits) in the fix palettes of the
+        # P-ROM, each colour as the closest game colour (no palette entry of their
+        # own); transparent pixels in the HUD background.  Per glyph, 8 rows of
+        # n_planes bytes (planes of the 8 pixels).
+        near_cache = {}
+
+        def nearest(rgb):
+            if rgb not in near_cache:
+                cands = list(range(1, max_colors + 1)) + [hud_color]
+                near_cache[rgb] = min(cands, key=lambda i: sum((a - b) ** 2
+                                                                for a, b in zip(rgb256[i], rgb)))
+            return near_cache[rgb]
+        hud_glyph_data = bytearray()
+        for name, tile, pal in HUD_GLYPHS:
+            b = s1_data[tile * 32:tile * 32 + 32]
+            pw = [struct.unpack_from(">H", p_rom, FIX_PALS + 32 * pal + 2 * i)[0] for i in range(16)]
+            for y in range(8):
+                idx = [nearest(ng_to_rgb(pw[c])) if c else hud_bg
+                       for c in ((b[base + y] >> sh) & 15 for base, sh in fix_cols)]
+                hud_glyph_data += bytes(sum(((v >> pl) & 1) << (7 - x) for x, v in enumerate(idx))
+                                        for pl in range(n_planes))
+
+        # overlay glyphs: 8 rows of (mask byte, n_planes bytes), transparent pixels kept
+        def overlay_glyph(tile, pal):
+            b = s1_data[tile * 32:tile * 32 + 32]
+            pw = [struct.unpack_from(">H", p_rom, FIX_PALS + 32 * pal + 2 * i)[0] for i in range(16)]
+            rows = bytearray()
+            for y in range(8):
+                cs = [(b[base + y] >> sh) & 15 for base, sh in fix_cols]
+                idx = [nearest(ng_to_rgb(pw[c])) if c else 0 for c in cs]
+                mask = sum((1 << (7 - x)) for x, c in enumerate(cs) if c)
+                rows += bytes([mask] + [sum(((v >> pl) & 1) << (7 - x) for x, v in enumerate(idx))
+                                        for pl in range(n_planes)])
+            return rows
+        W_ = lambda a: struct.unpack_from(">H", p_rom, a)[0]
+        overlay_data = bytearray()
+        for ch in BIG_CHARS:
+            a = 0x105A8 + 2 * ord(ch)
+            a += W_(a)
+            assert p_rom[a] == 2 and p_rom[a + 1] == 2, ch
+            for k in range(4):              # top left, top right, bottom left, bottom right
+                overlay_data += overlay_glyph(W_(a + 2 + 2 * k), 0)
+        for name, tile, pal in OVERLAY_SMALL:
+            overlay_data += overlay_glyph(tile, pal)
+        # (the small glyphs below 128: byte strings with -1 at the end; the red
+        # digits after them, from a multiple of 4: big_glyph)
+        og_n = 4 * len(BIG_CHARS) + len(OVERLAY_SMALL)
+        assert og_n < 128
+        overlay_data += bytes(8 * (n_planes + 1) * (-og_n % 4))
+        for ch in BIG_RED:
+            a = 0x105A8 + 2 * ord(ch)
+            a += W_(a)
+            for k in range(4):
+                overlay_data += overlay_glyph(W_(a + 2 + 2 * k), 1)
+
+        # --- Build tile bank ---
+        # Key: (tile_code, pal_slot, hflip, vflip) -> bank index
+        tile_bank_map = {}
+        tile_bank_data = bytearray()
+
+        def add_tile(tile_code, p_slot, hflip, vflip):
+            nonlocal tile_bank_data
+            key = (tile_code, p_slot, hflip, vflip)
+            if key in tile_bank_map:
+                return tile_bank_map[key]
+            pix = decode_tile_mame(c1_data, c2_data, tile_code)
+            if hflip:
+                pix = pix[:, ::-1]
+            if vflip:
+                pix = pix[::-1, :]
+            remap_lut = np.array([color_remap.get((p_slot, ci), 0)
+                                  for ci in range(16)], dtype=np.uint8)
+            remapped = remap_lut[pix]
+            idx = len(tile_bank_map)
+            tile_bank_map[key] = idx
+            for row in range(16):
+                bits = remapped[row]
+                mask_word = 0
+                for p in range(n_planes):
+                    word = 0
+                    for x in range(16):
+                        if (bits[x] >> p) & 1:
+                            word |= 1 << (15 - x)
+                    tile_bank_data += struct.pack(">H", word)
                 for x in range(16):
-                    if (bits[x] >> p) & 1:
-                        word |= 1 << (15 - x)
-                tile_bank_data += struct.pack(">H", word)
-            for x in range(16):
-                if bits[x] != 0:
-                    mask_word |= 1 << (15 - x)
-            tile_bank_data += struct.pack(">H", mask_word)
-        return idx
+                    if bits[x] != 0:
+                        mask_word |= 1 << (15 - x)
+                tile_bank_data += struct.pack(">H", mask_word)
+            return idx
 
-    # --- Floor: merged layers per 16x16 cell, unmasked tiles (planes only) ---
-    floor_tile_map = {}             # pixel bytes -> floor tile index
-    floor_tile_data = bytearray()
-    floor_map = []                  # column-major: tile index per (column, row)
-    pix_cache = {}
+        # --- Floor: merged layers per 16x16 cell, unmasked tiles (planes only) ---
+        floor_tile_map = {}             # pixel bytes -> floor tile index
+        floor_tile_data = bytearray()
+        floor_map = []                  # column-major: tile index per (column, row)
+        pix_cache = {}
 
-    def cell_pixels(cell):
-        out = np.zeros((16, 16), dtype=np.uint8)
-        for t in cell:              # layer 0 first, upper layers over it
-            if not t:
-                continue
-            if t not in pix_cache:
-                code, attr = t
-                px = decode_tile_mame(c1_data, c2_data, code)
-                if attr & 1:
-                    px = px[:, ::-1]
-                if attr & 2:
-                    px = px[::-1, :]
-                slot = pal_slot[attr >> 8]
-                lut = np.array([color_remap.get((slot, ci), 0) for ci in range(16)], np.uint8)
-                pix_cache[t] = (px != 0, lut[px])
-            m, v = pix_cache[t]
-            out[m] = v[m]
-        return out
+        def cell_pixels(cell):
+            out = np.zeros((16, 16), dtype=np.uint8)
+            for t in cell:              # layer 0 first, upper layers over it
+                if not t:
+                    continue
+                if t not in pix_cache:
+                    code, attr = t
+                    px = decode_tile_mame(c1_data, c2_data, code)
+                    if attr & 1:
+                        px = px[:, ::-1]
+                    if attr & 2:
+                        px = px[::-1, :]
+                    slot = pal_slot[attr >> 8]
+                    lut = np.array([color_remap.get((slot, ci), 0) for ci in range(16)], np.uint8)
+                    pix_cache[t] = (px != 0, lut[px])
+                m, v = pix_cache[t]
+                out[m] = v[m]
+            return out
 
-    for col in floor_cols:
-        for cell in col:
+        def floor_tile(cell):
+            nonlocal floor_tile_data
             px = cell_pixels(cell)
             key = px.tobytes()
             if key not in floor_tile_map:
@@ -1746,162 +1924,323 @@ def main_render():
                             if (px[row, x] >> p) & 1:
                                 word |= 1 << (15 - x)
                         floor_tile_data += struct.pack(">H", word)
-            floor_map.append(floor_tile_map[key])
-    print(f"Floor: {len(floor_tile_map)} tiles ({len(floor_tile_data) // 1024} KB), "
-          f"map {len(floor_cols)} x {FLOOR_ROWS}")
+            return floor_tile_map[key]
 
-    # Sprite sets: per frame, tiles relative to the frame anchor
-    set_lists = {}
-    for name, (label, frames, _) in sets.items():
-        lists = [[(x, y, add_tile(t if isinstance(t, int) else t[0], key_to_slot.get(pal, 0),
-                                  0 if isinstance(t, int) else t[1],
-                                  0 if isinstance(t, int) else t[2])) for x, y, t, pal in tiles]
-                 for tiles in frames]
-        set_lists[name] = lists
-        print(f"{name}: {label}, {len(lists)} frames, {sum(len(c) for c in lists)} tiles")
+        # auto-animated tiles (LSPC: attr bit 2: the 2 low bits of the code from the
+        # counter, bit 3: the 3 low bits; the area's speed, descriptor byte 0, $63DC):
+        # such a cell has a tile per phase, the map holds $8000 | its entry in the
+        # animation table (8 tile words per entry)
+        anim_speed = p_rom[struct.unpack_from(">I", p_rom, struct.unpack_from(">I", p_rom, 0x80000)[0]
+                                            + 4 * area)[0]]
+        anim_tab, anim_ids = [], {}
 
+        def phase_cell(cell, ph):
+            out = []
+            for t in cell:
+                if t and t[1] & 0xC:
+                    m = 7 if t[1] & 8 else 3
+                    t = ((t[0] & ~m) | (ph & m), t[1])
+                out.append(t)
+            return tuple(out)
+        for col in floor_cols:
+            for cell in col:
+                if anim_speed and any(t and t[1] & 0xC for t in cell):
+                    ids = tuple(floor_tile(phase_cell(cell, ph)) for ph in range(8))
+                    if ids not in anim_ids:
+                        anim_ids[ids] = len(anim_tab)
+                        anim_tab.append(ids)
+                    floor_map.append(0x8000 | anim_ids[ids])
+                else:
+                    floor_map.append(floor_tile(tuple(cell)))
+        # per map column: the rows whose ring cell (built from this column and the
+        # next one) has an animated tile (bit r)
+        ncol = len(floor_cols)
+        amask = []
+        for c in range(ncol):
+            c1 = c + 1 if c + 1 < ncol else floor_loop + ((c + 1 - floor_loop) & (floor_loopw - 1))
+            m = 0
+            for r in range(FLOOR_ROWS):
+                if floor_map[c * FLOOR_ROWS + r] & 0x8000 or floor_map[c1 * FLOOR_ROWS + r] & 0x8000:
+                    m |= 1 << r
+            amask.append(m)
+        if anim_tab:
+            print(f"Floor animation: speed {anim_speed}, {len(anim_tab)} animated cells kinds")
+        print(f"Floor: {len(floor_tile_map)} tiles ({len(floor_tile_data) // 1024} KB), "
+              f"map {len(floor_cols)} x {FLOOR_ROWS}")
+
+        # Sprite sets: per frame, tiles relative to the frame anchor (the common
+        # sets first: the same bank indices in every stage)
+        set_lists = {}
+        for name, (label, frames, _) in sets.items():
+            lists = [[(x, y, add_tile(t if isinstance(t, int) else t[0], key_to_slot.get(pal, 0),
+                                      0 if isinstance(t, int) else t[1],
+                                      0 if isinstance(t, int) else t[2])) for x, y, t, pal in tiles]
+                     for tiles in frames]
+            set_lists[name] = lists
+        n_bank = len(tile_bank_map)
+        print(f"Tile bank: {n_bank} tiles ({len(tile_bank_data) // 1024} KB)")
+
+        for pt in parts:
+            assert pt["atab"] == 0 or ROM_BASE <= pt["atab"] < ROM_END
+            assert pt["path"] == 0 or ROM_BASE <= pt["path"] < ROM_END
+
+        # Collision box per kind: first shown frame, the top 2/3 for air objects
+        kind_boxes = []
+        for k, pt in enumerate(parts):
+            cls = pt["cls"]
+            tiles = sets[f"K{k}"][1][pt["first"]] or [(0, 0, 0, None)]
+            x0 = min(x for x, _, _, _ in tiles); x1 = max(x for x, _, _, _ in tiles) + 16
+            y0 = min(y for _, y, _, _ in tiles); y1 = max(y for _, y, _, _ in tiles) + 16
+            if cls == KIND_AIR:
+                y1 = y0 + (y1 - y0) * 2 // 3
+            kind_boxes.append((x0 + 2, y0 + 2, x1 - x0 - 4, y1 - y0 - 4))
+
+        # sprite sets: frame offset table (words, from the set start) then lists
+        set_data = {}
+        for name, lists in set_lists.items():
+            table = bytearray()
+            body = bytearray()
+            for cmds in lists:
+                table += struct.pack(">H", 2 * len(lists) + len(body))
+                for x, y, idx in cmds:
+                    body += struct.pack(">hhH", x, y, idx)
+                body += struct.pack(">h", 0x7FFF)
+            set_data[name] = table + body
+
+        wv_data = bytearray()
+        for tick, u0, v0, kind, param, wf, ang, typ, pos16, pad in waves:
+            wv_data += struct.pack(">HhhHHHHH", tick, u0, v0, kind, param, wf, ang, pad)
+        wv_data += struct.pack(">H", 0x7FFF)
+
+        # --- the file: fixed parts, then the rest ---
+        blob = bytearray(STG_HDR_SIZE)
+        fixed = {}
+        hdr = dict(MAGIC=0x53544700 | stage, STAGE=stage, AREA=area, NBANK=n_bank,
+                   NKINDS=len(parts), ITEM_BOMB=first_part.get(0x01, 0xFFFF),
+                   ITEM_OPT=first_part.get(0x02, 0xFFFF),
+                   BOSS_KIND=first_part.get({1: 0x06}.get(stage, -1), 0xFFFF),
+                   FLOOR_COLS=len(floor_cols), FLOOR_LOOP=floor_loop, FLOOR_LOOPW=floor_loopw,
+                   NWAVES=len(waves), WAVE_LAST=waves[-1][0],
+                   COUNTED=p_rom[0xCB2A + stage])      # objects to destroy ($CB56)
+        reloc = []                      # offsets of the longs made absolute at the load
+
+        def put(data, align=2):
+            while len(blob) % align:
+                blob.append(0)
+            o = len(blob)
+            blob.extend(data)
+            return o
+        fixed["PAL"] = put(videl_pal)
+        for name in common_sets:
+            fixed[name] = put(set_data[name])
+        fixed["HUDG"] = put(hud_glyph_data)
+        fixed["OVLG"] = put(overlay_data)
+        fixed["BANK"] = put(tile_bank_data, 4)
+        hdr["FLOOR_TILES"] = put(floor_tile_data, 4)
+        hdr["FLOOR_MAP"] = put(struct.pack(f">{len(floor_map)}H", *floor_map))
+        hdr["FLOOR_ANIM"] = put(b"".join(struct.pack(">8H", *ids) for ids in anim_tab) or bytes(16))
+        hdr["FLOOR_AMASK"] = put(struct.pack(f">{len(amask)}I", *amask), 4)
+        hdr["FLOOR_ASTEP"] = anim_speed + 1 if anim_tab else 0     # frames per phase
+        hdr["FLOOR_APM"] = 7 if any(t and t[1] & 8 for col in floor_cols for cell in col
+                                    for t in cell) else 3      # phases: 8 or 4
+        kset = {}
+        for k in range(len(parts)):
+            kset[k] = put(set_data[f"K{k}"])
+        hdr["WAVES"] = put(wv_data, 4)
+        dset = {name: put(set_data[name]) for name in set_data if name.startswith("D")}
+        hdr["DECOR"] = put(b"".join(struct.pack(">HhIH", pos, h, dset[f"D{gf >> 8}"], (gf & 0xFF) - 1)
+                                    for pos, h, gf in decor) + struct.pack(">H", 0x7FFF), 4)
+        hdr["NDECOR"] = len(decor)
+        # hit boxes per kind ($18200): per frame field 1..n a box list count.w then
+        # (dv, du, v half, u half + flag nibble) per box (pointers: relocated)
+        box_ids, box_off = {}, {}
+        kbox_off = []
+        for k, pt in enumerate(parts):
+            lists = box_lists(p_rom, pt["set_gid"] if pt["state"] != 6 else pt["gid"],
+                              rom_frame_count(p_rom, pt["set_gid"]))
+            ids = []
+            for bl in lists:
+                key = tuple(bl)
+                if key not in box_ids:
+                    box_ids[key] = len(box_ids)
+                    box_off[box_ids[key]] = put(struct.pack(f">H{4 * len(bl)}h", len(bl),
+                                                            *[v if v < 0x8000 else v - 0x10000
+                                                              for b in bl for v in b]))
+                ids.append(box_ids[key])
+            kbox_off.append(ids)
+        kbox_pos = []
+        for ids in kbox_off:
+            o = put(bytes(4 * len(ids)), 4)
+            for i, bid in enumerate(ids):
+                struct.pack_into(">I", blob, o + 4 * i, box_off[bid])
+                reloc.append(o + 4 * i)
+            kbox_pos.append(o)
+        # the tables copied into the program
+        tabs = {}
+        kt = bytearray()
+        for k, (pt, box) in enumerate(zip(parts, kind_boxes)):
+            vmin, vmax, uchk = STATE_RANGE.get(pt["state"], STATE_RANGE[1])
+            e = struct.pack(">I6hIBBIBBhhhBBhhhIBB", kset[k], box[0], box[1], box[2], box[3],
+                            pt["cls"], pt["hp"], pt["atab"], pt["beh"], pt["field"],
+                            pt["path"], pt["pidx"], pt["flags"], pt["next"], pt["off"][0],
+                            pt["off"][1], pt["state"], int(uchk), vmin, vmax,
+                            rom_frame_count(p_rom, pt["set_gid"]), kbox_pos[k],
+                            int(pt["big"]), pt["gid"])
+            kt += e + bytes(64 - len(e))
+        tabs["kind_table"] = kt
+        tabs["type_kind"] = bytes(first_part.get(t, 0xFF) for t in range(256))
+        # restart points ($6360, $638E): area checkpoints (descriptor + $A: list
+        # pos.w, $FFFF); the reader restarts at the section after it: scroll
+        # position, its tick, first wave of the section
+        Lw = lambda a: struct.unpack_from(">I", p_rom, a)[0]
+        Ww = lambda a: struct.unpack_from(">H", p_rom, a)[0]
+        cps, a = [], Lw(Lw(Lw(0x80000) + 4 * area) + 10) & 0xFFFFFF
+        while Ww(a) != 0xFFFF:
+            if Ww(a) < 0x7FFF:
+                cps.append(Ww(a))
+            a += 2
+        _, secs, recs = vp_waves.stage_records(p_rom, stage)
+        starts = [min(r["pos"] for r in recs if r["section"] == k) for k in range(len(secs))
+                  if any(r["section"] == k for r in recs)]
+        rs = bytearray()
+        for k, pos in enumerate([SCROLL_START] + cps):
+            fw = next((i for i, w in enumerate(waves)
+                       if w[8] >= 16 * starts[min(k, len(starts) - 1)]), len(waves))
+            tick = max(0, round((pos - SCROLL_START) / SCROLL_SPEED / NG_HZ * 50))
+            rs += struct.pack(">HHH", pos, tick, fw)
+        tabs["restart_table"] = rs
+        hdr["NRESTARTS"] = len(cps) + 1
+        # $FF gates ($E24A): fan kind, fan offset dv du, wall +$2A lo hi (world u
+        # where its posts are shown), +$34 (limit of the wall world u, its sign
+        # gives the side); wall posts (frame 0 of the compound): x.w y.w (px) frame.w
+        tabs["gate_table"] = b"".join(struct.pack(">6h2h", *g, 0, 0) for g in gates)
+        walls = [pt for pt in parts if pt["state"] == 6]
+        assert len(walls) <= 1
+        posts = walls[0]["posts"] if walls else []
+        tabs["wall_posts"] = b"".join(struct.pack(">hhh", x, y, (gf & 0xFF) - 1)
+                                      for x, y, gf in posts)
+        hdr["NWALL_POSTS"] = len(posts)
+        # floor side limits: pos.w lo.w hi.w (world u from pos on), $FFFF
+        tabs["floor_limit_list"] = (b"".join(struct.pack(">Hhh", pos, lo, hi)
+                                             for pos, lo, hi in limits) + b"\xff\xff")
+        tabs["hud_glyphs"] = bytes(hud_glyph_data)
+        tabs["overlay_glyphs"] = bytes(overlay_data)
+        copy = []
+        for name in STG_COPY:
+            copy.append((put(tabs[name], 4), len(tabs[name])))
+        # kind_table: the set offsets stay relative (the code adds the buffer), the
+        # box lists are relocated
+        kt_off = copy[0][0]
+        for k in range(len(parts)):
+            reloc.append(kt_off + 64 * k + 42)
+        hdr["COPY"] = put(b"".join(struct.pack(">II", o, n) for o, n in copy), 4)
+        hdr["RELOC"] = put(b"".join(struct.pack(">I", r) for r in reloc), 4)
+        hdr["NRELOC"] = len(reloc)
+        while len(blob) % 4:
+            blob.append(0)
+        for i, name in enumerate(STG_HDR):
+            struct.pack_into(">I", blob, 4 * i, hdr[name] & 0xFFFFFFFF)
+        # Self-test of the 68030 VM (VMT.PRG, stage 1): every part and (param,
+        # angle) of the stage from its first spawn, with three player positions
+        # (see tools-py/vmt_compare.py)
+        vmt_cases = []
+        seen = set()
+        for k, param, u, v, ang, pos16 in part_spawns:
+            if (k, param, ang) in seen:
+                continue
+            seen.add((k, param, ang))
+            for pv in VMT_PLAYERS:
+                vmt_cases.append(dict(kind=k, type=parts[k]["type"], script=parts[k]["script"],
+                                      param=param, angle=ang, u=u, v=v, pv=pv[0], pu=pv[1],
+                                      pos16=pos16, frames=VMT_FRAMES, area=area))
+        info = dict(sets=sets, tabs={n: len(t) for n, t in tabs.items()}, vmt=vmt_cases,
+                    parts=parts, first=first_part, set_lists=set_lists)
+        print(f"Stage {stage}: {len(blob)} bytes")
+        return bytes(blob), hdr, fixed, info
+
+    built = {s: build_stage(s) for s in STAGES}
+    fixed = built[STAGES[0]][2]
+    for s in STAGES:
+        assert built[s][2] == fixed, f"stage {s}: fixed parts differ"
+        for name in common_sets:
+            assert built[s][3]["set_lists"][name] == built[STAGES[0]][3]["set_lists"][name]
+
+    ti_blob, ti_offs, ti_glyphs = build_title(p_rom, c1_data, c2_data, s1_data, n_planes,
+                                              max_colors, hud_bg, hud_color,
+                                              (HUD_FG_RGB, HUD_BG_RGB))
+    a0_blob, a0_offs, a0_info = build_area0(p_rom, c1_data, c2_data, s1_data, n_planes,
+                                            max_colors, hud_bg, hud_color,
+                                            (HUD_FG_RGB, HUD_BG_RGB),
+                                            [("LSHIP", 0x01, range(40)), ("LTRAIL", 0x5E, range(17))])
+    go_blob, go_offs, go_nframes = build_gameover(p_rom, c1_data, c2_data, s1_data, n_planes,
+                                                  max_colors, hud_bg, hud_color,
+                                                  (HUD_FG_RGB, HUD_BG_RGB))
     # Original object scripts, path bytecode and animations ($020000-$03FFFF,
     # relocated at runtime) and the trigonometric tables ($11026-$13493)
     rom_data = bytes(p_rom[ROM_BASE:ROM_END])
     trig_data = bytes(p_rom[TRIG_BASE:TRIG_END])
-    for pt in parts:
-        assert pt["atab"] == 0 or ROM_BASE <= pt["atab"] < ROM_END
-        assert pt["path"] == 0 or ROM_BASE <= pt["path"] < ROM_END
 
-    # Collision box per kind: first shown frame, the top 2/3 for air objects
-    kind_boxes = []
-    for k, pt in enumerate(parts):
-        cls = pt["cls"]
-        tiles = sets[f"K{k}"][1][pt["first"]] or [(0, 0, 0, None)]
-        x0 = min(x for x, _, _, _ in tiles); x1 = max(x for x, _, _, _ in tiles) + 16
-        y0 = min(y for _, y, _, _ in tiles); y1 = max(y for _, y, _, _ in tiles) + 16
-        if cls == KIND_AIR:
-            y1 = y0 + (y1 - y0) * 2 // 3
-        kind_boxes.append((x0 + 2, y0 + 2, x1 - x0 - 4, y1 - y0 - 4))
+    def lzb(raw, name):
+        """Compress raw into emu/hd/name -> buffer size for in-place decompression."""
+        raw_path = os.path.join(DATA, name.lower().replace(".dat", ".bin"))
+        open(raw_path, "wb").write(raw)
+        dat_path = os.path.join(HD, name)
+        subprocess.run([os.path.join(ROOT, "build", "lzb"), raw_path, dat_path], check=True)
+        d = open(dat_path, "rb").read()
+        magic, u, gap = struct.unpack(">4sLL", d[:12])
+        assert magic == b"LZB1" and u == len(raw)
+        print(f"{name}: {len(raw)} bytes, {len(d)} compressed")
+        return (max(u, gap + len(d) - 12) + 15) & ~15
 
-    n_bank = len(tile_bank_map)
-    print(f"Tile bank: {n_bank} tiles, {len(tile_bank_data)} bytes "
-          f"({len(tile_bank_data) // 1024} KB)")
+    stg_max = 0
+    for s in STAGES:
+        stg_max = max(stg_max, lzb(built[s][0], f"STG{s}.DAT"))
+    # common file: at the end of the stage area
+    common = bytearray()
 
-    # Place ship at center-bottom of screen initially (top-left of its 32x32 box)
-    pl_ox = (SCR_W - 32) // 2
-    pl_oy = SCR_H - 48
+    def cput(data):
+        while len(common) % 4:
+            common.append(0)
+        o = len(common)
+        common.extend(data)
+        return stg_max + o
+    rom_offset = cput(rom_data)
+    trig_offset = cput(trig_data)
+    go_offset = cput(go_blob)
+    ti_offset = cput(ti_blob)
+    a0_offset = cput(a0_blob)
+    buf_size = stg_max + lzb(bytes(common), "VP.DAT")
 
-    print(f"  Player: default pos ({pl_ox},{pl_oy})")
-
-    # --- Pack command lists ---
-    floor_map_data = struct.pack(f">{len(floor_map)}H", *floor_map)
-
-    # sprite sets: frame offset table (words, from the set start) then lists
-    set_data = {}
-    for name, lists in set_lists.items():
-        table = bytearray()
-        body = bytearray()
-        for cmds in lists:
-            table += struct.pack(">H", 2 * len(lists) + len(body))
-            for x, y, idx in cmds:
-                body += struct.pack(">hhH", x, y, idx)
-            body += struct.pack(">h", 0x7FFF)
-        set_data[name] = table + body
-
-    wv_data = bytearray()
-    for tick, u0, v0, kind, param, wf, ang, typ, pos16, pad in waves:
-        wv_data += struct.pack(">HhhHHHHH", tick, u0, v0, kind, param, wf, ang, pad)
-    wv_data += struct.pack(">H", 0x7FFF)
-    while len(wv_data) % 4:
-        wv_data += b"\0"
-
-    # Self-test of the 68030 VM (VMT.PRG): every part and (param, angle) of the
-    # stage from its first spawn, with three player positions (see
-    # tools-py/vmt_compare.py)
-    vmt_cases = []
-    seen = set()
-    for k, param, u, v, ang, pos16 in part_spawns:
-        if (k, param, ang) in seen:
-            continue
-        seen.add((k, param, ang))
-        for pv in VMT_PLAYERS:
-            vmt_cases.append(dict(kind=k, type=parts[k]["type"], script=parts[k]["script"],
-                                  param=param, angle=ang, u=u, v=v, pv=pv[0], pu=pv[1],
-                                  pos16=pos16, frames=VMT_FRAMES))
-
-    # --- Write output ---
-    pal_size = len(videl_pal)
-    bank_size = len(tile_bank_data)
-    ft_offset = pal_size + bank_size
-    fm_offset = ft_offset + len(floor_tile_data)
-    set_offset = {}
-    off = fm_offset + len(floor_map_data)
-    for name in set_data:
-        set_offset[name] = off
-        off += len(set_data[name])
-    wv_offset = off
-    rom_offset = wv_offset + len(wv_data)
-    trig_offset = rom_offset + len(rom_data)
-    go_offset = (trig_offset + len(trig_data) + 3) & ~3
-    ti_offset = (go_offset + len(go_blob) + 3) & ~3
-    a0_offset = (ti_offset + len(ti_blob) + 3) & ~3
-    tile_bytes = tile_row_bytes * 16
-
-    raw_path = os.path.join(DATA, "vp.bin")
-    with open(raw_path, "wb") as f:
-        f.write(videl_pal)
-        f.write(tile_bank_data)
-        f.write(floor_tile_data)
-        f.write(floor_map_data)
-        for name in set_data:
-            f.write(set_data[name])
-        f.write(wv_data)
-        f.write(rom_data)
-        f.write(trig_data)
-        f.write(bytes(go_offset - trig_offset - len(trig_data)))
-        f.write(go_blob)
-        f.write(bytes(ti_offset - go_offset - len(go_blob)))
-        f.write(ti_blob)
-        f.write(bytes(a0_offset - ti_offset - len(ti_blob)))
-        f.write(a0_blob)
-    raw_size = os.path.getsize(raw_path)
-    print(f"Raw: {raw_size} bytes")
-
-    dat_path = os.path.join(HD, "VP.DAT")
-    subprocess.run(
-        [os.path.join(ROOT, "build", "lzb"), raw_path, dat_path], check=True
-    )
-    d = open(dat_path, "rb").read()
-    magic, u, gap = struct.unpack(">4sLL", d[:12])
-    assert magic == b"LZB1" and u == raw_size
-    buf_size = max(u, gap + len(d) - 12)
-    buf_size = (buf_size + 15) & ~15
-
+    s1 = built[1]
+    sets1 = s1[3]["sets"]
+    tab_max = {n: max(built[s][3]["tabs"][n] for s in STAGES) for n in STG_COPY}
     with open(os.path.join(DATA, "vp.i"), "w") as f:
         f.write("; generated by tools-py/make_vp.py --render: do not edit\n")
-        f.write(f"VP_SIZE\t\tequ\t{buf_size}\t\t; buffer (in-place decompression)\n")
-        f.write(f"VP_PAL\t\tequ\t0\t\t; Videl palette (1024 bytes)\n")
-        f.write(f"VP_BANK\t\tequ\t{pal_size}\t\t; tile bank\n")
-        f.write(f"VP_NBANK\tequ\t{n_bank}\t\t; tiles in bank\n")
+        f.write(f"VP_SIZE\t\tequ\t{buf_size}\t\t; buffer: a stage (STGn.DAT), then VP.DAT\n")
+        f.write(f"VP_STG_MAX\tequ\t{stg_max}\t\t; stage area (in-place decompression)\n")
+        f.write(f"VP_STAGES\tequ\t{max(STAGES)}\t\t; stages built: 1..VP_STAGES\n")
+        f.write("; stage file header (longs, offsets from the buffer)\n")
+        for i, name in enumerate(STG_HDR):
+            f.write(f"SH_{name}\tequ\t{4 * i}\n")
+        f.write(f"VP_PAL\t\tequ\t{fixed['PAL']}\t\t; Videl palette (1024 bytes)\n")
+        f.write(f"VP_BANK\t\tequ\t{fixed['BANK']}\t\t; tile bank\n")
         f.write(f"VP_TILE_BYTES\tequ\t{tile_bytes}\t\t; bytes per tile "
                 f"({n_planes}p + mask, 16 rows)\n")
         f.write(f"VP_ROW_BYTES\tequ\t{tile_row_bytes}\t\t; bytes per tile row\n")
         f.write(f"VP_NPLANES\tequ\t{n_planes}\n")
-        f.write(f"VP_FLOOR_TILES\tequ\t{ft_offset}\t\t; floor tiles: {n_planes} plane words per row\n")
-        f.write(f"VP_FLOOR_NTILES\tequ\t{len(floor_tile_map)}\n")
-        f.write(f"VP_FLOOR_MAP\tequ\t{fm_offset}\t\t; floor map: tile.w per cell, column-major\n")
-        f.write(f"VP_FLOOR_COLS\tequ\t{len(floor_cols)}\t\t; columns of 16 px\n")
         f.write(f"VP_FLOOR_ROWS\tequ\t{FLOOR_ROWS}\t\t; rows of 16 px (the image wraps)\n")
-        f.write(f"VP_FLOOR_LOOP\tequ\t{floor_loop}\t\t; first column of the loop\n")
-        f.write(f"VP_FLOOR_LOOPW\tequ\t{floor_loopw}\t\t; loop width in columns\n")
         f.write(f"VP_FLOOR_Y0\tequ\t{NG_FLOOR_Y0 + Y_CROP}\t\t; image row on line 0 = Y0 - pos/2\n")
+        pl_ox = (SCR_W - 32) // 2
+        pl_oy = SCR_H - 48
         f.write(f"VP_PL_OX\tequ\t{pl_ox}\t\t; player origin X (top-left of its box)\n")
         f.write(f"VP_PL_OY\tequ\t{pl_oy}\t\t; player origin Y\n")
-        for name, (label, frames, (ax, ay)) in sets.items():
-            f.write(f"VP_{name}\t\tequ\t{set_offset[name]}\t\t; {label}: "
-                    f"frame offsets.w then lists\n")
+        for name in common_sets:
+            label, frames, (ax, ay) = common_sets[name]
+            f.write(f"VP_{name}\t\tequ\t{fixed[name]}\t\t; {label}: frame offsets.w then lists\n")
             f.write(f"VP_{name}_FRAMES\tequ\t{len(frames)}\n")
-            if not name.startswith("K"):
-                f.write(f"VP_{name}_AX\tequ\t{ax}\t\t; anchor in frame 0\n")
-                f.write(f"VP_{name}_AY\tequ\t{ay}\n")
-        f.write(f"VP_NKINDS\tequ\t{len(parts)}\n")
-        f.write(f"VP_BOSS_KIND\tequ\t{first_part[0x06]}\t\t; first part of the stage 1 boss (type $06)\n")
+            f.write(f"VP_{name}_AX\tequ\t{ax}\t\t; anchor in frame 0\n")
+            f.write(f"VP_{name}_AY\tequ\t{ay}\n")
+        f.write(f"VP_KINDS_MAX\tequ\t{max(built[s][1]['NKINDS'] for s in STAGES)}\n")
         D = lambda off: struct.unpack_from(">H", p_rom, 0x2002C + off)[0]
         for nm, off in (("SHOT", 2), ("CHARGE1", 4), ("CHARGE2", 6), ("CHARGE3", 8), ("CHARGE4", 10),
                         ("BOMB1", 0x10), ("BOMB2", 0x18), ("MISSILE", 0x20), ("BLAST", 0x22)):
@@ -1916,8 +2255,6 @@ def main_render():
             bv = struct.unpack_from(">I", p_rom, sb + 4 * fr)[0]
             f.write(f"VP_BOX_{nm}_V\tequ\t{bv >> 16}\t\t; shot box (frame {fr})\n"
                     f"VP_BOX_{nm}_U\tequ\t{bv & 0xFFFF}\n")
-        f.write(f"VP_ITEM_BOMB\tequ\t{first_part[0x01]}\t\t; item type $01: bomb letters, star\n")
-        f.write(f"VP_ITEM_OPT\tequ\t{first_part[0x02]}\t\t; item type $02: options\n")
         f.write(f"VP_SHIELD_HITS\tequ\t{struct.unpack_from('>H', p_rom, 0x2002C + 0x28)[0]}\t\t; shield hit count ($2002C + $28)\n")
         f.write(f"VP_ROM\t\tequ\t{rom_offset}\t\t; copy of the P-ROM ${ROM_BASE:06X}-${ROM_END - 1:06X}\n")
         f.write(f"VP_ROM_BASE\tequ\t${ROM_BASE:X}\t\t; its address in the original\n")
@@ -1931,63 +2268,21 @@ def main_render():
             f.write(f"VP_A0_{nm}\tequ\t{a0_offset + o}\t\t; launch area\n")
         f.write(f"VP_A0_COLS\tequ\t{a0_info['cols']}\nVP_A0_LOOP\tequ\t{a0_info['loop']}\n"
                 f"VP_A0_LOOPW\tequ\t{a0_info['loopw']}\nVP_A0_BCOLS\tequ\t{a0_info['bcols']}\n")
-        f.write(f"VP_WAVES\tequ\t{wv_offset}\t\t; stage 1 waves: tick.w u.w v.w kind.w param.w flags.w angle.w pad.w\n")
-        f.write(f"VP_NWAVES\tequ\t{len(waves)}\t\t; spawns in stage 1\n")
-        f.write(f"VP_WAVE_LAST\tequ\t{waves[-1][0]}\t\t; tick of the last spawn\n")
         f.write(f"VP_HUD_COLOR\tequ\t{hud_color}\t\t; HUD band: text colour (reserved entry)\n")
         f.write(f"VP_HUD_BG\tequ\t{hud_bg}\t\t; HUD band: background colour (reserved entry)\n")
         f.write(f"VP_SCREEN_Y0\tequ\t{NG_SCREEN_Y0 - Y_CROP}\t\t; anchor Y = Y0 - (v-u)/32\n")
         f.write(f"VP_SCROLL_START\tequ\t{SCROLL_START}\t\t; camera pos at stage start (px)\n")
+        f.write("; stage tables copied into the program (stage_load): sizes in bytes\n")
+        for n in STG_COPY:
+            f.write(f"VP_{n.upper()}_SIZE\tequ\t{tab_max[n]}\n")
         f.write(f"VP_NPALS\tequ\t1\n")
         f.write(f"VP_PAGES\tequ\t1\n")
         f.write(f"RENDER_MODE\tequ\t1\n")
 
     with open(os.path.join(DATA, "vpkinds.i"), "w") as f:
         f.write("; generated by tools-py/make_vp.py --render: do not edit\n")
-        f.write("; per kind = op-0 script part (64 bytes): set offset.l, box x.w y.w w.w h.w (from\n"
-                "; the anchor), class.w (0 air, 1 ground, 2 scenery), hit points.w (0: not destroyed),\n"
-                "; animation table.l, behaviour.b, frame field.b, path.l (ROM addresses, 0 none),\n"
-                "; path indexed by param.b, flags.b (+$1), next part.w (-1 none), offset v.w u.w,\n"
-                "; state.b, world u checked.b, v range.w x 2, frames.w, box lists.l, damage x2.b,\n"
-                "; graphic id.b\n")
-        f.write("kind_table:\n")
-        for k, (pt, box) in enumerate(zip(parts, kind_boxes)):
-            vmin, vmax, uchk = STATE_RANGE.get(pt["state"], STATE_RANGE[1])
-            f.write(f"\tdc.l\tVP_K{k}\t\t\t; type {pt['type']:#04x} part at ${pt['script']:06X}\n")
-            f.write(f"\tdc.w\t{box[0]},{box[1]},{box[2]},{box[3]},{pt['cls']},{pt['hp']}\n")
-            f.write(f"\tdc.l\t${pt['atab']:06X}\n\tdc.b\t{pt['beh']},{pt['field']}\n")
-            f.write(f"\tdc.l\t${pt['path']:06X}\n\tdc.b\t{pt['pidx']},{pt['flags']}\n")
-            f.write(f"\tdc.w\t{pt['next']},{pt['off'][0]},{pt['off'][1]}\n")
-            f.write(f"\tdc.b\t{pt['state']},{int(uchk)}\n\tdc.w\t{vmin},{vmax}\n")
-            f.write(f"\tdc.w\t{rom_frame_count(p_rom, pt['set_gid'])}\n\tdc.l\tkbox_{k}\n"
-                    f"\tdc.b\t{int(pt['big'])},{pt['gid']}\n\tdcb.b\t16,0\n")
-
-    # first part (kind) of each object type, $FF = not handled (record spawns, $2F)
-    with open(os.path.join(DATA, "vpkinds.i"), "a") as f:
-        tk = [first_part.get(t, 0xFF) for t in range(256)]
-        f.write("type_kind:\n")
-        for i in range(0, 256, 32):
-            f.write("\tdc.b\t" + ",".join(str(x) for x in tk[i:i + 32]) + "\n")
-
-    # restart points ($6360, $638E): area checkpoints (descriptor + $A: list
-    # pos.w, $FFFF); the reader restarts at the section after it: scroll position,
-    # its tick, first wave of the section
-    with open(os.path.join(DATA, "vpkinds.i"), "a") as f:
-        Lw = lambda a: struct.unpack_from(">I", p_rom, a)[0]
-        Ww = lambda a: struct.unpack_from(">H", p_rom, a)[0]
-        cps, a = [], Lw(Lw(Lw(0x80000) + 4 * STAGE_AREA[1]) + 10) & 0xFFFFFF
-        while Ww(a) != 0xFFFF:
-            if Ww(a) < 0x7FFF:
-                cps.append(Ww(a))
-            a += 2
-        _, secs, recs = vp_waves.stage_records(p_rom, 1)
-        starts = [min(r["pos"] for r in recs if r["section"] == k) for k in range(len(secs))]
-        f.write("; restart points: checkpoint pos.w (scroll), tick.w, first wave.w\n")
-        f.write(f"RESTARTS\tequ\t{len(cps) + 1}\nrestart_table:\n")
-        for k, pos in enumerate([SCROLL_START] + cps):
-            first = next(i for i, w in enumerate(waves) if w[8] >= 16 * starts[min(k, len(starts) - 1)])
-            tick = max(0, round((pos - SCROLL_START) / SCROLL_SPEED / NG_HZ * 50))
-            f.write(f"\tdc.w\t{pos},{tick},{first}\n")
+        f.write("; (the stage tables: kind_table, type_kind, restart_table, gate_table, wall_posts,\n"
+                ";  floor_limit_list, hud_glyphs, overlay_glyphs come from STGn.DAT: src/vp.s)\n")
 
     # game over letters ($45E4: gid:frame, y8, x16 per letter) and their animation
     with open(os.path.join(DATA, "vpkinds.i"), "a") as f:
@@ -2025,53 +2320,21 @@ def main_render():
             f.write("\tdc.b\t" + ",".join(str(x) for x in fr[i:i + 32]) + "\n")
         f.write("\teven\n")
 
-    # HUD glyphs (see above): HG_<name> = index, 8 rows x n_planes bytes each
+    # HUD and overlay glyph indices (the glyphs: in the stage files)
     with open(os.path.join(DATA, "vpkinds.i"), "a") as f:
         f.write(f"HG_BYTES\tequ\t{8 * n_planes}\t\t; HUD glyph: 8 rows of plane bytes\n")
-        for i, (name, rows) in enumerate(hud_glyph_data):
+        for i, (name, tile, pal) in enumerate(HUD_GLYPHS):
             f.write(f"HG_{name}\tequ\t{i}\n")
-        f.write("hud_glyphs:\n")
-        for name, rows in hud_glyph_data:
-            f.write("\tdc.b\t" + ",".join(str(v) for r in rows for v in r) + f"\t; {name}\n")
         f.write(f"OG_BYTES\tequ\t{8 * (n_planes + 1)}\t\t; overlay glyph: 8 x (mask, planes)\n")
-        for i, (name, rows) in enumerate(overlay_data):
+        names = [f"BIG{BIG_CHARS.index(ch)}_{k}" for ch in BIG_CHARS for k in range(4)]
+        names += [name for name, _, _ in OVERLAY_SMALL]
+        names += [f"PAD{i}" for i in range(-len(names) % 4)]
+        names += [f"BIGR{d}_{k}" for d in BIG_RED for k in range(4)]
+        for i, name in enumerate(names):
             f.write(f"OG_{name}\tequ\t{i}\n")
-        f.write("overlay_glyphs:\n")
-        for name, rows in overlay_data:
-            f.write("\tdc.b\t" + ",".join(str(v) for r in rows for v in r) + f"\t; {name}\n")
 
-    # $FF gates ($E24A): fan kind, fan offset dv du, wall +$2A lo hi (world u where
-    # its posts are shown), +$34 (limit of the wall world u, its sign gives the
-    # side); wall posts (frame 0 of the compound): x.w y.w (px) frame.w (0-based)
-    walls = [pt for pt in parts if pt["state"] == 6]
-    assert len(walls) == 1
+    # animations ($5AC0 scripts) expanded: length.w, loop.w, event.w, frame fields
     with open(os.path.join(DATA, "vpkinds.i"), "a") as f:
-        f.write("gate_table:\n")
-        for g in gates:
-            f.write("\tdc.w\t" + ",".join(str(x) for x in g) + ",0,0\n")
-        posts = walls[0]["posts"]
-        f.write(f"WALL_POSTS\tequ\t{len(posts)}\nwall_posts:\n")
-        for x, y, gf in posts:
-            f.write(f"\tdc.w\t{x},{y},{(gf & 0xFF) - 1}\n")
-
-    # hit boxes per kind ($18200): per frame field 1..n a box list count.w then
-    # (dv, du, v half, u half + flag nibble) per box
-    box_ids, box_out = {}, []
-    with open(os.path.join(DATA, "vpkinds.i"), "a") as f:
-        for k, pt in enumerate(parts):
-            lists = box_lists(p_rom, pt["set_gid"] if pt["state"] != 6 else pt["gid"],
-                              rom_frame_count(p_rom, pt["set_gid"]))
-            f.write(f"kbox_{k}:\n")
-            for bl in lists:
-                key = tuple(bl)
-                if key not in box_ids:
-                    box_ids[key] = len(box_ids)
-                    box_out.append(bl)
-                f.write(f"\tdc.l\tbox_{box_ids[key]}\n")
-        for i, bl in enumerate(box_out):
-            f.write(f"box_{i}:\tdc.w\t{len(bl)}" + "".join(f",{a},{b},{c},{d}" for a, b, c, d in bl)
-                    + "\n")
-        # animations ($5AC0 scripts) expanded: length.w, loop.w, event.w, frame fields
         ANIMS = [("shot", 0xAF54), ("shot_imp", 0xB070), ("charge12", 0xAF60),
                  ("charge34", 0xAF80), ("charge_imp", 0xB08A), ("glow0", 0xAFA0),
                  ("glow0f", 0xAFE0), ("glow1", 0xB020), ("sat0", 0xB17C), ("sat1", 0xB148),
@@ -2094,23 +2357,46 @@ def main_render():
             f.write(f"{name}:\n\tdc.b\t" + ",".join(str(b) for b in p_rom[a:a + n]) + "\n")
         f.write("\teven\n")
 
-    # player stick table ($95F2: stick bits up/down/left/right -> offset in $9602:
-    # dv.w du.w) and the floor side limits of the stage area (tools-py/vp_camera.py)
-    import vp_camera
+    # stage clear ($7F64): bonus per stage ($8110) and extras by condition ($812C, $AEDE),
+    # BCD there; the texts ($124B6 11, 12: big STAGE   CLEAR, small CLEAR BONUS; the
+    # stage number $726B in palette 1, the bonus $7212): Falcon x, y of fix cells
+    def bcd(v):
+        return int(f"{v:x}")
+
+    def fix_xy(col, row):               # (row: fix map row, 2 = the top line)
+        return col * 8, (row - 2) * 8 - Y_CROP
+
+    def text_pos(i):
+        a = 0xFF26 + 2 * i
+        a += struct.unpack_from(">H", p_rom, a)[0]
+        while p_rom[a] != 0x0A:
+            a += 1
+        return fix_xy(p_rom[a + 2], p_rom[a + 1] + 2)
+    with open(os.path.join(DATA, "vpkinds.i"), "a") as f:
+        f.write("stage_bonus:\n\tdc.l\t" + ",".join(str(bcd(struct.unpack_from(">I", p_rom, 0x8110 + 4 * i)[0]))
+                                             for i in range(7)) + "\n")
+        f.write("bonus_extra:\n\tdc.l\t" + ",".join(str(bcd(struct.unpack_from(">I", p_rom, 0x812C + 4 * i)[0]))
+                                             for i in range(5)) + "\n")
+        for name, i in (("CLEAR", 11), ("CBONUS", 12)):
+            x, y = text_pos(i)
+            f.write(f"TX_{name}_X\tequ\t{x}\nTX_{name}_Y\tequ\t{y}\n")
+        for name, a in (("SNUM", 0x726B), ("BONUS", 0x7212)):
+            x, y = fix_xy((a - 0x7000) // 32, (a - 0x7000) % 32)
+            f.write(f"TX_{name}_X\tequ\t{x}\nTX_{name}_Y\tequ\t{y}\n")
+
+    # player stick table ($95F2: stick bits up/down/left/right -> offset in $9602: dv.w du.w)
     with open(os.path.join(DATA, "vpkinds.i"), "a") as f:
         f.write("pl_stick_idx:\n\tdc.b\t" + ",".join(str(b) for b in p_rom[0x95F2:0x9602]) + "\n")
         f.write("pl_stick:\n\tdc.w\t" + ",".join(str(s16w(p_rom, 0x9602 + 2 * i))
                                                for i in range(18)) + "\n")
-        f.write("; floor side limits: pos.w lo.w hi.w (world u from pos on), $FFFF\n")
-        f.write("floor_limit_list:\n")
-        for pos, lo, hi in vp_camera.area_limits(p_rom, STAGE_AREA[1]):
-            f.write(f"\tdc.w\t{pos},{lo},{hi}\n")
-        f.write("\tdc.w\t$FFFF\n")
 
-    # VM self-test cases (VMT.PRG) and the same list for tools-py/vmt_compare.py
+    # VM self-test cases (VMT.PRG, stage 1) and the same list for tools-py/vmt_compare.py
+    vmt_stage = next((int(a.split("=")[1]) for a in sys.argv if a.startswith("--vmt-stage=")), 1)
+    vmt_cases = built[vmt_stage][3]["vmt"]
     with open(os.path.join(DATA, "vmt.i"), "w") as f:
         f.write("; generated by tools-py/make_vp.py --render: do not edit\n")
-        f.write("; VM self-test: kind.w param.w u.w v.w angle.w player v.w u.w frames.w camera.l\n")
+        f.write(f"; VM self-test (stage {vmt_stage}): kind.w param.w u.w v.w angle.w player v.w u.w frames.w camera.l\n")
+        f.write(f"VMT_STAGE\tequ\t{vmt_stage}\n")
         f.write(f"VMT_NCASES\tequ\t{len(vmt_cases)}\n")
         f.write(f"VMT_RECORDS\tequ\t{sum(c['frames'] for c in vmt_cases)}\n")
         f.write("vmt_cases:\n")
@@ -2119,8 +2405,6 @@ def main_render():
                     f"{c['pv']},{c['pu']},{c['frames']}\n\tdc.l\t{c['pos16']}\n")
     with open(os.path.join(DATA, "vmt_cases.json"), "w") as f:
         json.dump(vmt_cases, f)
-
-    print(f"VP.DAT: {os.path.getsize(dat_path)} bytes (compressed)")
     print("Done.")
 
 
