@@ -67,8 +67,13 @@ game_flow:
 	bne.s	.nbn
 	bsr	bonus_flow
 	bra	.frozen
-.nbn:
-	cmp.w	#GS_TITLE,d1		; title screens, launch (intro.i)
+.nbn:	cmp.w	#GS_ENDING,d1		; the ending (ending.i)
+	bne.s	.nen
+	bsr	ending_flow
+	cmp.w	#GS_ENDING,game_state
+	beq	.run
+	bra	.frozen
+.nen:	cmp.w	#GS_TITLE,d1		; title screens, launch (intro.i)
 	blo.s	.notin
 	bsr	intro_flow
 	bra	.frozen
@@ -371,7 +376,11 @@ new_game:
 	clr.w	rs_point
 	sf	rs_dec
 	sf	stage_died
+	ifd	ENDTEST			; (test: the ending at once)
+	bsr	ending_begin
+	else
 	bsr	restart_begin
+	endc
 	movem.l	(sp)+,d0/a0-a1
 	rts
 

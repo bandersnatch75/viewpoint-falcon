@@ -414,7 +414,7 @@ Decoded in `docs/intro.md`. In short:
 ### End of a stage (MVS loop `$3526`, `$3608`; checked in MAME)
 
 - Stage and area: a6+$10 = a6+$E (stage n uses area n, `$2D84`); 6 stages (word `$2824`),
-  then the ending (`$3EE2`, not ported).
+  then the ending (`$3EE2`, see "The ending").
 - Counted objects: at the stage start `$CB56` sets a6+$5AAD from the table `$CB2A` (1 for
   stages 1-5, 5 for stage 6; when not 1, minus the section a6+$12 and a6+$21 set). An
   object with +$1 bit 2 is counted: its last hit with a count of 1 sets a6+$1E bit 1 (the
@@ -949,3 +949,22 @@ by 59/50 ≈ 1.18 to maintain the same speed per second.
 | Enemy pool size | 19 objects | 19 objects | Shared bullets+enemies |
 | Enemy flying speed | 80–96 | ~94–113 | Internal units/frame |
 | Extra life (default) | 50k / 30k | 50k / 30k | First / then every |
+
+### The ending (`$3EE2`; checked in MAME)
+
+- After the bonus of stage 6: a6+$E = a6+$10 = 8, its music ($20056[8] = $33), and stage
+  8 runs as a stage (`$4220`: palettes of the area 8 list, then lists $10 (palettes
+  16-47 black) and $11 (250-254); area 8 has one layer of mode $10: fixed, `$6802` is an
+  rts in the layer speed table `$67DC` (4 normal, 8 half, $C double)). Its waves: type
+  $73 (the credits, params 0-32 from pos 1000 every 48-144, the white sparks 34-36) and
+  $6B (the debris, pos 720-888).
+- The player's slot (`$867C` with a6+$E = 8: state $38) plays the scene: $38 (`$9398`)
+  graphic $D3 frame 1 at x16 $1800, y8 $600, animation `$B478`; $3C slides left (4 a
+  frame above $E00, then 2) to $D80, waits for pos $2D0; $40 plays the animation (the
+  explosion, 264 frames); then the ship (graphic $01, animation `$B416`) at v -$480, u
+  $280; $44 from pos $1030: v += 4 up to $400, then $30 frames, then its trail (graphic
+  $5E at v - $90, animation `$B1EC`); $48 v += speed (+4 a frame up to $80) until $2000;
+  $4C 30 frames, then a6+$1F = 1 ends the scene (~8700 frames after its start).
+- A button pressed ends it at once (`$43E2`, P1 or P2 new presses & $F0).
+- Then (not ported): the name entry (ENTER YOUR INITIALS, ranking: rank, score, area
+  "ALL", 3 letters), then the attract mode, which shows the TOP RANKING.

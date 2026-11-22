@@ -331,3 +331,16 @@ repeated in `CLAUDE.md` (Architecture decisions).
   front cells as shifted masked tiles each frame (the first version, as the launch base)
   took 50 ms. Memory: 3 MB more for the front buffers (allocated in every case for now).
 - Colour 0 is the Neo Geo backdrop, black (it was navy; only stage 6 shows it).
+
+## 2026-11-22: the ending, memory
+
+- The ending is stage 8 (`STG8.DAT`, `ending.i`): the stage engine runs its waves and its
+  fixed floor (`floor_static`) while `ending_frame` plays the player slot's states with
+  three player objects (planet, ship, trail); a new press of fire or its end goes to the
+  title screens. The name entry and the ranking are not ported.
+- Memory (14 MB): the 3 MB front layer buffers made the sound's 4 MB V ROM allocation
+  fail, the sound tables stayed unset and a sound request could crash (the stage 6
+  commit). The front buffers lose the 20 repeated groups (`draw_front` wraps: 1.8 MB, 31
+  ms per image at the start of stage 6) and `snd_req` does nothing without the sound.
+- `area1_set` no longer clears `floor_half`: stage 6 reached from stage 5 kept a full
+  speed back layer.

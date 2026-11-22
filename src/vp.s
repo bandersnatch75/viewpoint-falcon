@@ -17,6 +17,11 @@ SKIP_TITLE	equ	1
 	ifd	STILLTEST
 SKIP_TITLE	equ	1
 	endc
+	ifd	ENDTEST
+	ifnd	SKIP_TITLE
+SKIP_TITLE	equ	1
+	endc
+	endc
 	ifd	FREEZE
 	ifnd	SKIP_TITLE
 SKIP_TITLE	equ	1
@@ -132,8 +137,9 @@ FLOOR_SHIFT	equ	FLOOR_LINE*256	; one pre-shifted ring buffer (256 lines)
 FLOOR_TILE	equ	16*VP_NPLANES*2	; bytes per floor tile (planes only)
 FLOOR_BUDGET	equ	3		; floor cells built per tick while scrolling
 FLOOR_ABUDGET	equ	32		; animated cells built again per image
+SCROLL_START16	equ	160*16		; a6+$A12 at a stage start (x16): fixed floors
 FRONT_GROUP	equ	14		; front layer ring group: planes 0-5, mask
-FRONT_LINE	equ	52*FRONT_GROUP
+FRONT_LINE	equ	32*FRONT_GROUP	; (no repeated groups: draw_front wraps)
 FRONT_SHIFT	equ	FRONT_LINE*256
 FRONT_BUDGET	equ	3		; front cells built per tick
 LC_CLO		equ	0		; layer context (layer_init, layer_update):
@@ -163,6 +169,7 @@ KEY_COIN	equ	$06		; key "5" (as MAME): a coin
 	include	"weapons.i"		; player weapons (PO_*)
 	include	"gameover.i"		; continue, game over scene
 	include	"stageclr.i"		; end of a stage: fly-away, bonus, next stage
+	include	"ending.i"		; the ending (stage 8)
 	include	"intro.i"		; title screens, launch level
 	include	"snd.i"			; sound: Z80 driver (snddrv.i), YM2610 on the DSP, requests
 
@@ -619,7 +626,11 @@ logic:
 	move.l	d0,-(sp)
 	move.w	ng_frames,d4
 	bra	.plin
-.plfr:	cmp.w	#GS_FLYOUT,game_state	; flying away, flying in: no control,
+.plfr:	cmp.w	#GS_ENDING,game_state	; the ending: its scene, no weapons
+	bne.s	.plnen
+	bsr	ending_frame
+	bra.s	.plin
+.plnen:	cmp.w	#GS_FLYOUT,game_state	; flying away, flying in: no control,
 	bne.s	.plnfo			;  no camera follow
 	bsr	flyout_frame
 	bra.s	.plw
@@ -1049,6 +1060,10 @@ draw:
 	move.w	ship_frame,d2
 	bsr	draw_set
 .pflash:
+	cmp.w	#GS_ENDING,game_state	; the ending: the planet, the ship
+	bne.s	.noend
+	bsr	draw_ending
+.noend:
 
 	; Pass 3: options, shield (2 px to the left), shots and charge glows
 	lea	opt_pool,a4
@@ -1925,6 +1940,7 @@ stage_floor:
 	move.l	d0,floor_amask_ptr
 	move.w	SH_FLOOR_ASTEP+2(a0),floor_astep
 	move.w	SH_FLOOR_APM+2(a0),floor_apm
+	move.w	SH_FLOOR_STATIC+2(a0),floor_static
 	move.w	SH_FLOOR_HALF+2(a0),floor_half	; (a half speed back layer:
 	move.l	SH_FRONT(a0),d0			;  the front layer drawn over it)
 	beq.s	.nfr
@@ -2168,9 +2184,14 @@ draw_front:
 	lsl.l	#8,d2
 	move.l	front_buf,a2
 	add.l	d2,a2
-	asr.w	#4,d0			; first ring group
-	and.w	#31,d0
-	mulu.w	#FRONT_GROUP,d0
+	asr.w	#4,d0			; first ring group: the groups up to the end
+	and.w	#31,d0			;  of the ring line (d4), then from its start
+	moveq	#32,d4
+	sub.w	d0,d4
+	cmp.w	#20,d4
+	bls.s	.g1
+	moveq	#20,d4
+.g1:	mulu.w	#FRONT_GROUP,d0
 	add.w	d0,a2
 	move.l	cam_fy16,d6		; ring line of screen line 0
 	asr.l	#4,d6
@@ -2180,8 +2201,13 @@ draw_front:
 	and.w	#255,d0
 	mulu.w	#FRONT_LINE,d0
 	lea	(a2,d0.l),a0
+	move.w	d4,d3			; d3: groups before the wrap
 	moveq	#19,d5
-.grp:	move.w	12(a0),d0		; mask
+.grp:	subq.w	#1,d3			; the end of the ring line: back to its start
+	bpl.s	.gin
+	lea	-32*FRONT_GROUP(a0),a0
+	moveq	#127,d3
+.gin:	move.w	12(a0),d0		; mask
 	beq.s	.skip
 	cmp.w	#-1,d0
 	beq.s	.copy
@@ -2254,8 +2280,8 @@ front_cell:
 	subq.w	#1,d4
 	mulu.w	#VP_TILE_BYTES,d4
 	lea	(a6,d4.l),a2
-.t2:	move.w	d0,d7			; ring group of column c (repeated at +32
-	and.w	#31,d7			;  groups when < 20)
+.t2:	move.w	d0,d7			; ring group of column c
+	and.w	#31,d7
 	move.w	d7,d3
 	mulu.w	#FRONT_GROUP,d3
 	move.l	front_buf,a4
@@ -2274,16 +2300,6 @@ front_cell:
 	move.w	(a2)+,d0
 	move.l	a6,a0
 	moveq	#15,d3
-	cmp.w	#20,d7
-	bhs.s	.sg
-.dbl:	move.l	d0,d1
-	swap	d1
-	move.w	d1,(a0)
-	move.w	d1,32*FRONT_GROUP(a0)
-	add.l	d0,d0
-	add.l	a3,a0
-	dbra	d3,.dbl
-	bra.s	.pln
 .sg:	move.l	d0,d1
 	swap	d1
 	move.w	d1,(a0)
@@ -2315,7 +2331,11 @@ floor_view:
 	move.l	d0,d3
 	sub.l	d2,d3
 	add.l	d2,d0
-	tst.w	floor_half		; (layer mode 8: half speed)
+	tst.w	floor_static		; (layer mode $10: fixed, at its start)
+	beq.s	.mov
+	move.l	#SCROLL_START16,d0
+	move.l	d0,d3
+.mov:	tst.w	floor_half		; (layer mode 8: half speed)
 	beq.s	.full
 	asr.l	#1,d0
 	asr.l	#1,d3
@@ -4535,6 +4555,7 @@ floor_loop:	ds.w	1		; image row on line 0 (x 16)
 floor_loopm:	ds.w	1
 floor_y0_16:	ds.l	1
 floor_half:	ds.w	1
+floor_static:	ds.w	1		; floor layer fixed (mode $10: the ending)
 front_ptr:	ds.l	1		; front layer map (0: none; area 6)		; floor layer at half speed (mode 8)
 floor_budget:	ds.w	1		; floor cells built per tick
 ti_frames:	ds.w	1		; title: frames shown (blink), countdown

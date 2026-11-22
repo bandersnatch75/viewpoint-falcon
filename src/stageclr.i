@@ -222,7 +222,9 @@ stage_next:
 	addq.w	#1,d0
 	cmp.w	#VP_STAGES,d0
 	bls.s	.l
-	moveq	#1,d0
+	bsr	ending_begin		; after the last one: the ending ($3EE2)
+	movem.l	(sp)+,d0-d7/a0-a6
+	rts
 .l:	bsr	stage_load
 	bsr	area1_set		; its floor, palette and glyphs
 	moveq	#0,d0

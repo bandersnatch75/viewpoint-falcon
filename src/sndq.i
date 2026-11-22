@@ -25,6 +25,8 @@ snd_req:
 	movem.l	d0-d2/a0-a1,-(sp)
 	tst.b	snd_enabled		; ($23(a6): from the title screen)
 	beq	.x
+	tst.w	snd_on			; (no sound: its tables not loaded)
+	beq	.x
 	cmp.b	#$e9,d0			; two codes not repeated for a while
 	bne.s	.e1
 	tst.b	sndq_cool_a
