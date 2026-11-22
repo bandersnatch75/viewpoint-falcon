@@ -410,8 +410,8 @@ logic:
 	else
 	ifd	STILLTEST		; (test: still ship, no fire, as the MAME
 	moveq	#0,d0			;  captures: their fire field was never found)
-	ifd	STILLFIRE		; (fire on 4 ticks / off 4)
-	move.l	tick,d1
+	ifd	STILLFIRE		; (fire on 4 original frames / off 4, as the
+	move.w	ng_count,d1		;  MAME scripts)
 	btst	#2,d1
 	beq.s	.cmd
 	bset	#JOY_FIRE,d0
@@ -769,7 +769,21 @@ logic:
 	lea	WAVE_ENTRY(a1),a1
 	bra	.wnext
 .wdone:	move.l	a1,wave_ptr
-	addq.w	#1,stage_tick
+	tst.l	secw_ptr		; a stage with sections: the B list of the
+	beq.s	.wbx			;  section, ticks from its start ($DF84)
+	move.l	secw_ptr,a1
+	move.w	stage_tick,d3
+	sub.w	secw_base,d3
+.wbn:	move.w	(a1),d2
+	cmp.w	#$7FFF,d2
+	beq.s	.wbd
+	cmp.w	d3,d2
+	bhi.s	.wbd
+	bsr	spawn_wave
+	lea	WAVE_ENTRY(a1),a1
+	bra.s	.wbn
+.wbd:	move.l	a1,secw_ptr
+.wbx:	addq.w	#1,stage_tick
 .wend:
 
 .dinv:	tst.w	invuln
@@ -1849,6 +1863,7 @@ stage_load:
 	move.w	SH_ITEM_OPT+2(a1),stg_item_opt
 	move.w	SH_NRESTARTS+2(a1),stg_nrestarts
 	move.w	SH_NWALL_POSTS+2(a1),stg_nwall_posts
+	move.w	SH_NSECW+2(a1),stg_nsecw
 	move.l	SH_SHOTS(a1),d0
 	add.l	d3,d0
 	move.l	d0,shot_tab
@@ -1903,6 +1918,7 @@ decor_rewind:
 	move.l	SH_DECOR(a0),d0
 	add.l	a0,d0
 	move.l	d0,decor_ptr
+	clr.w	decor_add
 	lea	decor_pool,a0
 	moveq	#DECOR_MAX-1,d0
 .c:	clr.l	DC_SET(a0)
@@ -1928,18 +1944,35 @@ decor_frame:
 	clr.l	DC_SET(a0)
 .fn:	lea	DC_ENTRY(a0),a0
 	dbra	d1,.f
-	move.l	decor_ptr,a1		; the next one
-	add.w	#$150,d2
-	cmp.w	(a1),d2
-	blt.s	.x
-	lea	decor_pool,a0
+	move.l	decor_ptr,a1		; the next one: A20 + $150 >= pos (A20 of the
+	add.w	#$150,d2		;  original: ours - decor_add)
+	sub.w	decor_add,d2
+	sub.w	(a1),d2
+	bmi.s	.x
+	cmp.w	#-$7FFF,DC_H(a1)	; a jump ($8001): A20 -= pos - new pos, the list
+	bne.s	.ent			;  goes on at the target
+	move.w	(a1),d0
+	sub.w	DC_SET(a1),d0
+	add.w	d0,decor_add
+	move.w	DC_SET+2(a1),d0
+	mulu	#DC_ENTRY,d0
+	move.l	buffer,a1
+	move.l	SH_DECOR(a1),d1
+	add.l	d1,a1
+	add.l	d0,a1
+	move.l	a1,decor_ptr
+	bra.s	.x
+.ent:	lea	decor_pool,a0
 	moveq	#DECOR_MAX-2,d1		; (31 at most, $6B66)
 .s:	tst.l	DC_SET(a0)
 	beq.s	.new
 	lea	DC_ENTRY(a0),a0
 	dbra	d1,.s
 	bra.s	.x
-.new:	move.l	(a1)+,(a0)+		; pos, height
+.new:	move.w	(a1)+,d0		; pos (ours: + decor_add), height
+	add.w	decor_add,d0
+	move.w	d0,(a0)+
+	move.w	(a1)+,(a0)+
 	move.l	(a1)+,d0		; set
 	add.l	buffer,d0
 	move.l	d0,(a0)+
@@ -1984,6 +2017,34 @@ draw_decor:
 	dbra	d6,.d
 	rts
 
+; section_next ($DF10): a stage with sections (several counted objects): the
+; next section's B list, its ticks from now.  Preserves all registers.
+section_next:
+	tst.l	secw_ptr
+	beq.s	.x
+	movem.l	d0/a0,-(sp)
+	move.w	sec_index,d0
+	addq.w	#1,d0
+	cmp.w	stg_nsecw,d0
+	bhs.s	.n
+	move.w	d0,sec_index
+	bsr.s	section_set
+.n:	movem.l	(sp)+,d0/a0
+.x:	rts
+
+; section_set: the B list of section d0.w from stage_tick on.  Uses a0.
+section_set:
+	move.l	buffer,a0
+	add.l	SH_SECW(a0),a0
+	move.w	d0,-(sp)
+	lsl.w	#2,d0
+	move.l	(a0,d0.w),a0
+	add.l	buffer,a0
+	move.l	a0,secw_ptr
+	move.w	stage_tick,secw_base
+	move.w	(sp)+,d0
+	rts
+
 ; stage_start: rewind the stage wave table and the camera, rebuild the floor
 stage_start:
 	moveq	#0,d0
@@ -2000,6 +2061,7 @@ stage_restart:
 	sub.b	d0,stg_count
 .cnt1:	sf	stage_clear
 	move.l	(sp)+,a0
+	move.w	d0,sec_index		; (sections: the restart point is the section)
 	lea	restart_table,a0
 	mulu	#6,d0
 	add.w	d0,a0
@@ -2010,6 +2072,12 @@ stage_restart:
 	move.l	stg_waves,a0
 	add.w	d0,a0
 	move.l	a0,wave_ptr
+	clr.l	secw_ptr		; sections: the B list of the restart point
+	tst.w	stg_nsecw		;  (= counted objects destroyed, $DEAA)
+	beq.s	.nsec
+	move.w	sec_index,d0
+	bsr	section_set
+.nsec:
 	ext.l	d1
 	lsl.l	#4,d1
 	move.l	d1,cam16
@@ -3396,6 +3464,7 @@ kill_chain:
 	movem.l	d0/a0,-(sp)
 	btst	#2,E_FLAGS1(a0)		; ($CF62 also counts a counted object removed)
 	beq.s	.ncnt
+	bsr	section_next
 	subq.b	#1,stg_count
 	bgt.s	.ncnt
 	st	stage_clear
@@ -3423,6 +3492,7 @@ destroy_part:
 	movem.l	d0/a0-a2,-(sp)
 	btst	#2,E_FLAGS1(a1)		; a counted object ($CF64, $CFBC): the last one
 	beq.s	.ncnt			;  clears the stage ($CF86)
+	bsr	section_next
 	subq.b	#1,stg_count
 	bgt.s	.ncnt
 	st	stage_clear
@@ -4215,9 +4285,14 @@ sh_off:		ds.w	1		; vm_spawn_shot: raw offset, distance words
 sh_raw:		ds.w	1
 sh_set:		ds.l	1		; vm_spawn_shot: the set of the type (0: ESHOT)
 shot_tab:	ds.l	1		; the stage's set per shot type (SH_SHOTS)
-obj_serial:	ds.w	1		; spawn serial (a6+$5AAC)
+obj_serial:	ds.w	1
+secw_ptr:	ds.l	1		; sections: next entry of the B list (0: none)
+secw_base:	ds.w	1		; sections: stage_tick at the section's start
+sec_index:	ds.w	1		; sections: current section (a6+$12)
+stg_nsecw:	ds.w	1		; sections of the stage (0: one list)		; spawn serial (a6+$5AAC)
 draw_order:	ds.l	ENEMY_MAX	; draw: the objects of a pass by Y
-decor_ptr:	ds.l	1		; the next decor object of the list
+decor_ptr:	ds.l	1
+decor_add:	ds.w	1		; the decor jumps so far: pos - new pos		; the next decor object of the list
 decor_pool:	ds.b	DECOR_MAX*DC_ENTRY	; decor objects shown (a6+$BA0)
 cam16:		ds.l	1		; camera: scroll position in 1/16 px
 cam_fy16:	ds.l	1		; floor image row on line 0, 1/16 px (not wrapped)

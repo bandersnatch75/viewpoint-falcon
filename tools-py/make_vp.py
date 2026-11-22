@@ -707,7 +707,7 @@ def record_spawns(r):
     return d1 <= REC_A and (d2 == 0 or d2 <= REC_3)
 
 
-def stage_waves(p_rom, stage, first):
+def stage_waves(p_rom, stage, first, recs=None, start=None, gates=None):
     """([(tick, u0, v0, kind, param, wflags, angle, type, pos16, pad)] sorted by
     tick, gate table).
 
@@ -723,10 +723,14 @@ def stage_waves(p_rom, stage, first):
     W = lambda a: struct.unpack_from(">H", p_rom, a)[0]
     sw = lambda a: struct.unpack_from(">h", p_rom, a)[0]
     trig = lambda ang: (sw(0x11494 + 0), 0)
-    _, _, recs = vp_waves.stage_records(p_rom, stage)
+    if recs is None:
+        _, _, recs = vp_waves.stage_records(p_rom, stage)
+    rel = start is not None             # a B list: ticks from its section's start
+    start = SCROLL_START if start is None else start
     import vp_paths
     obj = vp_paths.Obj(p_rom, 0, (0, 0))
-    out, gates = [], []
+    out = []
+    gates = [] if gates is None else gates
     for r in recs:
         if not record_spawns(r):
             continue
@@ -734,7 +738,8 @@ def stage_waves(p_rom, stage, first):
         if pos is None:
             continue
         u0, v0 = pos
-        frames = (r["pos"] - SCROLL_START) / SCROLL_SPEED
+        frames = (r["pos"] - start) / SCROLL_SPEED
+        pos16 = 16 * (r["pos"] + (SCROLL_START if rel else 0))     # (B: as in section 0)
         tick = max(0, round(frames / NG_HZ * 50))
         wf = WF_MIRROR if r["u"] & 4 else 0
         if r["type"] == 0xFF:
@@ -744,12 +749,12 @@ def stage_waves(p_rom, stage, first):
                                                    W(a + 10), sw(a + 12), sw(a + 14))
                 gates.append((first[fan], dv, du, lo, hi, lim))
                 out.append((tick, u0, v0, first[wall], r["param"], wf | WF_GATE, 0, wall,
-                            16 * r["pos"], len(gates) - 1))
+                            pos16, len(gates) - 1))
                 continue
             if W(a) == 8:               # capsule: type.w, then the item param.b type.b
                 cap, iparam, ityp = W(a + 2), p_rom[a + 4], p_rom[a + 5]
                 out.append((tick, u0, v0, first[cap], r["param"], wf | WF_CAPSULE, 0, cap,
-                            16 * r["pos"], first[ityp] | iparam << 8))
+                            pos16, first[ityp] | iparam << 8))
                 continue
             assert W(a) == 0, f"$FF record kind {W(a)}"
             count, radius, ang, step = W(a + 2), sw(a + 4), W(a + 6), sw(a + 8)
@@ -763,12 +768,12 @@ def stage_waves(p_rom, stage, first):
                 head = (ang + (0x4000 if step < 0 else 0xC000)) & 0xFFFF
                 if typ in first:
                     out.append((tick, u0 + du, v0 + dv, first[typ], param, wf, head, typ,
-                                16 * r["pos"], 0))
+                                pos16, 0))
                 ang = (ang + step) & 0xFFFF
             continue
         if r["type"] not in first:
             continue
-        out.append((tick, u0, v0, first[r["type"]], r["param"], wf, 0, r["type"], 16 * r["pos"], 0))
+        out.append((tick, u0, v0, first[r["type"]], r["param"], wf, 0, r["type"], pos16, 0))
     out.sort(key=lambda w: w[0])
     return out, gates
 
@@ -854,6 +859,8 @@ def box_lists(p_rom, gid, nfr):
     v = L(0x18200 + 4 * s8b(gid))
     if v & 0x80000000 and W(v & 0xFFFFFF) == 0:     # per-frame table
         return [one(L((v & 0xFFFFFF) + 4 * f)) for f in range(1, nfr + 1)]
+    if v & 0x80000000:              # one list for all the frames: a marker word
+        return [one(v + 2)] * nfr   # first ($B6EC: addq.l #2), then count, boxes
     return [one(v)] * nfr
 
 
@@ -1191,6 +1198,8 @@ def area_palettes(p_rom, area):
         a += 2
         if n == 0:
             return pals
+        if 0x8000 <= n < 0xC000:        # $20B6: start palette animation n & $7FFF
+            continue                    #  (table $7A004: not ported, the first colours stay)
         assert not n & 0x8000, f"area {area}: palette command {n:#x} not handled"
         src, dst = L(a), L(a + 4)
         a += 8
@@ -1424,13 +1433,14 @@ def build_area0(p_rom, c1, c2, s1, n_planes, max_colors, hud_bg, hud_color, hud_
 
 # Types spawned by the scripts (opcode $2F), per stage: measured in MAME with the
 # player firing (stage 4: its boss was not killed, its later spawns are unknown)
-SPAWNED_TYPES = {2: (0x62, 0x63, 0x3C, 0x6D), 3: (0x1A, 0x3F, 0x47, 0x45), 4: (0x4A, 0x10)}     # ($63: see docs/analysis.md, path holds)
+SPAWNED_TYPES = {2: (0x62, 0x63, 0x3C, 0x6D), 3: (0x1A, 0x3F, 0x47, 0x45), 4: (0x4A, 0x10),
+                 5: (0x05, 0x3C, 0x6D, 0x1A, 0x47, 0x45)}     # ($63: see docs/analysis.md, path holds)
 
 
 # Enemy shot types of each stage (definition table $2000C, opcode 6 and animation
 # $F5): those with a graphic of their own, measured in MAME (shot pool a6+$4CFE,
 # +$1C written by the kind 8 spawn $EB80; kinds 4, $C, $10 seen on screen)
-SHOT_TYPES = {1: (5,), 2: (3, 4), 3: (10,), 4: (11, 15, 16, 17)}
+SHOT_TYPES = {1: (5,), 2: (3, 4), 3: (10,), 4: (11, 15, 16, 17), 5: (4, 5)}
 
 
 def shot_graphic(p_rom, t):
@@ -1525,13 +1535,13 @@ STG_HDR = ["MAGIC", "FLOOR_TILES", "FLOOR_MAP", "FLOOR_COLS", "FLOOR_LOOP", "FLO
            "WAVES", "NWAVES", "WAVE_LAST", "NKINDS", "ITEM_BOMB", "ITEM_OPT", "BOSS_KIND",
            "NBANK", "STAGE", "AREA", "NRESTARTS", "NWALL_POSTS", "COPY", "RELOC", "NRELOC",
            "COUNTED", "FLOOR_ANIM", "FLOOR_ASTEP", "FLOOR_AMASK", "FLOOR_APM", "DECOR",
-           "NDECOR", "SHOTS"]
-STG_HDR_SIZE = 4 * 32
+           "NDECOR", "SHOTS", "SECW", "NSECW"]
+STG_HDR_SIZE = 4 * 48
 # tables copied into the program at a stage's load (src/vp.s stage_load), in this order
 STG_COPY = ["kind_table", "type_kind", "restart_table", "gate_table", "wall_posts",
             "floor_limit_list", "hud_glyphs", "overlay_glyphs"]
 SPRITE_WEIGHT = 0.5                 # sprite colours against the floor ones (palette k-means)
-STAGES = [1, 2, 3, 4]                     # stages built (the others: not handled yet)
+STAGES = [1, 2, 3, 4, 5]                   # stages built (the others: not handled yet)
 
 
 def main_render():
@@ -1612,7 +1622,19 @@ def main_render():
         # objects run the original scripts at runtime (src/pathvm.i)
         types = stage_types(p_rom, stage)
         parts, first_part = kind_parts(p_rom, types)
-        waves, gates = stage_waves(p_rom, stage, first_part)
+        dual = vp_waves.dual_lists(p_rom, stage)
+        sec_waves = []
+        if dual is None:
+            waves, gates = stage_waves(p_rom, stage, first_part)
+        else:                           # A list (the same in every section), B lists
+            assert all([(r["pos"], r["type"], r["param"], r["u"], r["v"]) for r in a]
+                       == [(r["pos"], r["type"], r["param"], r["u"], r["v"]) for r in dual[0][0]]
+                       for a, _ in dual), "A lists differ"
+            waves, gates = stage_waves(p_rom, stage, first_part, dual[0][0])
+            for _, b in dual:
+                sec_waves.append(stage_waves(p_rom, stage, first_part, b, 0, gates)[0])
+            print(f"Sections: {len(dual)}, B lists of " + ", ".join(str(len(w)) for w in sec_waves)
+                  + " spawns")
         # types spawned by the parts' records ($2F): added (once) after a run of
         # their paths, then the kinds rebuilt
         limits = vp_camera.area_limits(p_rom, area)
@@ -1620,7 +1642,8 @@ def main_render():
               f"of {len(types)} types")
         # spawn of every part (children: parent position + offset), for the self-test
         part_spawns = []                # (kind, param, u, v, angle, pos16)
-        for tick, u0, v0, k, param, wf, ang, typ, pos16, pad in waves:
+        for tick, u0, v0, k, param, wf, ang, typ, pos16, pad in waves + [w for sw in sec_waves
+                                                                       for w in sw]:
             if wf & WF_GATE:                # the fan of a gate
                 fk, dv, du = gates[pad][:3]
                 part_spawns.append((fk, param, u0 + du, v0 + dv, 0, pos16))
@@ -1650,15 +1673,31 @@ def main_render():
 
         # decor objects of the area ($6B6E, list at descriptor + 2): pos.w (image x),
         # height.w, gid:frame.w; $8000 the end ($8001: a jump, stage 5, not handled)
+        # $8001: a jump: pos.w, $8001, new pos.w, relative pointer.w (a6+$A20 -= pos -
+        # new pos, the list goes on at the pointer: stage 5 loops), kept as an entry
+        # (pos, -0x7FFF, new pos << 16 | target entry index)
         decor = []
         Lw = lambda a: struct.unpack_from(">I", p_rom, a)[0]
         Ww = lambda a: struct.unpack_from(">H", p_rom, a)[0]
         dl = Lw(Lw(Lw(0x80000) + 4 * area) + 2) & 0xFFFFFF
         if dl:
-            while Ww(dl + 2) not in (0x8000, 0x8001):
+            addr_idx, jumps = {}, []
+            while Ww(dl + 2) != 0x8000 and dl not in addr_idx:
+                addr_idx[dl] = len(decor)
+                if Ww(dl + 2) == 0x8001:
+                    tgt = dl + 6 + struct.unpack_from(">h", p_rom, dl + 6)[0]
+                    jumps.append((len(decor), tgt))
+                    decor.append((Ww(dl), -0x7FFF, Ww(dl + 4) << 16))
+                    if tgt in addr_idx:
+                        break
+                    dl = tgt
+                    continue
                 decor.append((Ww(dl), struct.unpack_from(">h", p_rom, dl + 2)[0], Ww(dl + 4)))
                 dl += 6
-        for g in sorted({d[2] >> 8 for d in decor}):
+            for i, tgt in jumps:
+                pos, h, w = decor[i]
+                decor[i] = (pos, h, w | addr_idx[tgt])
+        for g in sorted({d[2] >> 8 for d in decor if d[1] != -0x7FFF}):
             sets[f"D{g}"] = (f"decor graphic {g:#04x}",
                              [frame_tiles(p_rom, g, f, pal_of) for f in range(rom_frame_count(p_rom, g))],
                              (0, 0))
@@ -2033,10 +2072,11 @@ def main_render():
                 body += struct.pack(">h", 0x7FFF)
             set_data[name] = table + body
 
-        wv_data = bytearray()
-        for tick, u0, v0, kind, param, wf, ang, typ, pos16, pad in waves:
-            wv_data += struct.pack(">HhhHHHHH", tick, u0, v0, kind, param, wf, ang, pad)
-        wv_data += struct.pack(">H", 0x7FFF)
+        def wave_bytes(ws):
+            return (b"".join(struct.pack(">HhhHHHHH", tick, u0, v0, kind, param, wf, ang, pad)
+                             for tick, u0, v0, kind, param, wf, ang, typ, pos16, pad in ws)
+                    + struct.pack(">H", 0x7FFF))
+        wv_data = wave_bytes(waves)
 
         # --- the file: fixed parts, then the rest ---
         blob = bytearray(STG_HDR_SIZE)
@@ -2073,8 +2113,13 @@ def main_render():
         for k in range(len(parts)):
             kset[k] = put(set_data[f"K{k}"])
         hdr["WAVES"] = put(wv_data, 4)
+        # B lists of a stage with sections: offsets from the buffer per section
+        sw_offs = [put(wave_bytes(sw), 4) for sw in sec_waves]
+        hdr["SECW"] = put(struct.pack(f">{len(sw_offs)}I", *sw_offs), 4) if sw_offs else 0
+        hdr["NSECW"] = len(sw_offs)
         dset = {name: put(set_data[name]) for name in set_data if name.startswith("D")}
         hdr["DECOR"] = put(b"".join(struct.pack(">HhIH", pos, h, dset[f"D{gf >> 8}"], (gf & 0xFF) - 1)
+                                    if h != -0x7FFF else struct.pack(">HhIH", pos, h, gf, 0)
                                     for pos, h, gf in decor) + struct.pack(">H", 0x7FFF), 4)
         hdr["NDECOR"] = len(decor)
         # shot sets per shot type (offsets from the buffer, 0: ESHOT)
@@ -2130,17 +2175,24 @@ def main_render():
             if Ww(a) < 0x7FFF:
                 cps.append(Ww(a))
             a += 2
-        _, secs, recs = vp_waves.stage_records(p_rom, stage)
-        starts = [min(r["pos"] for r in recs if r["section"] == k) for k in range(len(secs))
-                  if any(r["section"] == k for r in recs)]
         rs = bytearray()
-        for k, pos in enumerate([SCROLL_START] + cps):
-            fw = next((i for i, w in enumerate(waves)
-                       if w[8] >= 16 * starts[min(k, len(starts) - 1)]), len(waves))
+        if dual is None:
+            _, secs, recs = vp_waves.stage_records(p_rom, stage)
+            starts = [min(r["pos"] for r in recs if r["section"] == k) for k in range(len(secs))
+                      if any(r["section"] == k for r in recs)]
+            points = [SCROLL_START] + cps
+        else:                           # restart k = counted objects destroyed ($638E:
+            points = [SCROLL_START] + [cps[min(k, len(cps) - 1)] for k in range(len(dual) - 1)]
+        for k, pos in enumerate(points):    #  checkpoint k - 1; the A list from its start)
+            if dual is None:
+                fw = next((i for i, w in enumerate(waves)
+                           if w[8] >= 16 * starts[min(k, len(starts) - 1)]), len(waves))
+            else:
+                fw = 0
             tick = max(0, round((pos - SCROLL_START) / SCROLL_SPEED / NG_HZ * 50))
             rs += struct.pack(">HHH", pos, tick, fw)
         tabs["restart_table"] = rs
-        hdr["NRESTARTS"] = len(cps) + 1
+        hdr["NRESTARTS"] = len(points)
         # $FF gates ($E24A): fan kind, fan offset dv du, wall +$2A lo hi (world u
         # where its posts are shown), +$34 (limit of the wall world u, its sign
         # gives the side); wall posts (frame 0 of the compound): x.w y.w (px) frame.w

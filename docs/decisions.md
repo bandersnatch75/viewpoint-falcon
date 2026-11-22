@@ -304,3 +304,15 @@ repeated in `CLAUDE.md` (Architecture decisions).
 - Enemy shots carry the set of their type (`E_LINK`, per-stage table `SH_SHOTS`, sets
   `S<gid>` for the types listed in `SHOT_TYPES`, measured in MAME); kind 8 (attached:
   flame throwers) is ported (`att_frame`); objects get a spawn serial (`E_SERIAL`).
+
+## 2026-11-22: stage 5: sections, the boss can be hurt
+
+- Stages with several counted objects get the original's two lists: the A list in the
+  main wave table, one B table per section (`SH_SECW`, ticks from the section's start,
+  `section_next` on each counted object destroyed or removed); the restart point is the
+  section. Area 5's palette animations are not ported (the lava keeps its first colours).
+- Hit boxes: the list marker of `$18200` (graphics $12, $39) and the hit test toggle for
+  every object: before, the stage 1 boss could not be hurt (its armour stopped every shot,
+  its body was never tested). With the still ship firing it now loses hit points, more
+  slowly than in MAME (the early phase, where the boss is closer, differs).
+- `STILLFIRE` presses fire on 4 original frames / off 4, as the MAME scripts.

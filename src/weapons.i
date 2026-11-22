@@ -979,15 +979,15 @@ obj_hit:
 	beq.s	.quick
 	tst.w	E_SUB(a0)
 	bne.s	.quick
-	movem.l	d0/a1/a3,-(sp)		; (quick exits first: no box, other frame)
-	bsr	obj_boxes
-	beq.s	.q2
+	movem.l	d0/a1/a3,-(sp)		; (quick exits first: other frame, no box)
 	move.b	KT_STATE(a2),d0
 	cmp.b	#5,d0			; fans and capsules: $B73E every frame
-	beq.s	.every
+	beq.s	.box
 	cmp.b	#7,d0
-	beq.s	.every
-	bchg	#0,hit_toggle
+	beq.s	.box
+	bchg	#0,hit_toggle		; ($CDF6: every object toggles, boxes or not)
+	beq.s	.q2
+.box:	bsr	obj_boxes
 	bne.s	.every
 .q2:	movem.l	(sp)+,d0/a1/a3
 .quick:	rts

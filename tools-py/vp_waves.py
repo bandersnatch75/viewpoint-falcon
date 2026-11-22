@@ -33,7 +33,50 @@ def s16(v):
     return v - 0x10000 if v & 0x8000 else v
 
 
+def read_list(p, a, section, lst):
+    """Records from a until pos $FFFF."""
+    w = lambda x: struct.unpack_from(">H", p, x)[0]
+    l = lambda x: struct.unpack_from(">I", p, x)[0]
+    recs = []
+    while a and w(a) != 0xFFFF:
+        pos, flags, u, v = w(a), w(a + 2), s16(w(a + 4)), s16(w(a + 6))
+        param, typ = p[a + 8], p[a + 9]
+        script = None
+        size = 10
+        if typ == 0xFF:
+            script = l(a + 10)
+            size = 14
+        recs.append(dict(addr=a, section=section, list=lst, pos=pos, flags=flags, u=u, v=v,
+                         param=param, type=typ, script=script))
+        a += size
+    return recs
+
+
+def dual_lists(p, stage):
+    """Stages with several counted objects ($CB2A > 1: a6+$21 set, $CB6C): per
+    section a pair of lists ($DEAA): A, positions compared with a6+$A12, B,
+    positions relative to a6+$5B3A (a6+$A12 when the section began); each counted
+    object destroyed starts the next section's B list ($CF62 -> $DF10).  Returns
+    [(A records, B records)] per section, or None for a single list stage."""
+    if p[0xCB2A + stage] == 1:
+        return None
+    w = lambda x: struct.unpack_from(">H", p, x)[0]
+    l = lambda x: struct.unpack_from(">I", p, x)[0]
+    base = l(l(0x20004) + stage * 4)
+    out = []
+    for i in range(w(base) - 1):    # sections 0..count-2 ($DF10), a pair each
+        a = base + 2 + 4 * i
+        la = a + w(a) if w(a) else 0
+        lb = a + 2 + w(a + 2) if w(a + 2) else 0
+        out.append((read_list(p, la, i, "A"), read_list(p, lb, i, "B")))
+    return out
+
+
 def stage_records(p, stage):
+    dual = dual_lists(p, stage)
+    if dual is not None:            # (all the records: types, gates, capsules)
+        recs = [r for a, b in dual for r in a + b]
+        return None, list(range(len(dual))), recs
     w = lambda a: struct.unpack_from(">H", p, a)[0]
     l = lambda a: struct.unpack_from(">I", p, a)[0]
     stage_tab = l(0x20004)

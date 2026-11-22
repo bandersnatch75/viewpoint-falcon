@@ -491,6 +491,23 @@ Decoded in `docs/intro.md`. In short:
   its speed (definition +2 + difficulty) until v <= -$200. Shot types with a graphic of
   their own seen per stage: 1: 5 ($46), 2: 3 ($46), 3: 10 ($46), 4: 11 ($5D), 15 and 16
   ($66), 17 (kind $C, $E7).
+- Hit boxes ($18200, `$B6C0`): a long per graphic: 0 none; positive: one box (v half
+  << 16 | u half); negative: a pointer, either to a per-frame table (first word 0: longs
+  per frame, each a box or a pointer to count.w + boxes) or to one list for every frame:
+  a marker word ($FFFF), then count.w and the boxes (`$B6EC` skips the marker). The
+  generator read the marker as the count: the armour of the stage 1/5 boss (graphic $12)
+  got huge boxes that stopped every shot, the boss could not be hurt.
+- The hit test toggle (`$CDF6`, a6+$5AAE bit 0) flips for every object that reaches the
+  test, with boxes or not: one test in two per object, the phase depending on the objects
+  before it (the port flipped it only for objects with boxes: the boss body was never
+  tested).
+- Stages with several counted objects (stage 5: 5 bosses, `$CB2A`): two wave lists
+  (a6+$21, `$DEAA`): A in absolute positions, B per section in positions from the
+  section's start (a6+$5B3A); each counted object destroyed starts the next B list
+  (`$CF62` -> `$DF10`); the restart point is the number destroyed (`$638E`: checkpoint
+  n - 1). Area 5: palette commands $8002/$8003 start palette animations (`$20B6`, table
+  $7A004: not ported); its decor list loops ($8001 at pos 5120 back to 4096: a6+$A20 -=
+  1024, the floor loop).
 - Display lists: a6+$1D8 (and a6+$1DC, chosen by a6+$2E6 at insertion, `$605A`, drawn
   after it with higher sprite numbers) are linked lists (+$E next, +$12 previous) kept
   sorted by +8 (screen height), descending: insertion `$5CC4`, re-sort each frame `$5F46`.

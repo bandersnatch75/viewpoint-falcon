@@ -295,7 +295,10 @@ death_start:
 	addq.w	#1,d0
 	addq.l	#6,a0
 	dbra	d2,.c
-.cd:	move.w	d0,rs_point
+.cd:	tst.w	stg_nsecw		; (sections: the restart point is the section,
+	beq.s	.cs			;  $638E)
+	move.w	sec_index,d0
+.cs:	move.w	d0,rs_point
 	movem.l	(sp)+,d0-d2/a0
 	rts
 
