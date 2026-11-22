@@ -316,3 +316,18 @@ repeated in `CLAUDE.md` (Architecture decisions).
   its body was never tested). With the still ship firing it now loses hit points, more
   slowly than in MAME (the early phase, where the boss is closer, differs).
 - `STILLFIRE` presses fire on 4 original frames / off 4, as the MAME scripts.
+
+## 2026-11-22: stage 6: a half speed back layer, the front layer masked
+
+- Area 6 has two full layers: the back one at half speed (mode 8: x = pos / 2, row =
+  92 - a6+$A1E / 2, checked in MAME's VRAM) and the front one at the normal speed. The
+  back layer is the floor (ring buffers, `floor_half`); the front layer is built the
+  same way in its own 16 pre-shifted ring buffers with a mask word per group
+  (`front_cell`, `layer_init`/`layer_update` shared with the floor, 3 cells a tick) and
+  copied over the floor each frame group by group: empty groups skipped, opaque ones
+  copied, the others masked (`draw_front`). The objects, decor and front layer follow the
+  normal speed view (`cam_view`).
+- Cost: 28 ms per drawn image at the start of stage 6 (stage 1: ~21 ms); drawing the
+  front cells as shifted masked tiles each frame (the first version, as the launch base)
+  took 50 ms. Memory: 3 MB more for the front buffers (allocated in every case for now).
+- Colour 0 is the Neo Geo backdrop, black (it was navy; only stage 6 shows it).

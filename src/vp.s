@@ -132,6 +132,20 @@ FLOOR_SHIFT	equ	FLOOR_LINE*256	; one pre-shifted ring buffer (256 lines)
 FLOOR_TILE	equ	16*VP_NPLANES*2	; bytes per floor tile (planes only)
 FLOOR_BUDGET	equ	3		; floor cells built per tick while scrolling
 FLOOR_ABUDGET	equ	32		; animated cells built again per image
+FRONT_GROUP	equ	14		; front layer ring group: planes 0-5, mask
+FRONT_LINE	equ	52*FRONT_GROUP
+FRONT_SHIFT	equ	FRONT_LINE*256
+FRONT_BUDGET	equ	3		; front cells built per tick
+LC_CLO		equ	0		; layer context (layer_init, layer_update):
+LC_CHI		equ	2		;  built cells clo..chi x rlo..rhi, the job,
+LC_RLO		equ	4		;  the view and cell routines
+LC_RHI		equ	6
+LC_JOB		equ	8
+LC_JC		equ	10
+LC_JR		equ	12
+LC_JEND		equ	14
+LC_VIEW		equ	16
+LC_CELL		equ	20
 PLAY_H		equ	184		; lines 0-183: game; 184-199: opaque HUD band
 HUD_ROW1	equ	PLAY_H		; HUD rows (fix map rows 26, 27), columns of 8 px
 HUD_ROW2	equ	PLAY_H+8
@@ -208,6 +222,14 @@ main:
 	tst.l	d0
 	beq	.memory
 	move.l	d0,floor_buf
+	move.w	#3,-(sp)		; 16 pre-shifted front layer ring buffers
+	move.l	#FRONT_SHIFT*16,-(sp)	;  (area 6)
+	move.w	#$44,-(sp)
+	trap	#1
+	addq.l	#8,sp
+	tst.l	d0
+	beq	.memory
+	move.l	d0,front_buf
 	endc
 
 	lea	name_dat,a0		; the common data, after the stage area
@@ -647,10 +669,14 @@ logic:
 	add.w	d2,PO_U(a1)
 .latn:	lea	PO_ENTRY(a1),a1
 	dbra	d3,.latw
-.nolat:	bsr	floor_view
+.nolat:	bsr	cam_view
 	move.l	d3,cam_fy16
 	move.l	d2,cam_fx16
 	bsr	floor_update
+	tst.l	front_ptr
+	beq.s	.nfu
+	bsr	front_update
+.nfu:
 	move.w	ng_frames,d0
 	bsr	floor_animate
 	move.l	(sp)+,d0		; (d0: controls, still needed by the fire button)
@@ -983,6 +1009,10 @@ draw:
 
 	move.l	buffer,a5		; tile bank for the sprite passes
 	add.l	#VP_BANK,a5
+	tst.l	front_ptr		; Pass 1b: the front layer (area 6)
+	beq.s	.nofr
+	bsr	draw_front
+.nofr:
 
 	; Pass 2: draw the ship (roll frame), flashing while invulnerable;
 	; flying in: blinking, with its shadow
@@ -1895,6 +1925,11 @@ stage_floor:
 	move.l	d0,floor_amask_ptr
 	move.w	SH_FLOOR_ASTEP+2(a0),floor_astep
 	move.w	SH_FLOOR_APM+2(a0),floor_apm
+	move.w	SH_FLOOR_HALF+2(a0),floor_half	; (a half speed back layer:
+	move.l	SH_FRONT(a0),d0			;  the front layer drawn over it)
+	beq.s	.nfr
+	add.l	a0,d0
+.nfr:	move.l	d0,front_ptr
 	ifd	NOFANIM			; (test: no tile animation)
 	clr.w	floor_astep
 	endc
@@ -2101,10 +2136,166 @@ stage_restart:
 	clr.w	ce8
 	clr.w	lat16
 	clr.w	lat_tick
-	bsr	floor_view
+	bsr	cam_view
 	move.l	d3,cam_fy16
 	move.l	d2,cam_fx16
-	bra	floor_init
+	bsr	floor_init
+	tst.l	front_ptr
+	beq.s	.nfi
+	bsr	front_init
+.nfi:	rts
+
+; cam_view: floor_view at the normal speed (the objects, the decor and the
+; front layer follow it; a half speed back layer does not).
+cam_view:
+	move.w	floor_half,-(sp)
+	clr.w	floor_half
+	bsr	floor_view
+	move.w	(sp)+,floor_half
+	rts
+
+; draw_front: the front layer of a stage with a half speed floor (area 6) over
+; the floor on the screen a6: from its ring buffer of the current fine shift
+; (the objects' view: cam_fx16, cam_fy16), each group masked: empty ones
+; skipped, opaque ones copied.  Preserves d6, a5, a6.
+draw_front:
+	movem.l	d6/a5,-(sp)
+	move.l	cam_fx16,d0		; image x on column 0
+	asr.l	#4,d0
+	move.w	d0,d2			; buffer of the fine shift
+	and.w	#15,d2
+	mulu.w	#FRONT_LINE,d2
+	lsl.l	#8,d2
+	move.l	front_buf,a2
+	add.l	d2,a2
+	asr.w	#4,d0			; first ring group
+	and.w	#31,d0
+	mulu.w	#FRONT_GROUP,d0
+	add.w	d0,a2
+	move.l	cam_fy16,d6		; ring line of screen line 0
+	asr.l	#4,d6
+	move.l	a6,a1
+	move.w	#PLAY_H-1,d7
+.line:	move.w	d6,d0
+	and.w	#255,d0
+	mulu.w	#FRONT_LINE,d0
+	lea	(a2,d0.l),a0
+	moveq	#19,d5
+.grp:	move.w	12(a0),d0		; mask
+	beq.s	.skip
+	cmp.w	#-1,d0
+	beq.s	.copy
+	not.w	d0
+	move.w	(a1),d1
+	and.w	d0,d1
+	or.w	(a0),d1
+	move.w	d1,(a1)
+	move.w	2(a1),d1
+	and.w	d0,d1
+	or.w	2(a0),d1
+	move.w	d1,2(a1)
+	move.w	4(a1),d1
+	and.w	d0,d1
+	or.w	4(a0),d1
+	move.w	d1,4(a1)
+	move.w	6(a1),d1
+	and.w	d0,d1
+	or.w	6(a0),d1
+	move.w	d1,6(a1)
+	move.w	8(a1),d1
+	and.w	d0,d1
+	or.w	8(a0),d1
+	move.w	d1,8(a1)
+	move.w	10(a1),d1
+	and.w	d0,d1
+	or.w	10(a0),d1
+	move.w	d1,10(a1)
+	bra.s	.skip
+.copy:	move.l	(a0),(a1)
+	move.l	4(a0),4(a1)
+	move.l	8(a0),8(a1)
+.skip:	lea	FRONT_GROUP(a0),a0
+	lea	16(a1),a1
+	dbra	d5,.grp
+	addq.w	#1,d6
+	dbra	d7,.line
+	movem.l	(sp)+,d6/a5
+	rts
+
+; front_cell: build cell (column d0.w, row d1.w) of the front layer in its 16
+; shifted buffers, from the bank tiles (planes + mask) of map columns d0 and
+; d0+1 (empty: front_zero).  Preserves all registers.
+front_cell:
+	movem.l	d0-d7/a0-a6,-(sp)
+	move.w	d1,d2			; map row * 2
+	and.w	#VP_FLOOR_ROWS-1,d2
+	add.w	d2,d2
+	move.l	front_ptr,a5
+	move.l	buffer,a6
+	add.l	#VP_BANK,a6
+	move.w	d0,d3			; tile of column c
+	bsr	floor_mapcol
+	mulu.w	#VP_FLOOR_ROWS*2,d3
+	lea	(a5,d3.l),a0
+	move.w	(a0,d2.w),d4
+	lea	front_zero,a1
+	beq.s	.t1
+	subq.w	#1,d4
+	mulu.w	#VP_TILE_BYTES,d4
+	lea	(a6,d4.l),a1
+.t1:	move.w	d0,d3			; tile of column c+1
+	addq.w	#1,d3
+	bsr	floor_mapcol
+	mulu.w	#VP_FLOOR_ROWS*2,d3
+	lea	(a5,d3.l),a0
+	move.w	(a0,d2.w),d4
+	lea	front_zero,a2
+	beq.s	.t2
+	subq.w	#1,d4
+	mulu.w	#VP_TILE_BYTES,d4
+	lea	(a6,d4.l),a2
+.t2:	move.w	d0,d7			; ring group of column c (repeated at +32
+	and.w	#31,d7			;  groups when < 20)
+	move.w	d7,d3
+	mulu.w	#FRONT_GROUP,d3
+	move.l	front_buf,a4
+	add.w	d3,a4
+	move.l	#FRONT_SHIFT,a3
+	move.w	d1,d5			; first line of the cell
+	lsl.w	#4,d5
+	moveq	#15,d6
+.row:	move.w	d5,d0
+	and.w	#255,d0
+	mulu.w	#FRONT_LINE,d0
+	lea	(a4,d0.l),a6
+	moveq	#VP_NPLANES,d4		; 6 planes, then the mask
+.pl:	move.w	(a1)+,d0		; d0 = tile c << 16 | tile c+1
+	swap	d0
+	move.w	(a2)+,d0
+	move.l	a6,a0
+	moveq	#15,d3
+	cmp.w	#20,d7
+	bhs.s	.sg
+.dbl:	move.l	d0,d1
+	swap	d1
+	move.w	d1,(a0)
+	move.w	d1,32*FRONT_GROUP(a0)
+	add.l	d0,d0
+	add.l	a3,a0
+	dbra	d3,.dbl
+	bra.s	.pln
+.sg:	move.l	d0,d1
+	swap	d1
+	move.w	d1,(a0)
+	add.l	d0,d0
+	add.l	a3,a0
+	dbra	d3,.sg
+.pln:	addq.l	#2,a6
+	dbra	d4,.pl
+	addq.w	#1,d5
+	dbra	d6,.row
+	movem.l	(sp)+,d0-d7/a0-a6
+	rts
 
 ; --------------------------------------------------------------------------
 ; Floor: the stage floor image (VP_FLOOR_MAP of 16x16 cells, wrapping every 512
@@ -2648,40 +2839,81 @@ floor_cell1:
 	movem.l	(sp)+,d0-d7/a0-a6
 	rts
 
+; floor_init / floor_update: the floor layer (layer_init, layer_update with
+; the floor's context; FLOOR_BUDGET cells a tick).
 floor_init:
-	movem.l	d0-d7,-(sp)
-	bsr	floor_view
+	move.l	a4,-(sp)
+	lea	fl_clo,a4
+	move.l	#floor_view,LC_VIEW(a4)
+	move.l	#floor_cell,LC_CELL(a4)
+	bsr	layer_init
+	move.l	(sp)+,a4
+	rts
+floor_update:
+	movem.l	d3/a4,-(sp)
+	lea	fl_clo,a4
+	move.w	floor_budget,d3
+	bsr	layer_update
+	movem.l	(sp)+,d3/a4
+	rts
+
+; front_init / front_update: the front layer of area 6 (its own ring buffers
+; with a mask, at the normal speed view).
+front_init:
+	move.l	a4,-(sp)
+	lea	fr_clo,a4
+	move.l	#cam_view,LC_VIEW(a4)
+	move.l	#front_cell,LC_CELL(a4)
+	bsr	layer_init
+	move.l	(sp)+,a4
+	rts
+front_update:
+	movem.l	d3/a4,-(sp)
+	lea	fr_clo,a4
+	moveq	#FRONT_BUDGET,d3
+	bsr	layer_update
+	movem.l	(sp)+,d3/a4
+	rts
+
+layer_init:
+	movem.l	d0-d7/a0,-(sp)
+	move.l	LC_VIEW(a4),a0
+	jsr	(a0)
 	asr.l	#4,d0
 	asr.l	#4,d1
-	move.w	d0,fl_clo
+	move.w	d0,LC_CLO(a4)
 	move.w	d0,d6
 	add.w	#20,d6
-	move.w	d6,fl_chi
+	move.w	d6,LC_CHI(a4)
 	subq.w	#1,d1
-	move.w	d1,fl_rlo
+	move.w	d1,LC_RLO(a4)
 	add.w	#13,d1
-	move.w	d1,fl_rhi
-	clr.w	fl_job
-	move.w	fl_clo,d0
+	move.w	d1,LC_RHI(a4)
+	clr.w	LC_JOB(a4)
+	move.w	LC_CLO(a4),d0
 	move.w	d0,d4			; d4: column, d5: row
-.col:	move.w	fl_rlo,d5
+.col:	move.w	LC_RLO(a4),d5
 	moveq	#13,d7
 .r:	move.w	d4,d0
 	move.w	d5,d1
-	bsr	floor_cell
+	move.l	LC_CELL(a4),a0
+	jsr	(a0)
 	addq.w	#1,d5
 	dbra	d7,.r
 	addq.w	#1,d4
 	cmp.w	d6,d4
 	ble.s	.col
-	movem.l	(sp)+,d0-d7
+	movem.l	(sp)+,d0-d7/a0
 	rts
 
-; floor_update: build up to FLOOR_BUDGET cells of the next column (right or
-; left) or row (top or bottom) the view needs.
-floor_update:
-	movem.l	d0-d7,-(sp)
-	bsr	floor_view
+; layer_update: build up to d3.w cells of the next column (right or left) or
+; row (top or bottom) the view of the layer a4 needs.
+layer_update:
+	movem.l	d0-d7/a0,-(sp)
+	move.w	d3,-(sp)
+	move.l	LC_VIEW(a4),a0
+	jsr	(a0)
+	move.w	(sp)+,d3
 	asr.l	#4,d0
 	asr.l	#4,d1
 	move.w	d0,d4			; d4..d5: columns needed, d6..d7: rows
@@ -2691,99 +2923,99 @@ floor_update:
 	subq.w	#1,d6
 	move.w	d1,d7
 	add.w	#12,d7
-	move.w	floor_budget,d3
 	subq.w	#1,d3
-.cell:	tst.w	fl_job
+.cell:	tst.w	LC_JOB(a4)
 	bne	.run
-	cmp.w	fl_chi,d5		; column on the right?
+	cmp.w	LC_CHI(a4),d5		; column on the right?
 	ble.s	.left
 	bsr	.rows_fit
-	move.w	fl_chi,d0
+	move.w	LC_CHI(a4),d0
 	addq.w	#1,d0
-	move.w	d0,fl_chi
+	move.w	d0,LC_CHI(a4)
 	sub.w	#31,d0
-	cmp.w	fl_clo,d0
+	cmp.w	LC_CLO(a4),d0
 	ble.s	.cjob
-	move.w	d0,fl_clo
+	move.w	d0,LC_CLO(a4)
 	bra.s	.cjob
-.left:	cmp.w	fl_clo,d4		; column on the left?
+.left:	cmp.w	LC_CLO(a4),d4		; column on the left?
 	bge.s	.top
 	bsr	.rows_fit
-	move.w	fl_clo,d0
+	move.w	LC_CLO(a4),d0
 	subq.w	#1,d0
-	move.w	d0,fl_clo
+	move.w	d0,LC_CLO(a4)
 	add.w	#31,d0
-	cmp.w	fl_chi,d0
+	cmp.w	LC_CHI(a4),d0
 	bge.s	.cjobl
-	move.w	d0,fl_chi
-.cjobl:	move.w	fl_clo,fl_jc
+	move.w	d0,LC_CHI(a4)
+.cjobl:	move.w	LC_CLO(a4),LC_JC(a4)
 	bra.s	.cj2
-.cjob:	move.w	fl_chi,fl_jc		; column job: rows rlo..rhi
-.cj2:	move.w	fl_rlo,fl_jr
-	move.w	fl_rhi,fl_jend
-	move.w	#1,fl_job
+.cjob:	move.w	LC_CHI(a4),LC_JC(a4)		; column job: rows rlo..rhi
+.cj2:	move.w	LC_RLO(a4),LC_JR(a4)
+	move.w	LC_RHI(a4),LC_JEND(a4)
+	move.w	#1,LC_JOB(a4)
 	bra	.run
-.top:	cmp.w	fl_rlo,d6		; row at the top?
+.top:	cmp.w	LC_RLO(a4),d6		; row at the top?
 	bge.s	.bottom
 	bsr	.cols_fit
-	move.w	fl_rlo,d0
+	move.w	LC_RLO(a4),d0
 	subq.w	#1,d0
-	move.w	d0,fl_rlo
-	move.w	d0,fl_jr
+	move.w	d0,LC_RLO(a4)
+	move.w	d0,LC_JR(a4)
 	add.w	#15,d0
-	cmp.w	fl_rhi,d0
+	cmp.w	LC_RHI(a4),d0
 	bge.s	.rjob
-	move.w	d0,fl_rhi
+	move.w	d0,LC_RHI(a4)
 	bra.s	.rjob
-.bottom:	cmp.w	fl_rhi,d7		; row at the bottom?
+.bottom:	cmp.w	LC_RHI(a4),d7		; row at the bottom?
 	ble	.done
 	bsr	.cols_fit
-	move.w	fl_rhi,d0
+	move.w	LC_RHI(a4),d0
 	addq.w	#1,d0
-	move.w	d0,fl_rhi
-	move.w	d0,fl_jr
+	move.w	d0,LC_RHI(a4)
+	move.w	d0,LC_JR(a4)
 	sub.w	#15,d0
-	cmp.w	fl_rlo,d0
+	cmp.w	LC_RLO(a4),d0
 	ble.s	.rjob
-	move.w	d0,fl_rlo
-.rjob:	move.w	fl_clo,fl_jc		; row job: columns clo..chi
-	move.w	fl_chi,fl_jend
-	move.w	#2,fl_job
-.run:	move.w	fl_jc,d0
-	move.w	fl_jr,d1
-	bsr	floor_cell
-	cmp.w	#1,fl_job
+	move.w	d0,LC_RLO(a4)
+.rjob:	move.w	LC_CLO(a4),LC_JC(a4)		; row job: columns clo..chi
+	move.w	LC_CHI(a4),LC_JEND(a4)
+	move.w	#2,LC_JOB(a4)
+.run:	move.w	LC_JC(a4),d0
+	move.w	LC_JR(a4),d1
+	move.l	LC_CELL(a4),a0
+	jsr	(a0)
+	cmp.w	#1,LC_JOB(a4)
 	bne.s	.rj
-	move.w	fl_jr,d0		; column job: next row
-	cmp.w	fl_jend,d0
+	move.w	LC_JR(a4),d0		; column job: next row
+	cmp.w	LC_JEND(a4),d0
 	bge.s	.jdone
-	addq.w	#1,fl_jr
+	addq.w	#1,LC_JR(a4)
 	bra.s	.next
-.rj:	move.w	fl_jc,d0		; row job: next column
-	cmp.w	fl_jend,d0
+.rj:	move.w	LC_JC(a4),d0		; row job: next column
+	cmp.w	LC_JEND(a4),d0
 	bge.s	.jdone
-	addq.w	#1,fl_jc
+	addq.w	#1,LC_JC(a4)
 	bra.s	.next
-.jdone:	clr.w	fl_job
+.jdone:	clr.w	LC_JOB(a4)
 .next:	dbra	d3,.cell
-.done:	movem.l	(sp)+,d0-d7
+.done:	movem.l	(sp)+,d0-d7/a0
 	rts
 ; keep only the rows (columns) the view needs before a column (row) job
 .rows_fit:
-	cmp.w	fl_rlo,d6
+	cmp.w	LC_RLO(a4),d6
 	ble.s	.rf1
-	move.w	d6,fl_rlo
-.rf1:	cmp.w	fl_rhi,d7
+	move.w	d6,LC_RLO(a4)
+.rf1:	cmp.w	LC_RHI(a4),d7
 	bge.s	.rf2
-	move.w	d7,fl_rhi
+	move.w	d7,LC_RHI(a4)
 .rf2:	rts
 .cols_fit:
-	cmp.w	fl_clo,d4
+	cmp.w	LC_CLO(a4),d4
 	ble.s	.cf1
-	move.w	d4,fl_clo
-.cf1:	cmp.w	fl_chi,d5
+	move.w	d4,LC_CLO(a4)
+.cf1:	cmp.w	LC_CHI(a4),d5
 	bge.s	.cf2
-	move.w	d5,fl_chi
+	move.w	d5,LC_CHI(a4)
 .cf2:	rts
 
 ; draw_floor: copy the play area from the buffer of the current shift to the
@@ -4302,7 +4534,8 @@ floor_cols:	ds.w	1		; columns, loop start, loop width - 1,
 floor_loop:	ds.w	1		; image row on line 0 (x 16)
 floor_loopm:	ds.w	1
 floor_y0_16:	ds.l	1
-floor_half:	ds.w	1		; floor layer at half speed (mode 8)
+floor_half:	ds.w	1
+front_ptr:	ds.l	1		; front layer map (0: none; area 6)		; floor layer at half speed (mode 8)
 floor_budget:	ds.w	1		; floor cells built per tick
 ti_frames:	ds.w	1		; title: frames shown (blink), countdown
 ti_count:	ds.w	1
@@ -4336,6 +4569,12 @@ fl_job:		ds.w	1		; 0 none, 1 column, 2 row being built
 fl_jc:		ds.w	1
 fl_jr:		ds.w	1
 fl_jend:	ds.w	1
+fl_view:	ds.l	1		; (LC_VIEW, LC_CELL)
+fl_cell:	ds.l	1
+fr_clo:		ds.w	8		; front layer context (as fl_clo..)
+fr_view:	ds.l	2
+front_buf:	ds.l	1		; 16 pre-shifted front ring buffers (area 6)
+front_zero:	ds.b	VP_TILE_BYTES	; an empty front tile
 pl_v:		ds.w	1		; player v, u (1/16 px, camera-relative: +$16, +$18)
 pl_u:		ds.w	1
 ce8:		ds.w	1		; camera accumulator (a6+$CE8)

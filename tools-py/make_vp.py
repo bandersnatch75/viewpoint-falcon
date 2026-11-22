@@ -53,7 +53,7 @@ TILE_H = 16
 TILES_PER_PAGE = 20 * 12  # 20 columns x 12 rows in 320x192
 SCR_W = 320
 SCR_H = 200
-BG_COLOR = (0, 8, 32)
+BG_COLOR = (0, 0, 0)                # the Neo Geo backdrop (palette $FFF: $0000)
 
 
 # -- MAME C-ROM tile decoding --------------------------------------------------
@@ -1226,7 +1226,8 @@ def area_floor(p_rom, area):
     for _ in range(1 if cfg == 0 else 2):
         mode, seg = W(q), L(q + 2)
         q += 6
-        assert mode == 4, f"area {area}: layer mode {mode} not handled"
+        assert mode == 4 or (mode == 8 and not layers and cfg), \
+            f"area {area}: layer mode {mode} not handled"    # (8: a half speed back layer)
         layers.append(seg)
     cols = []
     loop = None
@@ -1432,15 +1433,18 @@ def build_area0(p_rom, c1, c2, s1, n_planes, max_colors, hud_bg, hud_color, hud_
 
 
 # Types spawned by the scripts (opcode $2F), per stage: measured in MAME with the
-# player firing (stage 4: its boss was not killed, its later spawns are unknown)
+# player firing (stages 4, 5: their last bosses were not reached or killed, their
+# later spawns are unknown)
 SPAWNED_TYPES = {2: (0x62, 0x63, 0x3C, 0x6D), 3: (0x1A, 0x3F, 0x47, 0x45), 4: (0x4A, 0x10),
-                 5: (0x05, 0x3C, 0x6D, 0x1A, 0x47, 0x45)}     # ($63: see docs/analysis.md, path holds)
+                 5: (0x05, 0x3C, 0x6D, 0x1A, 0x47, 0x45),
+                 6: (0x3F, 0x10, 0x71, 0x5C, 0x45, 0x6F, 0x70, 0x2A, 0x65, 0x06, 0x05, 0x69, 0x1D)}     # ($63: see docs/analysis.md, path holds)
 
 
 # Enemy shot types of each stage (definition table $2000C, opcode 6 and animation
 # $F5): those with a graphic of their own, measured in MAME (shot pool a6+$4CFE,
 # +$1C written by the kind 8 spawn $EB80; kinds 4, $C, $10 seen on screen)
-SHOT_TYPES = {1: (5,), 2: (3, 4), 3: (10,), 4: (11, 15, 16, 17), 5: (4, 5)}
+SHOT_TYPES = {1: (5,), 2: (3, 4), 3: (10,), 4: (11, 15, 16, 17), 5: (4, 5),
+              6: (11, 17, 18, 21, 26)}
 
 
 def shot_graphic(p_rom, t):
@@ -1535,13 +1539,13 @@ STG_HDR = ["MAGIC", "FLOOR_TILES", "FLOOR_MAP", "FLOOR_COLS", "FLOOR_LOOP", "FLO
            "WAVES", "NWAVES", "WAVE_LAST", "NKINDS", "ITEM_BOMB", "ITEM_OPT", "BOSS_KIND",
            "NBANK", "STAGE", "AREA", "NRESTARTS", "NWALL_POSTS", "COPY", "RELOC", "NRELOC",
            "COUNTED", "FLOOR_ANIM", "FLOOR_ASTEP", "FLOOR_AMASK", "FLOOR_APM", "DECOR",
-           "NDECOR", "SHOTS", "SECW", "NSECW"]
+           "NDECOR", "SHOTS", "SECW", "NSECW", "FLOOR_HALF", "FRONT"]
 STG_HDR_SIZE = 4 * 48
 # tables copied into the program at a stage's load (src/vp.s stage_load), in this order
 STG_COPY = ["kind_table", "type_kind", "restart_table", "gate_table", "wall_posts",
             "floor_limit_list", "hud_glyphs", "overlay_glyphs"]
 SPRITE_WEIGHT = 0.5                 # sprite colours against the floor ones (palette k-means)
-STAGES = [1, 2, 3, 4, 5]                   # stages built (the others: not handled yet)
+STAGES = [1, 2, 3, 4, 5, 6]                   # stages built (the others: not handled yet)
 
 
 def main_render():
@@ -1613,6 +1617,9 @@ def main_render():
         area = stage
         print(f"--- Stage {stage} (area {area}) ---")
         floor_cols, floor_loop, floor_loopw = area_floor(p_rom, area)
+        # a half speed back layer (mode 8, area 6): the floor is that layer, the front
+        # layer (normal speed) masked cells drawn over it (FRONT map), as area 0
+        floor_half = area_layers(p_rom, area)[0][0] == 8
         floor_pals = area_palettes(p_rom, area)
         used_pals = sorted({t[1] >> 8 for col in floor_cols for cell in col for t in cell if t})
         print(f"Floor: {len(floor_cols)} columns (loop from {floor_loop}, "
@@ -2009,6 +2016,8 @@ def main_render():
             return tuple(out)
         for col in floor_cols:
             for cell in col:
+                if floor_half:
+                    cell = cell[:1]
                 if anim_speed and any(t and t[1] & 0xC for t in cell):
                     ids = tuple(floor_tile(phase_cell(cell, ph)) for ph in range(8))
                     if ids not in anim_ids:
@@ -2042,6 +2051,14 @@ def main_render():
                                       0 if isinstance(t, int) else t[2])) for x, y, t, pal in tiles]
                      for tiles in frames]
             set_lists[name] = lists
+        front_map = []                  # column-major, bank tile + 1 (0: none)
+        if floor_half:
+            for col in floor_cols:
+                for cell in col:
+                    t = cell[1] if len(cell) > 1 else None
+                    front_map.append(add_tile(t[0], pal_slot[t[1] >> 8], t[1] & 1, (t[1] >> 1) & 1) + 1
+                                     if t else 0)
+            print(f"Front layer: {sum(1 for x in front_map if x)} cells")
         n_bank = len(tile_bank_map)
         print(f"Tile bank: {n_bank} tiles ({len(tile_bank_data) // 1024} KB)")
 
@@ -2117,6 +2134,8 @@ def main_render():
         sw_offs = [put(wave_bytes(sw), 4) for sw in sec_waves]
         hdr["SECW"] = put(struct.pack(f">{len(sw_offs)}I", *sw_offs), 4) if sw_offs else 0
         hdr["NSECW"] = len(sw_offs)
+        hdr["FLOOR_HALF"] = int(floor_half)
+        hdr["FRONT"] = put(struct.pack(f">{len(front_map)}H", *front_map)) if front_map else 0
         dset = {name: put(set_data[name]) for name in set_data if name.startswith("D")}
         hdr["DECOR"] = put(b"".join(struct.pack(">HhIH", pos, h, dset[f"D{gf >> 8}"], (gf & 0xFF) - 1)
                                     if h != -0x7FFF else struct.pack(">HhIH", pos, h, gf, 0)
