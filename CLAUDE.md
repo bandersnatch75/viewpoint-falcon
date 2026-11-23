@@ -14,7 +14,8 @@ explain the choices to the owner in French.
   `make_vp.py` puts them in VP.DAT (`tab()`, `vptab.i` in the bss).
 - The player's converter: `src/conv` in C, the twin of `make_vp.py` (**any change of `make_vp.py`'s output
   goes into `conv.c` too**): `scripts/conv_test.sh` (same files to the byte, on the Mac), `scripts/conv-build.sh`
-  (INSTALL.PRG, vpconv for Mac / Windows / Linux), `scripts/conv_fat.sh` (INSTALL.PRG on a FAT16 image).
+  (INSTALL.PRG, vpconv for Mac / Windows / Linux), `scripts/conv_fat.sh` (first start of VP.PRG on a FAT16
+  image). VP.PRG runs INSTALL.PRG by itself when `DATA\VPID.DAT` is missing or of another version.
 - `scripts/run.sh [PROG.PRG]`: Hatari in a window (interactive use); `JOYPAD=1`: joypad A
   emulated on the keyboard.
 - `scripts/shot.sh [PROG.PRG] [VBL] [out.png]`: capture without a window after N VBLs (50/s), in

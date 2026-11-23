@@ -467,6 +467,10 @@ Decoded in `docs/intro.md`. In short:
   graphic 49: parts 10, 9, 8, 7, 1, 0, 5, 4, 3, 2). In list order the crab's body went
   under its leg segments (black face); reversed, the shadow of the stage 1 boss went over
   it.
+- A very large dy of a part (|dy| > $800) is not a hidden part: it only sorts it behind
+  everything (or over, when negative) in the display list, its graphic's anchor gives it back.
+  Half of the turning panels of stage 1 ($30, types $04, $08: dy 4864), the ends of the
+  platform of stage 3 ($53), a wing of the butterfly ($27, stages 3 and 5) were missing.
 - Compound parts carry their own flips (the attr word, the part node's +5: bit 0 mirror,
   bit 1 vertical): the worm of stage 3 (type $12, graphic $1E, parts $FA) has its frames
   25-48 as frames 1-24 mirrored this way; unflipped, the dark back of each segment showed

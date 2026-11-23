@@ -1147,8 +1147,8 @@ def frame_tiles(p_rom, gid, frame, pal_of, depth=0, pal_gid=None):
         for k in sorted(range(count), key=lambda k: (-sw(a + k * 8), -k)):
             dy, dx, gf = sw(a + k * 8), sw(a + k * 8 + 2), W(a + k * 8 + 4)
             attr = W(a + k * 8 + 6)     # flips of the part (its node +5, $55DE)
-            if gf & 0xFF == 0 or abs(dy) > 0x800:
-                continue                # hidden part
+            if gf & 0xFF == 0:          # (a very large dy only sorts the part behind, or in
+                continue                #  front of everything: its anchor gives it back)
             n0 = len(out)
             for x, y, t, pal in frame_tiles(p_rom, gf >> 8, (gf & 0xFF) - 1, pal_of, depth + 1):
                 if attr & 1:
@@ -1602,12 +1602,15 @@ STG_HDR = ["MAGIC", "FLOOR_TILES", "FLOOR_MAP", "FLOOR_COLS", "FLOOR_LOOP", "FLO
            "NDECOR", "SHOTS", "SECW", "NSECW", "FLOOR_HALF", "FRONT", "FLOOR_STATIC",
            "END_PLANET", "END_SHIP"]
 STG_HDR_SIZE = 4 * 48
+DATA_VERSION = 2                # to change with the contents of the data files: the players' are made again
 LZB_MARGIN = 4096               # decompression in place: bytes after the data (any compressor)
 SET_PARTS = 0x7FFE              # first word of a compound frame (instead of a command list)
 # tables copied into the program at a stage's load (src/vp.s stage_load), in this order
 STG_COPY = ["kind_table", "type_kind", "restart_table", "gate_table", "wall_posts",
             "floor_limit_list", "hud_glyphs", "overlay_glyphs"]
 END_STAGE = 8                       # the ending ($3EE2): stage and area 8
+KMEANS_TRIES = {1: 100, 3: 100, 5: 100}     # palette: starts tried per stage (the others: one, seen to be
+                                            # better there)
 SPRITE_WEIGHT = 0.5                 # sprite colours against the floor ones (palette k-means)
 STAGES = [1, 2, 3, 4, 5, 6, 8]                   # stages built (the others: not handled yet)
 
@@ -1845,17 +1848,22 @@ def main_render():
                                                    minlength=16)
                     return tcache[code]
                 wf, ws = np.zeros((n_slots, 16)), np.zeros((n_slots, 16))
+                wsets = []                        # the pixels per set
                 for col in floor_cols:
                     for cell in col:
                         for t in cell:
                             if t:
                                 wf[pal_slot[t[1] >> 8]] += counts(t[0])
                 for name, (_, frames, _) in sets.items():
+                    w1 = np.zeros((n_slots, 16))
                     for tiles in frames:
                         for _, _, t, key in tiles:
                             if key is not None:
                                 code = t if isinstance(t, int) else t[0]
-                                ws[key_to_slot[key]] += counts(code) / max(1, len(frames))
+                                w1[key_to_slot[key]] += counts(code) / max(1, len(frames))
+                    ws += w1
+                    w1[:, 0] = 0
+                    wsets.append(w1)
                 wf[:, 0] = ws[:, 0] = 0
                 if ws.sum():
                     ws *= SPRITE_WEIGHT * max(wf.sum(), 1) / ws.sum()
@@ -1867,6 +1875,11 @@ def main_render():
                     if ci:
                         wfc[idx_of[idx]] += wf[slot, ci]
                         wsc[idx_of[idx]] += ws[slot, ci]
+                wset = np.zeros((len(wsets), len(rgbs)))
+                for (slot, ci), idx in color_remap.items():
+                    if ci:
+                        for q, w1 in enumerate(wsets):
+                            wset[q, idx_of[idx]] += w1[slot, ci]
 
                 def to_lab(rgb):                  # sRGB -> CIELAB (perceived differences)
                     c = rgb / 255.0
@@ -1901,14 +1914,29 @@ def main_render():
                 k_spr = max_colors * 2 // 7
                 fsel = np.nonzero(wfc > 0)[0]
                 ssel = np.nonzero(wsc > 0)[0]
-                cents = []
-                if len(fsel):
-                    cents.append(kmeans(fsel, wfc, max_colors - min(k_spr, len(ssel))))
-                if len(ssel):
-                    cents.append(kmeans(ssel, wsc, max_colors - sum(len(c) for c in cents)))
-                cent = np.concatenate(cents)
                 wts = np.maximum(wfc + wsc, 1e-6)
-                lab = np.argmin(((X[:, None] - cent[None]) ** 2).sum(2), 1)
+                # several starts: the one with the smallest errors (perceived), the floor's
+                # and the mean of the sets', the worst sets counted again (no set of graphics
+                # loses its colours for the others)
+                P = [wfc / max(wfc.sum(), 1e-9)] + [w / w.sum() for w in wset if w.sum()]
+                best = None
+                for _ in range(KMEANS_TRIES.get(stage, 1)):
+                    cents = []
+                    if len(fsel):
+                        cents.append(kmeans(fsel, wfc, max_colors - min(k_spr, len(ssel))))
+                    if len(ssel):
+                        cents.append(kmeans(ssel, wsc, max_colors - sum(len(c) for c in cents)))
+                    cent = np.concatenate(cents)
+                    lb = np.argmin(((X[:, None] - cent[None]) ** 2).sum(2), 1)
+                    mean = np.array([np.average(X[lb == q], axis=0, weights=wts[lb == q]) if (lb == q).any()
+                                     else cent[q] for q in range(len(cent))])
+                    e = np.sqrt(((X - mean[lb]) ** 2).sum(1))
+                    es = np.array([(p * e).sum() for p in P[1:]])
+                    score = 2 * (P[0] * e).sum() + es.mean() + np.sort(es)[-max(1, len(es) // 8):].mean()
+                    if best is None or score < best[0]:
+                        best = score, lb
+                lab = best[1]
+                print(f"Palette choice: score {best[0]:.2f}")
                 used = sorted(set(lab))
                 newc = {k: i + 1 for i, k in enumerate(used)}
                 # each centre: the mean colour, in integers (weights 1-255 in each centre);
@@ -2526,6 +2554,7 @@ def main_render():
         f.write(f"VP_TABLES_SIZE\tequ\t{len(tab_blob)}\n")
         f.write(f"VP_STAGES\tequ\t{max(s for s in STAGES if s != END_STAGE)}\t\t; stages: 1..VP_STAGES\n")
         f.write(f"VP_END_STAGE\tequ\t{END_STAGE}\t\t; the ending's file (STG8.DAT)\n")
+        f.write(f"VP_DATA_VERSION\tequ\t{DATA_VERSION}\t\t; contents of the data files (part of VP_ID)\n")
         f.write("; stage file header (longs, offsets from the buffer)\n")
         for i, name in enumerate(STG_HDR):
             f.write(f"SH_{name}\tequ\t{4 * i}\n")
@@ -2605,6 +2634,8 @@ def main_render():
     for s in STAGES:
         lzb(built[s][0], f"STG{s}.DAT")
     lzb(bytes(common), "VP.DAT")
+    with open(os.path.join(HD, "VPID.DAT"), "wb") as f:     # (read first by the program)
+        f.write(struct.pack(">L", vp_id))
 
     # for the converter in C: the palettes' recipes, the layout
     with open(os.path.join(DATA, "recipe.h"), "w") as f:

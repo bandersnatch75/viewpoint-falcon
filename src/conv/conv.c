@@ -278,7 +278,7 @@ static void frame_rec(u32 gid, u32 frame, int depth, s32 pal_gid)
 			dx = SW(a + k * 8 + 2);
 			gf = W(a + k * 8 + 4);
 			attr = W(a + k * 8 + 6);
-			if (!(gf & 0xFF) || dy > 0x800 || dy < -0x800)
+			if (!(gf & 0xFF))
 				continue;
 			frame_rec(gf >> 8, (gf & 0xFF) - 1, depth + 1, -1);
 			flip_from(n0, attr, dx >> 4, -(dy >> 4));
@@ -2377,4 +2377,7 @@ void conv_all(void)
 	make_common();
 	p_emit("VP.DAT", blob, blob_n);
 	p_emit_raw("SNDQ.DAT", rom_p + 0x129D4, 0x129F8 + 512 - 0x129D4);
+	blob_n = 0;				/* last: the files are all there, and for which program */
+	o32(VP_LAYOUT);
+	p_emit_raw("VPID.DAT", blob, 4);
 }

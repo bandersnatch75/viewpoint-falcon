@@ -418,3 +418,25 @@ repeated in `CLAUDE.md` (Architecture decisions).
   the loading reads more and unpacks nothing. VP.DAT last: no game before the end.
 - Time (Hatari, 16 MHz): 3 min 40 s from the zip (3 min 58 s on an IDE FAT16 image), 2 min 22 s from
   the files; memory 11 MB at most. PC: 1 s, the build's files to the byte.
+
+## 2026-11-23: one program to run
+
+- `VP.PRG` checks `DATA\VPID.DAT` (VP_ID, written last by every converter) before any video
+  change (`pre_video`, the hook of `falcon.i`): missing or of another version, it runs
+  INSTALL.PRG (Pexec, in user mode; command line G or V), checks again and goes on with the
+  game; else back to the desktop (the installer says why), or a message when INSTALL.PRG is not
+  there.
+- Checked under Hatari: first start up to the game (with the sound: the memory is all given
+  back), next starts at once, quit, no zip, no INSTALL.PRG, data of another version, and on a
+  FAT16 image (`scripts/conv_fat.sh`).
+
+## 2026-11-24: the parts sorted far away, the palettes of stages 1, 3 and 5
+
+- The parts with a very large dy were skipped (seen on the turning panels: a black half). Kept,
+  in `make_vp.py` and `conv.c`.
+- Their colours changed the palette choice of stages 1, 3 and 5 (the k-means has one random start):
+  there, the best of 100 starts (`KMEANS_TRIES`: the perceived errors of the floor and of each set of
+  graphics, the worst sets counted again). Not in the other stages, where it lost some colours
+  (the fish of stage 2, the bird of stage 6): their palettes are the same as before.
+- `DATA_VERSION` (in VP_ID): to change with the contents of the data files, so that VP.PRG makes
+  the player's again.

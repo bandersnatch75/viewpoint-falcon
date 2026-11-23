@@ -86,7 +86,7 @@ static const char *out_path(const char *name)
 void p_begin(void)
 {
 	mkdir(out_dir, 0777);
-	remove(out_path("VP.DAT"));
+	remove(out_path("VPID.DAT"));
 	printf("Data folder: %s\n", out_dir);
 }
 void w_open(const char *name)

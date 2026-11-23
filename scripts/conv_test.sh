@@ -22,6 +22,9 @@ for f in sorted(os.listdir("build/data")):
     print(f"{f}: {'identical' if ok else f'DIFFERENT: {len(a)} / {len(b)} bytes, first at {k}, {n} bytes'}")
 print("SNDQ.DAT:", "identical" if open("emu/hd/DATA/SNDQ.DAT", "rb").read()
       == open(os.path.join(sys.argv[1], "SNDQ.DAT"), "rb").read() else "DIFFERENT")
+a = open("emu/hd/DATA/VPID.DAT", "rb").read()
+bad += a != open(os.path.join(sys.argv[1], "VPID.DAT"), "rb").read()
+print("VPID.DAT:", a.hex())
 sys.exit(bad > 0)
 P
 R=$?; rm -rf "$T"; exit $R

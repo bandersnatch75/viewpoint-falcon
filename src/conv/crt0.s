@@ -17,6 +17,7 @@ __start:
 	movew	#0x4a,sp@-
 	trap	#1
 	lea	sp@(12),sp
+	movel	a5,sp@-
 	jsr	_c_main
 	clrw	sp@-
 	trap	#1

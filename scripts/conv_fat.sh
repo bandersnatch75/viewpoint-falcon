@@ -1,5 +1,5 @@
 #!/bin/bash
-# INSTALL.PRG (AUTORUN) on a real FAT16 image, through the file system of the Atari side (EmuTOS, IDE): Hatari's GEMDOS
+# VP.PRG without data, INSTALL.PRG (AUTORUN) run by it, on a real FAT16 image, through the file system of the Atari side (EmuTOS, IDE): Hatari's GEMDOS
 # drive hides path errors.  The data files it makes are compared with the build's.  FILES=1: the ROMs as files in
 # VIEWPOIN instead of the zip.  Usage: scripts/conv_fat.sh    (VBLS=n: length of the run)
 source "$(dirname "${BASH_SOURCE[0]:-$0}")/hatari-common.sh"
@@ -8,13 +8,15 @@ AUTORUN=1 scripts/conv-build.sh tos >/dev/null || exit 1
 D="$(mktemp -d)"
 hdiutil create -quiet -size "${SIZE:-80m}" -type UDTO -layout MBRSPUD -fs "MS-DOS FAT16" -volname VPFAT "$D/d.cdr" || exit 1
 M=$(hdiutil attach -nobrowse "$D/d.cdr" | tail -1 | cut -f3)
-mkdir "$M/AUTO"; cp build/conv/INSTALL.PRG "$M/AUTO/"
+mkdir "$M/AUTO"; cp build/VP.PRG "$M/AUTO/"; cp build/conv/INSTALL.PRG "$M/"
 if [ -n "$FILES" ]; then mkdir "$M/VIEWPOIN"; cp emu/mame/roms/viewpoin/* "$M/VIEWPOIN/"
 else (cd emu/mame/roms/viewpoin && zip -q "$D/VIEWPOIN.ZIP" ./*); cp "$D/VIEWPOIN.ZIP" "$M/"; fi
 hdiutil detach -quiet "$M"
+echo "screenshot $ROOT/shots/conv_fat.png" > "$D/s.ini"	# (at the end: the game)
+echo "b VBL = $(( ${VBLS:-36000} - 50 )) :trace :once :file $D/s.ini" > "$D/i.ini"
 SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy "$HATARI" --machine falcon --dsp emu --cpulevel 3 --cpuclock 16 --memsize "${MEM:-14}" \
   --monitor rgb --tos "$ROOT/emu/rom/emutos.img" --ide-master "$D/d.cdr" --gemdos-drive skip --confirm-quit off \
-  --statusbar off --sound off --fast-forward on --conout 2 --run-vbls "${VBLS:-40000}" </dev/null > "$D/log" 2>&1
+  --statusbar off --sound off --fast-forward on --conout 2 --parse "$D/i.ini" --run-vbls "${VBLS:-36000}" </dev/null > "$D/log" 2>&1
 tr '\r' '\n' < "$D/log" | LC_ALL=C sed 's/\x1b[A-Za-z]//g' | grep -a "[A-Za-z]" | grep -av "INFO\|WARN\|ERROR\|natfeat\|NF_\|unit \|hda:" | tail -16
 M=$(hdiutil attach -nobrowse "$D/d.cdr" | tail -1 | cut -f3)
 mkdir "$D/dat"; cp "$M"/DATA/*.DAT "$D/dat/"; hdiutil detach -quiet "$M"

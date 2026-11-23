@@ -14,7 +14,7 @@ typedef int s32;
 extern u8 *rom_p, *rom_s, *rom_c1, *rom_c2;
 
 /* core */
-void conv_all(void);			/* every file made from P, S, C1, C2: STGn.DAT, VP.DAT, SNDQ.DAT */
+void conv_all(void);			/* every file made from P, S, C1, C2: STGn.DAT, VP.DAT, SNDQ.DAT, VPID.DAT */
 
 /* platform */
 void *p_alloc(u32 n);			/* (fails by itself) */

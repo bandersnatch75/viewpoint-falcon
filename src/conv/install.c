@@ -1,5 +1,5 @@
 /* install.c - the converter's run, the same on every machine: the ROMs (zip or files), the sounds, then
- * the files of conv.c.  VP.DAT last (the game asks for it): an interrupted run leaves no working game. */
+ * the files of conv.c.  VPID.DAT last (the game asks for it): after an interrupted run, VP.PRG starts again. */
 #include "zip.h"
 #include "install.h"
 

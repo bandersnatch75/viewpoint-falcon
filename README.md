@@ -12,7 +12,8 @@ from it, once, on the Falcon itself (about 4 minutes) or on a PC, a Mac or Linux
 ## Install
 
 Get the archive of the release, then, on the Falcon (14 MB): copy the folder `VIEWPT`, your
-`viewpoin.zip` into it, run `INSTALL.PRG`, then `VP.PRG`. On a PC or a Mac: put `viewpoin.zip` into
+`viewpoin.zip` into it, and run `VP.PRG`: the first time it converts the ROMs, then the game
+starts. On a PC or a Mac: put `viewpoin.zip` into
 the folder `PC`, run the converter there, copy the folder `DATA` it makes next to `VP.PRG`. Controls
 and details: [readme.txt](readme.txt).
 

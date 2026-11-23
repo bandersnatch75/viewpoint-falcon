@@ -41,6 +41,8 @@ PERF_LEN	equ	500		; measure window (ticks from stage tick PERF)
 	endc
 SCR_SIZE	equ	320*200
 
+PRE_VIDEO	equ	1		; (pre_video: the first installation)
+
 	include	"falcon.i"
 	include	"ikbd.i"
 	include	"lzb.i"
@@ -188,6 +190,95 @@ KEY_COIN	equ	$06		; key "5" (as MAME): a coin
 	include	"ranking.i"		; the ranking, the name entry
 	include	"intro.i"		; title screens, launch level
 	include	"snd.i"			; sound: Z80 driver (snddrv.i), YM2610 on the DSP, requests
+
+; pre_video (falcon.i, before any video change, in text mode): the data files are there,
+; made for this program?  Else INSTALL.PRG makes them (the converter of the player's ROM
+; set), then the game starts.  -> Z = 1: quit.
+pre_video:
+	bsr	data_check
+	tst.w	d0
+	bgt.s	.ok
+	lea	install_g,a5		; its command line: G (no data), V (other version)
+	beq.s	.run
+	lea	install_v,a5
+.run:	move.l	old_ssp,-(sp)		; user mode for the program run
+	move.w	#$20,-(sp)
+	trap	#1
+	addq.l	#6,sp
+	clr.l	-(sp)			; Pexec(0, INSTALL.PRG, command line, our environment)
+	move.l	a5,-(sp)
+	pea	install_name
+	clr.w	-(sp)
+	move.w	#$4b,-(sp)
+	trap	#1
+	lea	16(sp),sp
+	move.l	d0,d7
+	clr.l	-(sp)			; supervisor again
+	move.w	#$20,-(sp)
+	trap	#1
+	addq.l	#6,sp
+	move.l	d0,old_ssp
+	tst.l	d7
+	bpl.s	.ran
+	pea	msg_noinst		; (no INSTALL.PRG: how to make the data)
+	move.w	#9,-(sp)
+	trap	#1
+	addq.l	#6,sp
+	move.w	#7,-(sp)
+	trap	#1
+	addq.l	#2,sp
+	bra.s	.no
+.ran:	bsr	data_check		; (it says by itself what went wrong)
+	tst.w	d0
+	bgt.s	.ok
+.no:	moveq	#0,d0
+	rts
+.ok:	moveq	#1,d0
+	rts
+
+; data_check: d0.w = 1 the data files are those of this program, 0 no data, -1 of another
+; version (DATA\VPID.DAT, written last: VP_ID).  Uses d0-d2/a0-a2, d6-d7.
+data_check:
+	clr.w	-(sp)			; Fopen
+	pea	id_name
+	move.w	#$3d,-(sp)
+	trap	#1
+	addq.l	#8,sp
+	tst.l	d0
+	bmi.s	.none
+	move.w	d0,d7
+	clr.l	id_read
+	pea	id_read			; Fread
+	move.l	#4,-(sp)
+	move.w	d7,-(sp)
+	move.w	#$3f,-(sp)
+	trap	#1
+	lea	12(sp),sp
+	move.w	d7,-(sp)		; Fclose
+	move.w	#$3e,-(sp)
+	trap	#1
+	addq.l	#4,sp
+	moveq	#1,d0
+	cmp.l	#VP_ID,id_read
+	beq.s	.x
+	moveq	#-1,d0
+.x:	rts
+.none:	moveq	#0,d0
+	rts
+
+	section	data
+id_name:	dc.b	"DATA",92,"VPID.DAT",0
+install_name:	dc.b	"INSTALL.PRG",0
+install_g:	dc.b	1,"G",13,0
+install_v:	dc.b	1,"V",13,0
+msg_noinst:	dc.b	27,"EThe game data (folder DATA) are missing",13,10
+		dc.b	"and INSTALL.PRG, which makes them from",13,10
+		dc.b	"your own MAME ROM set, is not here.",13,10
+		dc.b	"See README.TXT.   Press a key.",13,10,0
+	even
+	section	bss
+id_read:	ds.l	1
+	section	text
 
 main:
 	bsr	install_ikbd
@@ -4683,14 +4774,12 @@ ship_tilt_frames:	dc.b	$80+12,11,10,9,$80+6,5,4,3,$80+0
 name_dat:	dc.b	"DATA",92,"VP.DAT",0
 stg_name:	dc.b	"DATA",92,"STG1.DAT",0	; (the digit patched: + 8)
 msg_memory:	dc.b	"Not enough memory: 14 MB are needed.",13,10,0
-msg_file:	dc.b	"The game data (folder DATA) are",13,10	; (40 columns: the desktop)
-		dc.b	"missing or cannot be read.",13,10,13,10
-		dc.b	"Put your own MAME ROM set,",13,10
-		dc.b	"VIEWPOIN.ZIP, next to INSTALL.PRG",13,10
-		dc.b	"and run it (see README.TXT).",13,10,0
+msg_file:	dc.b	"The game data (folder DATA) cannot be",13,10	; (40 columns: the desktop)
+		dc.b	"read: delete them and run VP.PRG again",13,10
+		dc.b	"to make them (see README.TXT).",13,10,0
 msg_ident:	dc.b	"The game data (folder DATA) are those",13,10
-		dc.b	"of another version: run INSTALL.PRG",13,10
-		dc.b	"again (see README.TXT).",13,10,0
+		dc.b	"of another version: delete them and",13,10
+		dc.b	"run VP.PRG again (see README.TXT).",13,10,0
 	ifd	BENCH
 bench_hdr:	dc.b	"MESURE: ",0
 	endc

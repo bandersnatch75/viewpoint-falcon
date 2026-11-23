@@ -41,11 +41,12 @@ The ranking is not kept when the machine is switched off.
 On the Falcon (about 4 minutes):
 
   1. copy the folder VIEWPT to the Falcon, and your viewpoin.zip into it;
-  2. run INSTALL.PRG, press Return: it checks the ROMs and makes the folder
-     DATA;
-  3. run VP.PRG. viewpoin.zip is not needed any more.
+  2. run VP.PRG. The first time, it starts the converter (INSTALL.PRG): press
+     Return; it checks the ROMs, makes the folder DATA, then the game starts.
+     It shows its steps, the first one takes about a minute.
 
-  The files of the set also do, without the zip: next to INSTALL.PRG or in a
+  After that VP.PRG starts the game at once; viewpoin.zip is not needed any
+  more. The files of the set also do, without the zip: next to VP.PRG or in a
   folder VIEWPOIN.
 
 Or on a PC, a Mac or Linux (a few seconds; the files are compressed):
@@ -67,11 +68,11 @@ their size and CRC32, whatever their names:
   051-m1.m1   131072  8e69f29a        051-c1.c1  2097152  d624c132
                                       051-c2.c2  2097152  40d69f1e
 
-The data files go with their version of VP.PRG: with a new version, run its
-converter again (the game says so when they do not match).
+The data files go with their version of VP.PRG: with a new version, VP.PRG
+starts the converter again if it must (keep viewpoin.zip for that).
 
-  VP.PRG         the game
-  INSTALL.PRG    the converter (needed once)
+  VP.PRG         the game: the only program to run
+  INSTALL.PRG    the converter, started by VP.PRG when needed
   DATA           the data files
 
 

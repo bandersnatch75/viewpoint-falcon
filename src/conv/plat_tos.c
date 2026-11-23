@@ -216,7 +216,7 @@ int find_file(u32 r, u8 *dest)
 #define ROOM 26500000u			/* bytes of the data files */
 void p_begin(void)
 {
-	static const char *const files[] = { "VP.DAT", "STG1.DAT", "STG2.DAT", "STG3.DAT", "STG4.DAT", "STG5.DAT",
+	static const char *const files[] = { "VPID.DAT", "VP.DAT", "STG1.DAT", "STG2.DAT", "STG3.DAT", "STG4.DAT", "STG5.DAT",
 		"STG6.DAT", "STG8.DAT", "SNDV.DAT", "SNDM1.DAT", "SNDQ.DAT" };
 	u32 d[4], i;
 	void *a = p_alloc(5400000u), *b = p_alloc(6100000u);	/* (the ROMs; conv_all's buffers: fails now) */
@@ -224,7 +224,7 @@ void p_begin(void)
 	p_free(a);
 	gd_l(0x39, (long)"DATA");		/* Dcreate */
 	for (i = 0; i < sizeof files / sizeof files[0]; i++)
-		gd_l(0x41, (long)data_path(files[i]));	/* Fdelete (VP.DAT: no game until the end) */
+		gd_l(0x41, (long)data_path(files[i]));	/* Fdelete (VPID.DAT: no game until the end) */
 	if (gd_lw(0x36, (long)d, 0) == 0 && d[0] * d[2] * d[3] < ROOM && d[0] < 0x10000u)
 		p_fail("Not enough room on the disk:\r\n26 MB are needed.");
 }
@@ -239,17 +239,20 @@ static void print_num(u32 n)
 	print(q);
 }
 
-void c_main(void)
+void c_main(const u8 *basepage)
 {
 	u32 t;
-	print("\33E\33pVIEWPOINT - data converter\33q\r\n\r\n"
-	      "Makes the game's data files (folder\r\n"
+	char from = basepage[128] ? (char)basepage[129] : 0;	/* run by VP.PRG: G no data, V another version */
+	print("\33E\33pVIEWPOINT - data converter\33q\r\n\r\n");
+	if (from == 'V')
+		print("The data files are those of another\r\nversion: they must be made again.\r\n\r\n");
+	print("Makes the game's data files (folder\r\n"
 	      "DATA) from your own MAME ROM set,\r\n"
 	      "VIEWPOIN.ZIP. About 26 MB, a few\r\nminutes.\r\n\r\n"
 	      "Return: start    any other key: quit\r\n\r\n");
 #ifndef AUTORUN
 	if ((gd_0(7) & 0xFF) != 13)
-		quit(0);
+		quit(2);
 #endif
 	t = supexec_hz();
 	install("VIEWPOIN.ZIP");
@@ -258,7 +261,8 @@ void c_main(void)
 	print_num(t / 60);
 	print(" min ");
 	print_num(t % 60);
-	print(" s.\r\nYou can run VP.PRG now.\r\n\r\nPress a key.\r\n");
+	print(from ? " s.\r\n\r\nPress a key: the game starts.\r\n"
+	      : " s.\r\nYou can run VP.PRG now.\r\n\r\nPress a key.\r\n");
 #ifndef AUTORUN
 	key();
 #endif
