@@ -368,3 +368,21 @@ repeated in `CLAUDE.md` (Architecture decisions).
   entry each (draw_set, outside the list, draws them in order).
 - Explosions only have a position in pixels: key = line x 16 + 8.
 - Cost: 0 to 5 % of a picture (1 ms at most in the scenes measured).
+
+## 2026-11-23: mirrored frames, a smooth launch
+
+- `frame_tiles`: the frames flipped by their own attribute kept the anchor of the normal
+  frame (the title ship jumped by 16 px at each half turn), the flipped parts were 2 px
+  off: all mirrored around the anchor now (FLIP_OFS). 30 graphics have such frames.
+- Launch: it ran at 6-10 images/s at full speed and 25 % too long: the floor engine built
+  14 cells x 16 shifts per tick. The clouds repeat every 32 x 16 cells, the size of the
+  ring buffers: built once (`launch_fill`, 6 cells per image during the wait, hidden by the
+  base; half of them copied from the others), nothing while scrolling.
+- The base (96 tiles, 96 opaque + 39 masked pairs of neighbours): the pairs in their 16
+  shifts (435 KB in front_buf, 0.4 s at the start of the launch), copied as aligned
+  opaque cells (`draw_base`); the clouds are not drawn while it hides them all.
+- Positions shown between the last two original frames (`launch_lerp`): 16 px per frame at
+  59 Hz shown at 50 Hz made a double step one image in five.
+- Result (Hatari, 16 MHz): 50 images/s from the start of the motion (118 -> 288 images in
+  the sequence), its duration the original's. Test variant: `LAUNCHTEST`.
+

@@ -1104,6 +1104,10 @@ def build_title(p_rom, c1, c2, s1, n_planes, max_colors, hud_bg, hud_color, hud_
     return bytes(blob), offs, gi
 
 
+FLIP_OFS = -14                      # a flipped tile: x -> -14 - x, y -> -14 - y around the
+                                    # anchor ($56C0, $56DC: edge = anchor - size + 2 px)
+
+
 def flip_tile(t, h, v):
     """Tile code t (int, or (code, hflip, vflip)) flipped."""
     code, th, tv = (t, 0, 0) if isinstance(t, int) else t
@@ -1144,9 +1148,9 @@ def frame_tiles(p_rom, gid, frame, pal_of, depth=0, pal_gid=None):
             n0 = len(out)
             for x, y, t, pal in frame_tiles(p_rom, gf >> 8, (gf & 0xFF) - 1, pal_of, depth + 1):
                 if attr & 1:
-                    x = -x - 16
+                    x = FLIP_OFS - x
                 if attr & 2:
-                    y = -y - 16
+                    y = FLIP_OFS - y
                 out.append((x + (dx >> 4), y - (dy >> 4), flip_tile(t, attr & 1, attr & 2), pal))
             parts.append((dy, len(out) - n0))
         out.parts = parts
@@ -1160,11 +1164,12 @@ def frame_tiles(p_rom, gid, frame, pal_of, depth=0, pal_gid=None):
             t = W(a + 14 + i * 2)
             if t:
                 c, r = divmod(i, rows)
-                if attr & 1:            # columns in reverse order, tiles flipped
-                    c = cols - 1 - c
+                x, y = c * 16 - ax, r * 16 - ay
+                if attr & 1:            # mirrored around the anchor
+                    x = FLIP_OFS - x
                 if attr & 2:
-                    r = rows - 1 - r
-                out.append((c * 16 - ax, r * 16 - ay, flip_tile(t, attr & 1, attr & 2), pal))
+                    y = FLIP_OFS - y
+                out.append((x, y, flip_tile(t, attr & 1, attr & 2), pal))
         return out
     if kind == 8 and depth < 4:         # parts: dx, dy (up), gid:frame (1-based; gid 0:
         for k in range(W(a + 2)):       # the same graphic), flips
@@ -1172,12 +1177,16 @@ def frame_tiles(p_rom, gid, frame, pal_of, depth=0, pal_gid=None):
             dx, dy, gf, attr = sw(q) >> 4, -(sw(q + 2) >> 4), W(q + 4), W(q + 6)
             if gf & 0xFF == 0:
                 continue
+            if attr & 1:                # (the offset too, $574E)
+                dx = -dx
+            if attr & 2:
+                dy = -dy
             for x, y, t, pal in frame_tiles(p_rom, gf >> 8 or gid, (gf & 0xFF) - 1, pal_of, depth + 1,
                                             gid if pal_gid is None else pal_gid):
                 if attr & 1:
-                    x = -x - 16
+                    x = FLIP_OFS - x
                 if attr & 2:
-                    y = -y - 16
+                    y = FLIP_OFS - y
                 out.append((x + dx, y + dy, flip_tile(t, attr & 1, attr & 2), pal))
         return out
     raise ValueError(f"gid {gid:#x} frame {frame}: kind {kind}")
@@ -1431,19 +1440,51 @@ def build_area0(p_rom, c1, c2, s1, n_planes, max_colors, hud_bg, hud_color, hud_
                    for c in ((b[base + y] >> sh) & 15 for base, sh in fix_cols)]
             hud += bytes(sum(((v >> pl) & 1) << (7 - x) for x, v in enumerate(idx))
                          for pl in range(n_planes))
+    # the clouds repeat every 32 columns and 16 rows, the size of the floor rings
+    # (launch_fill: a ring built once); in it (c, r) is (c + 16, r + 8)
+    assert all(back[c][r] == back[c % 32][r % 16] == back[(c + 16) % 64][(r + 8) % 32]
+               for c in range(len(back)) for r in range(32)) and len(back) == 64
+    # the base as pairs of cells (c, c + 1), shifted at the launch (base_build): map
+    # word 0: transparent, else index + 1 of an opaque pair, $8000 + index of a masked one
+    tile_kind = [0]                     # per tile: 0 transparent, 1 opaque, 2 masked
+    for k in range(len(bkeys)):
+        ms = {struct.unpack_from(">H", bank, k * 16 * 2 * (n_planes + 1) + r * 2 * (n_planes + 1)
+                                 + 2 * n_planes)[0] for r in range(16)}
+        tile_kind.append(0 if ms == {0} else 1 if ms == {0xFFFF} else 2)
+    pairs, pmap = ({}, {}), []          # opaque, masked: (tile, tile) -> index
+    cell = lambda c, r: bmap[c * 32 + r % 32] if c < len(front) and tile_kind[bmap[c * 32 + r % 32]] else 0
+    assert len(front[0]) == 32
+    for c in range(len(front)):
+        for r in range(32):
+            a, b = cell(c, r), cell(c + 1, r)
+            if not a and not b:
+                pmap.append(0)
+            elif tile_kind[a] == tile_kind[b] == 1:
+                pmap.append(pairs[0].setdefault((a, b), len(pairs[0])) + 1)
+            else:
+                pmap.append(0x8000 | pairs[1].setdefault((a, b), len(pairs[1])))
+    pair_data = b"".join(struct.pack(">HH", *p) for k in (0, 1) for p in pairs[k])
+    def base_seen(pos):                 # the pairs on the screen at a scroll position
+        y = NG_FLOOR_Y0 + Y_CROP - (pos + 1) // 2
+        return [pmap[c * 32 + r % 32] if c < len(front) else 0 for c in range(pos // 16, pos // 16 + 20)
+                for r in range(y // 16, (y + 183) // 16 + 1)]
+    opaque = next(p for p in range(4096) if not all(0 < w < 0x8000 for w in base_seen(p))) - 1
+    base_end = next(p for p in range(4096) if not any(base_seen(p))) + 1
     blob, offs = bytearray(), {}
     parts = [("PAL", videl_palette(rgb256)), ("FMAP", struct.pack(f">{len(fmap)}H", *fmap)),
-             ("FTILES", fdata), ("BMAP", struct.pack(f">{len(bmap)}H", *bmap)), ("BANK", bank),
-             ("HUD", hud)] + [(f"S_{n}", d) for n, d in sets.items()]
+             ("FTILES", fdata), ("BMAP", struct.pack(f">{len(pmap)}H", *pmap)), ("PAIRS", pair_data),
+             ("BANK", bank), ("HUD", hud)] + [(f"S_{n}", d) for n, d in sets.items()]
     for name, part in parts:
         while len(blob) % 4:
             blob.append(0)
         offs[name] = len(blob)
         blob += part
-    info = dict(cols=len(back), loop=bloop, loopw=bloopw, bcols=len(front),
+    info = dict(cols=len(back), loop=bloop, loopw=bloopw, bcols=len(front), npairs=len(pairs[0]),
+                nmasked=len(pairs[1]), opaque=opaque, base_end=base_end,
                 frames={n: len(fl) for n, fl in spr_frames})
     print(f"Launch area: {len(colors)} colours -> {len(reps)}, back {len(back)} columns "
-          f"({len(ftiles)} tiles), base {len(front)} columns, bank {len(bkeys)} tiles, {len(blob)} bytes")
+          f"({len(ftiles)} tiles), base {len(front)} columns, {len(pairs[0])} + {len(pairs[1])} pairs "
+          f"(opaque to {opaque}, end {base_end}), bank {len(bkeys)} tiles, {len(blob)} bytes")
     return bytes(blob), offs, info
 
 
@@ -1622,7 +1663,7 @@ def main_render():
     for name, gid, frames in SPRITE_SETS:
         fl = [frame_tiles(p_rom, gid, f, pal_of) for f in frames]
         if name in FLIPPED:             # tile code (code, hflip): x mirrored around the anchor
-            fl += [[(-x - 16, y, flip_tile(t, 1, 0), pal) for x, y, t, pal in tiles] for tiles in fl]
+            fl += [[(FLIP_OFS - x, y, flip_tile(t, 1, 0), pal) for x, y, t, pal in tiles] for tiles in fl]
         compound = struct.unpack_from(">I", p_rom, struct.unpack_from(">I", p_rom, 0x40000)[0]
                                       + s8b(gid) * 4)[0] >> 24 == 4
         common_sets[name] = (f"graphic {gid:#04x}", fl,
@@ -2419,7 +2460,11 @@ def main_render():
         for nm, o in a0_offs.items():
             f.write(f"VP_A0_{nm}\tequ\t{a0_offset + o}\t\t; launch area\n")
         f.write(f"VP_A0_COLS\tequ\t{a0_info['cols']}\nVP_A0_LOOP\tequ\t{a0_info['loop']}\n"
-                f"VP_A0_LOOPW\tequ\t{a0_info['loopw']}\nVP_A0_BCOLS\tequ\t{a0_info['bcols']}\n")
+                f"VP_A0_LOOPW\tequ\t{a0_info['loopw']}\nVP_A0_BCOLS\tequ\t{a0_info['bcols']}\n"
+                f"VP_A0_NPAIRS\tequ\t{a0_info['npairs']}\t\t; base: opaque pairs, masked pairs\n"
+                f"VP_A0_NMASKED\tequ\t{a0_info['nmasked']}\n"
+                f"VP_A0_OPAQUE\tequ\t{a0_info['opaque']}\t\t; positions: the base hides all up to, gone from\n"
+                f"VP_A0_BEND\tequ\t{a0_info['base_end']}\n")
         f.write(f"VP_HUD_COLOR\tequ\t{hud_color}\t\t; HUD band: text colour (reserved entry)\n")
         f.write(f"VP_HUD_BG\tequ\t{hud_bg}\t\t; HUD band: background colour (reserved entry)\n")
         f.write(f"SET_PARTS\tequ\t{SET_PARTS}\t\t; first word of a compound frame: count.w, then\n"

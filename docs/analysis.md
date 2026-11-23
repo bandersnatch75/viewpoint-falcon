@@ -471,6 +471,11 @@ Decoded in `docs/intro.md`. In short:
   bit 1 vertical): the worm of stage 3 (type $12, graphic $1E, parts $FA) has its frames
   25-48 as frames 1-24 mirrored this way; unflipped, the dark back of each segment showed
   (black blocks).
+- Flips (frame word 4 or object +5, exclusive or): a flipped frame is mirrored around its
+  anchor (`$56C0`, `$56DC`): left edge = anchor - width + 2 px (normal: anchor_x to the
+  left), the same for the top; so a tile at x goes to -14 - x. In a kind 8 frame the offset
+  of a flipped part is negated too (`$574E`). Checked to the pixel in MAME: the title ship
+  ($20), the bomb W ($58: shown one frame in two).
 - Kind 8 frames (`$5724`) draw their parts in the palettes of the object's graphic (+4 is
   kept, only the flips change), whatever the part's graphic.
 - Decor objects (`$6B6E`, `$6C26`, area descriptor +2): pos.w (image x), height.w,

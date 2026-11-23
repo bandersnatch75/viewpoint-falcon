@@ -114,7 +114,8 @@ Animation `$475A` (stepper `$5AC0`, called by `$4740`; a new frame goes to +3): 
 `0004 nnnn`, nn = 3..$26, then `$F100 $FF6E` (jump back to `$475A`). Expanded: frame field
 3,3,3,3,4,4,4,4,...,38,38,38,38, loop: **graphic frames 2..37 (field - 1), 4 frames each,
 144-frame turn, endless**. Frames 2 and 20 are kind 8 (made of other frames), the others
-kind 4 (frames 21-37 have attr bit 0 = h flip; likely mirrors of 19-3, unsure). Frames 0-1 of gid $20 are not used.
+kind 4 (frames 21-37 have attr bit 0 = h flip: mirrored around the anchor, checked on MAME
+snapshots for frames 2-37). Frames 0-1 of gid $20 are not used.
 
 In MAME the field is 3 on the first displayed frame (start screen 321, attract 1333).
 

@@ -303,10 +303,14 @@ main:
 	ifd	CONTTEST
 	move.w	#1,credits
 	endc
+	ifd	LAUNCHTEST		; (test: the launch at once)
+	bsr	launch_begin
+	else
 	ifd	SKIP_TITLE		; (test variants: the game at once)
 	bsr	new_game		; (READY, the ship flies in)
 	else
 	bsr	title_begin
+	endc
 	endc
 	ifd	BENCH			; (bench: the game picture at once)
 	sf	blackout
@@ -4753,7 +4757,6 @@ l_vel:		ds.w	1
 l_speed:	ds.l	1
 l_endset:	ds.b	1
 	even
-base_cmds:	ds.b	21*13*6+2	; launch: base cells to draw (x y tile, $7FFF)
 floor_tiles_ptr:	ds.l	1
 floor_anim_ptr:	ds.l	1		; animated cells: 8 tile words each (phases)
 floor_astep:	ds.w	1		; original frames per phase (0: none)

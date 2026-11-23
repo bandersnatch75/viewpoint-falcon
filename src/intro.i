@@ -43,7 +43,8 @@ L_FADE		equ	$12
 L_SPEED_STEP	equ	$2000		; scroll speed (16.16 px per frame)
 L_SPEED_MAX	equ	$100000
 L_BLACK		equ	58		; black frames before READY (MAME 1761-1819)
-L_BUDGET	equ	16		; floor cells built per tick (fast scroll)
+L_FILL		equ	256		; cloud cells built, then copied (launch_fill)
+L_FILL_STEP	equ	6		; per image
 
 ; title_begin: the attract title (after a game over, at the start)
 title_begin:
@@ -169,10 +170,6 @@ intro_flow:
 	cmp.w	#GS_LAUNCH,game_state
 	bne.s	.out
 .lin:	dbra	d6,.lf
-	bsr	floor_view
-	move.l	d3,cam_fy16
-	move.l	d2,cam_fx16
-	bsr	floor_update
 	bra.s	.out
 .lend:	add.w	d7,gf_timer		; --- black, then stage 1 ---
 	cmp.w	#L_BLACK,gf_timer
@@ -204,15 +201,13 @@ launch_begin:
 	move.w	#VP_A0_LOOP,floor_loop
 	move.w	#VP_A0_LOOPW-1,floor_loopm
 	move.w	#1,floor_half
-	move.w	#L_BUDGET,floor_budget
+	clr.w	l_fill
+	bsr	base_build
 	move.l	#8,cam16		; scroll position 0.5 ($63C4)
 	clr.w	ce8
 	clr.w	lat16
 	clr.w	lat_tick
-	bsr	floor_view
-	move.l	d3,cam_fy16
-	move.l	d2,cam_fx16
-	bsr	floor_init
+	move.l	cam16,l_pcam
 	move.l	buffer,a0
 	add.l	#VP_A0_PAL,a0
 	move.l	a0,pal_base
@@ -246,6 +241,7 @@ launch_begin:
 	move.b	#1,PO_SPEED(a0)
 	lea	l_trail,a0
 	bsr	po_clear
+	bsr	launch_prev
 	move.w	#$28,l_state
 	move.w	#L_TIMER0,l_timer
 	clr.l	l_speed
@@ -269,9 +265,19 @@ area1_set:
 	movem.l	(sp)+,d0/a0
 	rts
 
+; launch_prev: the positions before a frame of the launch: the images show a point
+; between them and the next ones (launch_lerp).
+launch_prev:
+	move.l	cam16,l_pcam
+	move.w	l_ship+PO_V,l_pv
+	move.w	l_sled+PO_V,l_pv+2
+	move.w	l_trail+PO_V,l_pv+4
+	rts
+
 ; launch_frame: one original frame of the launch ($918E, $91EA, $92EE, $936C)
 launch_frame:
 	movem.l	d0-d3/a0-a1,-(sp)
+	bsr	launch_prev
 	move.l	l_speed,d0		; scroll (16.16 px per frame -> 1/16 px)
 	asr.l	#8,d0
 	asr.l	#4,d0
@@ -379,7 +385,10 @@ launch_frame:
 	lea	l_trail,a0
 	bsr	anim_step
 	sub.w	#L_TRAIL_DV,d1
-	move.w	d1,PO_V(a0)
+	tst.w	l_pv+4			; (its first frame: no motion to show)
+	bne.s	.s30p
+	move.w	d1,l_pv+4
+.s30p:	move.w	d1,PO_V(a0)
 	move.w	d2,PO_U(a0)
 	bra.s	.out
 .s34:	move.w	l_timer,d1		; fade, then the end
@@ -518,60 +527,174 @@ ti_text:
 .out:	movem.l	(sp)+,d0-d1/a2
 	rts
 
+; base_build: the pairs of base cells in their 16 shifts, in front_buf (free here:
+; area 6 only): opaque ones (16 lines of 12 bytes), then masked ones (14 bytes: +
+; mask); shift after shift.
+BP_STRIDE	equ	VP_A0_NPAIRS*192	; a shift of the opaque pairs, of the masked
+BM_STRIDE	equ	VP_A0_NMASKED*VP_TILE_BYTES
+
+base_build:
+	movem.l	d0-d7/a0-a6,-(sp)
+	move.l	buffer,a5
+	add.l	#VP_A0_PAIRS,a5
+	move.l	front_buf,a4
+	move.l	#BP_STRIDE,a3
+	move.w	#VP_A0_NPAIRS-1,d7
+	moveq	#VP_NPLANES-1,d6
+	bsr.s	.pairs
+	move.l	front_buf,a4
+	add.l	#BP_STRIDE*16,a4
+	move.l	#BM_STRIDE,a3
+	move.w	#VP_A0_NMASKED-1,d7
+	moveq	#VP_NPLANES,d6		; (and the mask)
+	bsr.s	.pairs
+	movem.l	(sp)+,d0-d7/a0-a6
+	rts
+.pairs:	move.w	(a5)+,d0		; d7 + 1 pairs, d6 + 1 words per line
+	bsr	.tile
+	move.l	a0,a1
+	move.w	(a5)+,d0
+	bsr	.tile
+	move.l	a0,a2
+	moveq	#15,d5
+.row:	move.w	d6,d4
+.w:	move.w	(a1)+,d0		; d0 = left << 16 | right
+	swap	d0
+	move.w	(a2)+,d0
+	move.l	a4,a0
+	rept	16
+	move.l	d0,d1
+	swap	d1
+	move.w	d1,(a0)
+	add.l	a3,a0
+	add.l	d0,d0
+	endr
+	addq.l	#2,a4
+	dbra	d4,.w
+	cmp.w	#VP_NPLANES,d6
+	beq.s	.m
+	addq.l	#2,a1
+	addq.l	#2,a2
+.m:	dbra	d5,.row
+	dbra	d7,.pairs
+	rts
+.tile:	subq.w	#1,d0			; a0 = tile d0 - 1, or nothing
+	bpl.s	.t
+	lea	base_none,a0
+	rts
+.t:	mulu.w	#VP_TILE_BYTES,d0
+	move.l	buffer,a0
+	add.l	#VP_A0_BANK,a0
+	add.l	d0,a0
+	rts
+
+; launch_fill: d7.w + 1 more cells of the clouds' floor rings: they repeat like the
+; rings (32 x 16 cells), and half of them are the others 16 columns and 8 rows
+; further.  Built while the base hides them.
+launch_fill:
+	movem.l	d0-d7/a0-a3,-(sp)
+.c:	move.w	l_fill,d0
+	cmp.w	#L_FILL,d0
+	bhs	.out
+	addq.w	#1,l_fill
+	move.w	d0,d1			; column 0-31, row 0-7
+	lsr.w	#5,d1
+	and.w	#31,d0
+	bsr	floor_cell
+	move.w	d0,d2			; a0: its lines in the shift 0
+	mulu.w	#FLOOR_GROUP,d2
+	move.l	floor_buf,a0
+	add.l	d2,a0
+	move.w	d1,d3
+	mulu.w	#FLOOR_LINE*16,d3
+	add.l	d3,a0
+	move.w	d0,d2			; a1: column + 16, row + 8
+	add.w	#16,d2
+	and.w	#31,d2
+	move.w	d2,d4
+	mulu.w	#FLOOR_GROUP,d2
+	move.l	floor_buf,a1
+	add.l	d2,a1
+	add.l	d3,a1
+	add.l	#FLOOR_LINE*128,a1
+	move.w	d7,-(sp)
+	moveq	#15,d7
+.sh:	move.l	a0,a2
+	move.l	a1,a3
+	moveq	#15,d6
+	cmp.w	#20,d4			; (repeated at + 32 groups when < 20)
+	blo.s	.l2
+.l1:	movem.l	(a2),d1-d3
+	movem.l	d1-d3,(a3)
+	lea	FLOOR_LINE(a2),a2
+	lea	FLOOR_LINE(a3),a3
+	dbra	d6,.l1
+	bra.s	.shn
+.l2:	movem.l	(a2),d1-d3
+	movem.l	d1-d3,(a3)
+	movem.l	d1-d3,32*FLOOR_GROUP(a3)
+	lea	FLOOR_LINE(a2),a2
+	lea	FLOOR_LINE(a3),a3
+	dbra	d6,.l2
+.shn:	add.l	#FLOOR_SHIFT,a0
+	add.l	#FLOOR_SHIFT,a1
+	dbra	d7,.sh
+	move.w	(sp)+,d7
+	dbra	d7,.c
+.out:	movem.l	(sp)+,d0-d7/a0-a3
+	rts
+
+; launch_lerp: the positions of this image: between the last two original frames
+; (the scroll reaches 16 px per frame, 59 frames for 50 images a second: one frame
+; in five would be a double step).  Uses d0-d2/a0.
+launch_lerp:
+	move.l	ng_acc,d2		; d2: 0-255, from the one before to the last
+	lsl.l	#8,d2
+	divu.w	#50000,d2
+	and.l	#$FFFF,d2
+	move.l	cam16,d0
+	sub.l	l_pcam,d0
+	muls.w	d2,d0
+	asr.l	#8,d0
+	add.l	l_pcam,d0
+	move.l	d0,cam16
+	lea	l_ship,a0
+	move.w	l_pv,d0
+	bsr.s	.v
+	lea	l_sled,a0
+	move.w	l_pv+2,d0
+	bsr.s	.v
+	lea	l_trail,a0
+	move.w	l_pv+4,d0
+.v:	move.w	PO_V(a0),d1
+	sub.w	d0,d1
+	muls.w	d2,d1
+	asr.l	#8,d1
+	add.w	d0,d1
+	move.w	d1,PO_V(a0)
+	rts
+
 ; draw_launch: area 0 on the screen a6: clouds (floor engine, half speed), the
-; base (front layer, normal speed: masked cells), the trail, the ship, the sled
+; base (front layer, normal speed), the trail, the ship, the sled
 draw_launch:
 	movem.l	d0-d7/a0-a5,-(sp)
+	move.l	cam16,-(sp)
+	move.w	l_ship+PO_V,-(sp)
+	move.w	l_sled+PO_V,-(sp)
+	move.w	l_trail+PO_V,-(sp)
+	bsr	launch_lerp
+	moveq	#L_FILL_STEP-1,d7
+	move.l	cam16,d0		; (the base hides the clouds at first)
+	cmp.l	#VP_A0_OPAQUE*16,d0
+	blo.s	.hid
+	move.w	#L_FILL,d7
+	bsr	launch_fill
 	bsr	draw_floor
-	move.l	cam16,d4		; base: image x on column 0 = pos, row on
-	asr.l	#4,d4			; line 0 = Y0 - pos / 2
-	move.l	floor_y0_16,d5
-	move.l	cam16,d0
-	asr.l	#1,d0
-	sub.l	d0,d5
-	asr.l	#4,d5
-	lea	base_cmds,a1
-	move.l	buffer,a2
-	add.l	#VP_A0_BMAP,a2
-	move.w	d4,d6			; first column
-	asr.w	#4,d6
-	moveq	#20,d7			; 21 columns
-.col:	cmp.w	#VP_A0_BCOLS,d6
-	bhs.s	.ncol
-	tst.w	d6
-	bmi.s	.ncol
-	move.w	d5,d3			; first row
-	asr.w	#4,d3
-	moveq	#12,d2			; 13 rows
-.row:	move.w	d3,d0
-	and.w	#VP_FLOOR_ROWS-1,d0
-	move.w	d6,d1
-	lsl.w	#5,d1			; (32 rows per column)
-	add.w	d1,d0
-	add.w	d0,d0
-	move.w	(a2,d0.w),d0
-	beq.s	.nrow
-	subq.w	#1,d0
-	move.w	d6,d1
-	lsl.w	#4,d1
-	sub.w	d4,d1
-	move.w	d1,(a1)+		; x
-	move.w	d3,d1
-	lsl.w	#4,d1
-	sub.w	d5,d1
-	move.w	d1,(a1)+		; y
-	move.w	d0,(a1)+		; tile
-.nrow:	addq.w	#1,d3
-	dbra	d2,.row
-.ncol:	addq.w	#1,d6
-	dbra	d7,.col
-	move.w	#$7FFF,(a1)
+	bra.s	.base
+.hid:	bsr	launch_fill
+.base:	bsr	draw_base
 	move.l	buffer,a5
 	add.l	#VP_A0_BANK,a5
-	clr.w	render_ox
-	clr.w	render_oy
-	lea	base_cmds,a4
-	bsr	draw_tiles
 	lea	l_trail,a4		; sprites
 	moveq	#0,d6
 	bsr	draw_po
@@ -581,5 +704,136 @@ draw_launch:
 	lea	l_sled,a4
 	moveq	#0,d6
 	bsr	draw_po
+	move.w	(sp)+,l_trail+PO_V
+	move.w	(sp)+,l_sled+PO_V
+	move.w	(sp)+,l_ship+PO_V
+	move.l	(sp)+,cam16
 	movem.l	(sp)+,d0-d7/a0-a5
 	rts
+
+; draw_base: the base at the scroll position cam16, pairs of cells copied (masked
+; on its edges): image x on column 0 = pos, row on line 0 = Y0 - pos / 2.
+draw_base:
+	movem.l	d0-d7/a0-a6,-(sp)
+	move.l	cam16,d4
+	cmp.l	#VP_A0_BEND*16,d4
+	bhs	.out
+	move.l	floor_y0_16,d5
+	move.l	d4,d0
+	asr.l	#1,d0
+	sub.l	d0,d5
+	asr.l	#4,d5			; d5: image row of the line
+	asr.l	#4,d4
+	move.w	d4,d0
+	and.w	#15,d0
+	move.l	front_buf,a3		; a3, a4: opaque, masked pairs of the shift
+	move.l	a3,a4
+	move.w	d0,d1
+	mulu.w	#BP_STRIDE/2,d1
+	add.l	d1,d1
+	add.l	d1,a3
+	add.l	#BP_STRIDE*16,a4
+	mulu.w	#BM_STRIDE,d0
+	add.l	d0,a4
+	asr.w	#4,d4			; d4: first column
+	moveq	#20,d0			; columns shown
+	move.w	#VP_A0_BCOLS,d1
+	sub.w	d4,d1
+	ble	.out
+	cmp.w	d0,d1
+	bge.s	.cw
+	move.w	d1,d0
+.cw:	subq.w	#1,d0
+	move.w	d0,bd_cols
+	lsl.w	#6,d4			; (32 rows of words per column)
+	move.l	buffer,a2
+	add.l	#VP_A0_BMAP,a2
+	add.w	d4,a2
+	move.w	#PLAY_H,d6		; d6: lines left
+.row:	move.w	d5,d3			; the lines of this row of cells: d2, from
+	and.w	#15,d3			;  line d3 of the cells
+	moveq	#16,d2
+	sub.w	d3,d2
+	cmp.w	d6,d2
+	ble.s	.rl
+	move.w	d6,d2
+.rl:	move.w	d5,d0
+	lsr.w	#4,d0
+	and.w	#31,d0
+	add.w	d0,d0
+	move.l	a2,-(sp)
+	move.l	a6,-(sp)
+	add.w	d0,a2
+	move.w	d3,d4			; d3: offset in an opaque cell, d4: masked
+	mulu.w	#VP_ROW_BYTES,d4
+	mulu.w	#12,d3
+	moveq	#16,d0			; a5: into the unrolled copy
+	sub.w	d2,d0
+	mulu.w	#10,d0
+	lea	.copy(pc),a5
+	add.w	d0,a5
+	move.w	bd_cols,d7
+.col:	move.w	(a2),d0
+	beq	.next
+	bmi	.mask
+	subq.w	#1,d0
+	mulu.w	#192,d0
+	lea	(a3,d0.l),a0
+	add.w	d3,a0
+	move.l	a6,a1
+	jmp	(a5)
+.copy:	rept	16
+	move.l	(a0)+,(a1)+
+	move.l	(a0)+,(a1)+
+	move.l	(a0)+,(a1)+
+	lea	LINE_BYTES-12(a1),a1
+	endr
+.next:	lea	64(a2),a2
+	lea	16(a6),a6
+	dbra	d7,.col
+	move.l	(sp)+,a6
+	move.l	(sp)+,a2
+	add.w	d2,d5
+	sub.w	d2,d6
+	mulu.w	#LINE_BYTES,d2
+	add.l	d2,a6
+	tst.w	d6
+	bne	.row
+.out:	movem.l	(sp)+,d0-d7/a0-a6
+	rts
+.mask:	and.w	#$7FFF,d0
+	mulu.w	#VP_TILE_BYTES,d0
+	lea	(a4,d0.l),a0
+	add.w	d4,a0
+	move.l	a6,a1
+	movem.l	d2-d4,-(sp)
+	subq.w	#1,d2
+.ml:	move.w	VP_NPLANES*2(a0),d0
+	beq.s	.mskip
+	not.w	d0
+	move.w	d0,d1
+	swap	d0
+	move.w	d1,d0
+	rept	3
+	move.l	(a1),d3
+	and.l	d0,d3
+	or.l	(a0)+,d3
+	move.l	d3,(a1)+
+	endr
+	addq.l	#2,a0
+	lea	LINE_BYTES-12(a1),a1
+	dbra	d2,.ml
+	bra.s	.mend
+.mskip:	lea	VP_ROW_BYTES(a0),a0
+	lea	LINE_BYTES(a1),a1
+	dbra	d2,.ml
+.mend:	movem.l	(sp)+,d2-d4
+	bra	.next
+
+	section	bss
+l_pcam:		ds.l	1		; launch: cam16, v of the ship, sled, trail before
+l_pv:		ds.w	3		;  the last original frame
+l_fill:		ds.w	1		; launch_fill: cells built
+bd_cols:	ds.w	1		; draw_base: columns shown - 1
+base_none:	ds.b	VP_TILE_BYTES	; a transparent cell
+	section	text
