@@ -209,17 +209,17 @@ ending_flow:
 	bsr	scene_end
 .x:	rts
 
-; draw_ending: the planet, the trail and the ship (draw pass, a5 = bank).
+; draw_ending: the planet, the trail and the ship (into the display list).
 draw_ending:
 	lea	en_planet,a4
 	moveq	#0,d6
-	bsr	draw_po
+	bsr	dl_po
 	lea	en_trail,a4
 	moveq	#0,d6
-	bsr	draw_po
+	bsr	dl_po
 	lea	en_ship,a4
 	moveq	#0,d6
-	bra	draw_po
+	bra	dl_po
 
 	section	bss
 en_state:	ds.w	1		; the player slot's state ($3C-$4C, 0 none)

@@ -596,6 +596,7 @@ draw_flyin_shadow:
 	asr.w	#1,d1
 	neg.w	d1
 	add.w	#VP_SCREEN_Y0*16,d1
+	move.w	d1,dl_key
 	asr.w	#4,d1
 	move.w	d1,render_oy
 	moveq	#2,d2
@@ -604,7 +605,7 @@ draw_flyin_shadow:
 	add.w	#15,d2
 	move.l	buffer,a3
 	add.l	#VP_FLYIN,a3
-	bsr	draw_set
+	bsr	dl_add
 	movem.l	(sp)+,d0-d7/a0-a4
 	rts
 

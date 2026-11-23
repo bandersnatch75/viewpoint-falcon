@@ -462,8 +462,8 @@ Decoded in `docs/intro.md`. In short:
   the object's hardware palette (0: allocated by graphic, `$1FA6`). In stages 1-6 the
   enemies only use $F6 00 (their own palette again); the items (types $01, $3E) also use
   2 and $FB (their flashing): not ported.
-- Compound graphics (top byte 4): their parts are drawn from the back by height: the part
-  with the largest dy first (MAME's sprite numbers on the crab of stage 2, type $41,
+- Compound graphics (top byte 4; see "Display lists"): the part with the largest dy is
+  drawn first (MAME's sprite numbers on the crab of stage 2, type $41,
   graphic 49: parts 10, 9, 8, 7, 1, 0, 5, 4, 3, 2). In list order the crab's body went
   under its leg segments (black face); reversed, the shadow of the stage 1 boss went over
   it.
@@ -508,11 +508,22 @@ Decoded in `docs/intro.md`. In short:
   n - 1). Area 5: palette commands $8002/$8003 start palette animations (`$20B6`, table
   $7A004: not ported); its decor list loops ($8001 at pos 5120 back to 4096: a6+$A20 -=
   1024, the floor loop).
-- Display lists: a6+$1D8 (and a6+$1DC, chosen by a6+$2E6 at insertion, `$605A`, drawn
-  after it with higher sprite numbers) are linked lists (+$E next, +$12 previous) kept
-  sorted by +8 (screen height), descending: insertion `$5CC4`, re-sort each frame `$5F46`.
-  Objects higher on the screen are drawn first, the lower ones over them (the bone serpent
-  $1A of stage 3: each segment covers the open back of the one before).
+- Display lists: a6+$1D8 (and a6+$1DC, chosen by a6+$2E6 at insertion, `$605A`) are
+  linked lists (+$E next, +$12 previous) kept sorted by +8 (screen height), descending:
+  insertion `$5CC4` (before the equal ones), re-sort each frame `$5F46` (stable). Objects
+  higher on the screen are drawn first, the lower ones over them (the bone serpent $1A of
+  stage 3: each segment covers the open back of the one before).
+- $1D8 (`$606E`) holds everything: the ship, its options, shield, shots and glows, the
+  missiles (bomb H), all the enemies (ground or air), their shots, the explosions. Then
+  the decor ($1E0), then $1DC (`$6066`: bombs W `$9E48` and F `$9F56`, bonus score
+  `$DDD6`), drawn over all (`$5492`).
+- A compound graphic (top byte 4, `$60DE`) puts each part in the list as a node of its
+  own ($1A bytes, pool a6+$2EA; +8 = the object's + the part's dy, `$6120`), the object
+  itself is not in it. So other objects come between the parts: the posts of the gate
+  walls of stage 1 (one behind the fan, the next over it), the item inside the capsule
+  ($24), the ship inside its shield ($40).
+- At the same +8 a child part is drawn after its parent (the turret of the tank, type
+  $0F, MAME), the parts of a compound from the last to the first.
 - Path holds: `00 00` keeps +$4A on itself (`$F26C`); the code after it runs only when the
   path pointer is set from outside. Stage 2: type $62 (path 0, $031A9A) holds at $031AB2,
   yet MAME spawns its record $63 ($031AC4) 178 frames later: the mechanism is not found

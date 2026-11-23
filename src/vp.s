@@ -128,6 +128,16 @@ DC_ENTRY	equ	10
 DECOR_WRAP	equ	400		; draw_decor: Neo Geo lines >= this: - 512
 EXPL_TIME	equ	20		; ticks for the 12 frames (orig ~2 frames each at 59 Hz)
 EXPL_ENTRY	equ	6		; x.w, y.w (anchor), timer.w
+DL_NEXT		equ	0		; display list entry: .l next of the bucket
+DL_LIST		equ	4		; .l command list
+DL_KEY		equ	8		; .w line of its anchor, 1/16 px
+DL_X		equ	10		; .w anchor
+DL_Y		equ	12
+DL_ENTRY	equ	16
+DL_MAX		equ	192
+DL_SHIFT	equ	6		; buckets of 4 px, from line -DL_BIAS * 4
+DL_BIAS		equ	28
+DL_BUCKETS	equ	112
 
 INIT_LIVES	equ	3		; orig default (DIP: 2-4)
 MAX_LIVES	equ	99		; orig cap
@@ -1037,8 +1047,13 @@ draw:
 	bsr	draw_front
 .nofr:
 
-	; Pass 2: draw the ship (roll frame), flashing while invulnerable;
-	; flying in: blinking, with its shadow
+	; Pass 2: the display list a6+$1D8: the ship (roll frame), flashing while
+	; invulnerable (flying in: blinking, with its shadow), options, shield (2 px
+	; to the left), shots and charge glows, missiles, enemies, their shots,
+	; explosions: all drawn from the top of the screen down, the parts of the
+	; compound graphics one by one (the list is kept sorted by +8, descending:
+	; $5CC4, $5F46)
+	bsr	dl_begin
 	cmp.w	#GS_FLYIN,game_state
 	bne.s	.nofly
 	bsr	draw_flyin_shadow
@@ -1053,7 +1068,7 @@ draw:
 	bne.s	.nofo
 	lea	fo_trail,a4
 	moveq	#0,d6
-	bsr	draw_po
+	bsr	dl_po
 	bra.s	.pvis
 .nofo:
 	tst.w	invuln
@@ -1070,107 +1085,46 @@ draw:
 	move.l	buffer,a3
 	add.l	#VP_SHIP,a3
 	move.w	ship_frame,d2
-	bsr	draw_set
+	move.w	pl_u,d0
+	move.w	pl_v,d1
+	bsr	dl_setkey
+	bsr	dl_add
 .pflash:
 	cmp.w	#GS_ENDING,game_state	; the ending: the planet, the ship
 	bne.s	.noend
 	bsr	draw_ending
 .noend:
-
-	; Pass 3: options, shield (2 px to the left), shots and charge glows
 	lea	opt_pool,a4
 	moveq	#1,d6
-	bsr	draw_po
+	bsr	dl_po
 	move.w	#-2,po_dx
 	lea	shield_obj,a4
 	moveq	#0,d6
-	bsr	draw_po
+	bsr	dl_po
 	clr.w	po_dx
 	lea	shot_pool,a4
 	moveq	#SHOT_MAX-1,d6
-	bsr	draw_po
+	bsr	dl_po
 	lea	glow_pool,a4
 	moveq	#1,d6
-	bsr	draw_po
-
-	; Pass 4: draw enemies, ground and scenery first, then air enemies on top;
-	; in each pass from the top of the screen down (the display list a6+$1D8
-	; is kept sorted by +8, descending: $5CC4, $5F46)
-	moveq	#1,d5			; d5: 1 = ground pass, 0 = air pass
-.edpass:
+	bsr	dl_po
+	cmp.b	#4,bomb_on		; missiles (the others: the second list)
+	bne.s	.nomis
+	lea	bomb_pool,a4
+	moveq	#BOMB_SLOTS-1,d6
+	bsr	dl_po
+.nomis:
 	lea	enemy_data,a4
 	moveq	#ENEMY_MAX-1,d6
-	lea	draw_order,a1
-	moveq	#0,d7			; d7: objects in the list
 .edr:	tst.w	E_ACT(a4)
 	beq.s	.eskp
-	cmp.b	#$FF,E_FRAME(a4)
+	cmp.w	#ITEM_BONUS,E_SUB(a4)	; (the bonus score: the second list)
 	beq.s	.eskp
-	move.w	E_KIND(a4),d0
-	lsl.w	#KT_SHIFT,d0
-	lea	kind_table,a2
-	add.w	d0,a2
-	tst.w	KT_CLASS(a2)
-	sne	d0
-	and.w	#1,d0
-	cmp.w	d5,d0
-	bne.s	.eskp
-	move.w	E_Y(a4),d0		; insertion by Y (stable: after the equal ones)
-	move.w	d7,d1
-.eins:	beq.s	.eput
-	move.l	-4(a1,d1.w*4),a2
-	cmp.w	E_Y(a2),d0
-	bge.s	.eput
-	move.l	a2,(a1,d1.w*4)
-	subq.w	#1,d1
-	bra.s	.eins
-.eput:	move.l	a4,(a1,d1.w*4)
-	addq.w	#1,d7
+	bsr	dl_enemy
 .eskp:	lea	ENEMY_ENTRY(a4),a4
 	dbra	d6,.edr
-	subq.w	#1,d7
-	bmi	.ednx
-.edl:	move.l	(a1)+,a4
-	moveq	#0,d2
-	move.b	E_FRAME(a4),d2
-	move.w	E_KIND(a4),d0
-	lsl.w	#KT_SHIFT,d0
-	lea	kind_table,a2
-	add.w	d0,a2
-	move.l	KT_SET(a2),a3
-	add.l	buffer,a3
-	movem.l	d5/d7/a1,-(sp)
-	cmp.b	#6,KT_STATE(a2)		; gate wall: the posts one by one
-	beq.s	.ewall
-	move.w	E_X(a4),render_ox
-	move.w	E_Y(a4),render_oy
-	bsr	draw_set
-	bra.s	.ewdn
-.ewall:	lea	wall_posts,a1
-	moveq	#0,d4
-.ewp:	move.w	E_MASK(a4),d0
-	btst	d4,d0
-	beq.s	.ewn
-	move.w	E_X(a4),d0
-	add.w	(a1),d0
-	move.w	d0,render_ox
-	move.w	E_Y(a4),d0
-	add.w	2(a1),d0
-	move.w	d0,render_oy
-	move.w	4(a1),d2
-	movem.l	d4/a1/a3,-(sp)
-	bsr	draw_set
-	movem.l	(sp)+,d4/a1/a3
-.ewn:	addq.l	#6,a1
-	addq.w	#1,d4
-	cmp.w	stg_nwall_posts,d4
-	blo.s	.ewp
-.ewdn:	movem.l	(sp)+,d5/d7/a1
-	dbra	d7,.edl
-.ednx:	dbra	d5,.edpass
 
-	; Pass 4b: enemy shots, over the enemies
-	lea	eshot_data,a4
+	lea	eshot_data,a4		; enemy shots
 	moveq	#ESHOT_MAX-1,d6
 .sdr:	tst.w	E_ACT(a4)
 	beq.s	.sskp
@@ -1180,22 +1134,19 @@ draw:
 	beq.s	.sskp
 	move.w	E_X(a4),render_ox
 	move.w	E_Y(a4),render_oy
+	move.w	E_U(a4),d0
+	move.w	E_V(a4),d1
+	bsr	dl_setkey
 	move.l	E_LINK(a4),d0		; the set of its type
 	move.l	d0,a3
 	bne.s	.sset
 	move.l	buffer,a3
 	add.l	#VP_ESHOT,a3
-.sset:	bsr	draw_set
+.sset:	bsr	dl_add
 .sskp:	lea	ENEMY_ENTRY(a4),a4
 	dbra	d6,.sdr
 
-	; Pass 4c: bombs
-	lea	bomb_pool,a4
-	moveq	#BOMB_SLOTS-1,d6
-	bsr	draw_po
-
-	; Pass 5: draw explosions (12-frame animation around the anchor)
-	lea	expl_data,a4
+	lea	expl_data,a4		; explosions (12-frame animation)
 	moveq	#EXPL_MAX-1,d6
 .xdr:	move.w	4(a4),d0
 	beq.s	.xskp
@@ -1204,15 +1155,39 @@ draw:
 	mulu.w	#VP_EXPL_FRAMES,d2
 	divu.w	#EXPL_TIME,d2		; frame
 	move.w	(a4),render_ox
-	move.w	2(a4),render_oy
+	move.w	2(a4),d0
+	move.w	d0,render_oy
+	asl.w	#4,d0
+	addq.w	#8,d0
+	move.w	d0,dl_key
 	move.l	buffer,a3
 	add.l	#VP_EXPL,a3
-	bsr	draw_set
+	bsr	dl_add
 .xskp:	addq.l	#EXPL_ENTRY,a4
 	dbra	d6,.xdr
+	bsr	dl_flush
 
-	; Pass 5b: the decor objects, over all the objects ($5492)
+	; Pass 3: the decor objects, over all these objects ($1E0, $5492)
 	bsr	draw_decor
+
+	; Pass 4: the second list (a6+$1DC, $6066), over them: the bombs W and F,
+	; the bonus scores
+	bsr	dl_begin
+	cmp.b	#4,bomb_on
+	beq.s	.nobmb
+	lea	bomb_pool,a4
+	moveq	#BOMB_SLOTS-1,d6
+	bsr	dl_po
+.nobmb:	lea	enemy_data,a4
+	moveq	#ENEMY_MAX-1,d6
+.e2:	tst.w	E_ACT(a4)
+	beq.s	.e2n
+	cmp.w	#ITEM_BONUS,E_SUB(a4)
+	bne.s	.e2n
+	bsr	dl_enemy
+.e2n:	lea	ENEMY_ENTRY(a4),a4
+	dbra	d6,.e2
+	bsr	dl_flush
 
 	cmp.w	#GS_CONTINUE,game_state	; countdown over the frozen game
 	bne.s	.nocont
@@ -1832,6 +1807,181 @@ hud_text:	dc.b	4,HG_Y1,5,HG_YU,6,HG_YP
 		dc.b	20,HG_RS,21,HG_RC,22,HG_RO,23,HG_RR,24,HG_RE,-1
 	even
 
+; --- Display list ---------------------------------------------------------
+; Entries by the height of their anchor (dl_key: screen line in 1/16 px, the
+; original's -+8): drawn from the top of the screen down; the equal ones in the
+; order they are added (a part after its parent, as in MAME: the tank of stage 1,
+; type $0F).  Buckets of 4 px, sorted chains.
+
+; dl_begin: empty list (the buckets are: dl_flush).
+dl_begin:
+	move.l	#dl_entries,dl_free
+	rts
+
+; dl_setkey: dl_key of an object at u d0.w, v d1.w.  Uses d1.
+dl_setkey:
+	sub.w	d0,d1
+	asr.w	#1,d1
+	neg.w	d1
+	add.w	#VP_SCREEN_Y0*16,d1
+	move.w	d1,dl_key
+	rts
+
+; dl_add: frame d2 of the set a3 at render_ox/oy, dl_key: an entry, or one per
+; part (compound).  Uses d0-d2/a0-a3.
+dl_add:
+	add.w	d2,d2
+	add.w	(a3,d2.w),a3
+	move.w	dl_key,d0
+	cmp.w	#SET_PARTS,(a3)
+	bne.s	dl_put
+	movem.l	d4/a4,-(sp)
+	lea	4(a3),a4
+	move.w	2(a3),d4
+	bra.s	.pn
+.p:	move.w	dl_key,d0
+	sub.w	(a4)+,d0
+	move.l	a4,a3
+	add.w	(a4)+,a3
+	bsr.s	dl_put
+.pn:	dbra	d4,.p
+	movem.l	(sp)+,d4/a4
+	rts
+
+; dl_put: the command list a3 at render_ox/oy, key d0.  Uses d1/a0-a2.
+dl_put:	cmp.w	#$7FFF,(a3)		; nothing in it
+	beq.s	.x
+	move.l	dl_free,a0
+	cmp.l	#dl_end,a0
+	bhs.s	.x
+	move.l	a3,DL_LIST(a0)
+	move.w	d0,DL_KEY(a0)
+	move.w	render_ox,DL_X(a0)
+	move.w	render_oy,DL_Y(a0)
+	move.w	d0,d1
+	asr.w	#DL_SHIFT,d1
+	add.w	#DL_BIAS,d1
+	bpl.s	.b0
+	moveq	#0,d1
+.b0:	cmp.w	#DL_BUCKETS,d1
+	blo.s	.b1
+	moveq	#DL_BUCKETS-1,d1
+.b1:	lea	dl_buckets,a1
+	lea	(a1,d1.w*4),a1
+.w:	move.l	(a1),d1			; (DL_NEXT = 0: a1 the cell before)
+	beq.s	.ins
+	move.l	d1,a2
+	cmp.w	DL_KEY(a2),d0
+	blt.s	.ins
+	move.l	a2,a1
+	bra.s	.w
+.ins:	move.l	d1,(a0)
+	move.l	a0,(a1)
+	lea	DL_ENTRY(a0),a0
+	move.l	a0,dl_free
+.x:	rts
+
+; dl_flush: the list drawn on the screen a6, tile bank a5, then emptied.
+; Preserves a5-a6.
+dl_flush:
+	cmp.l	#dl_entries,dl_free
+	beq.s	.x
+	lea	dl_buckets,a1
+	moveq	#DL_BUCKETS-1,d6
+.b:	move.l	(a1)+,d0
+	beq.s	.n
+	clr.l	-4(a1)
+	movem.l	d6/a1/a5,-(sp)
+.e:	move.l	d0,a0
+	move.w	DL_X(a0),render_ox
+	move.w	DL_Y(a0),render_oy
+	move.l	DL_LIST(a0),a4
+	move.l	a0,-(sp)
+	bsr	draw_tiles
+	move.l	(sp)+,a0
+	move.l	(a0),d0
+	bne.s	.e
+	movem.l	(sp)+,d6/a1/a5
+.n:	dbra	d6,.b
+.x:	rts
+
+; dl_enemy: the object a4 (a gate wall: its posts shown, one by one).  Uses
+; d0-d5/a0-a3.
+dl_enemy:
+	moveq	#0,d2
+	move.b	E_FRAME(a4),d2
+	cmp.b	#$FF,d2
+	beq	.x
+	move.w	E_KIND(a4),d0
+	lsl.w	#KT_SHIFT,d0
+	lea	kind_table,a2
+	add.w	d0,a2
+	move.l	KT_SET(a2),a3
+	add.l	buffer,a3
+	move.w	E_U(a4),d0
+	move.w	E_V(a4),d1
+	bsr	dl_setkey
+	cmp.b	#6,KT_STATE(a2)
+	beq.s	.wall
+	move.w	E_X(a4),render_ox
+	move.w	E_Y(a4),render_oy
+	bra	dl_add
+.wall:	move.w	dl_key,d3
+	move.l	a3,d5
+	lea	wall_posts,a2
+	moveq	#0,d4
+.p:	move.w	E_MASK(a4),d0
+	btst	d4,d0
+	beq.s	.n
+	move.w	E_X(a4),d0
+	add.w	(a2),d0
+	move.w	d0,render_ox
+	move.w	2(a2),d0
+	move.w	d0,d1
+	add.w	E_Y(a4),d0
+	move.w	d0,render_oy
+	asl.w	#4,d1
+	add.w	d3,d1
+	move.w	d1,dl_key
+	move.w	4(a2),d2
+	move.l	d5,a3
+	move.l	a2,-(sp)
+	bsr	dl_add
+	move.l	(sp)+,a2
+.n:	addq.l	#6,a2
+	addq.w	#1,d4
+	cmp.w	stg_nwall_posts,d4
+	blo.s	.p
+.x:	rts
+
+; dl_po: as draw_po, into the display list.  Preserves d4-d5/d7/a5-a6.
+dl_po:
+.p:	tst.b	PO_ACT(a4)
+	beq.s	.nx
+	moveq	#0,d2
+	move.b	PO_FIELD(a4),d2
+	beq.s	.nx
+	subq.w	#1,d2
+	moveq	#0,d0
+	move.b	PO_FLIP(a4),d0
+	add.w	d0,d2
+	move.w	PO_U(a4),d0
+	move.w	PO_V(a4),d1
+	move.w	d1,d3
+	add.w	d0,d3
+	asr.w	#4,d3
+	add.w	po_dx,d3
+	move.w	d3,render_ox
+	bsr	dl_setkey
+	asr.w	#4,d1
+	move.w	d1,render_oy
+	move.l	PO_SET(a4),a3
+	add.l	buffer,a3
+	bsr	dl_add
+.nx:	lea	PO_ENTRY(a4),a4
+	dbra	d6,.p
+	rts
+
 ; draw_po: the player objects a4 (d6 + 1 of them) with a frame field: set
 ; PO_SET, frame field - 1 (+ PO_FLIP), anchor X = (u+v)/16 + po_dx, Y = Y0 -
 ; (v-u)/32.
@@ -1871,9 +2021,22 @@ draw_set:
 	movem.l	d6/a4-a5,-(sp)
 	add.w	d2,d2
 	add.w	(a3,d2.w),a3
+	cmp.w	#SET_PARTS,(a3)
+	beq.s	.parts
 	move.l	a3,a4
 	bsr	draw_tiles
-	movem.l	(sp)+,d6/a4-a5
+	bra.s	.x
+.parts:	move.w	2(a3),d6		; compound: its parts in the list's order
+	addq.l	#6,a3
+	bra.s	.pn
+.p:	movem.l	d6/a3,-(sp)
+	move.l	a3,a4
+	add.w	(a3),a4
+	bsr	draw_tiles
+	movem.l	(sp)+,d6/a3
+	addq.l	#4,a3
+.pn:	dbra	d6,.p
+.x:	movem.l	(sp)+,d6/a4-a5
 	rts
 
 ; stage_load: the stage d0.w (STGn.DAT at the start of the buffer): its pointers
@@ -4557,7 +4720,11 @@ secw_ptr:	ds.l	1		; sections: next entry of the B list (0: none)
 secw_base:	ds.w	1		; sections: stage_tick at the section's start
 sec_index:	ds.w	1		; sections: current section (a6+$12)
 stg_nsecw:	ds.w	1		; sections of the stage (0: one list)		; spawn serial (a6+$5AAC)
-draw_order:	ds.l	ENEMY_MAX	; draw: the objects of a pass by Y
+dl_free:	ds.l	1		; display list: next free entry
+dl_key:		ds.w	1		; dl_add: the key (screen line, 1/16 px)
+dl_buckets:	ds.l	DL_BUCKETS
+dl_entries:	ds.b	DL_MAX*DL_ENTRY
+dl_end:
 decor_ptr:	ds.l	1
 decor_add:	ds.w	1		; the decor jumps so far: pos - new pos		; the next decor object of the list
 decor_pool:	ds.b	DECOR_MAX*DC_ENTRY	; decor objects shown (a6+$BA0)

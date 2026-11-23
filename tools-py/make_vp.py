@@ -1111,6 +1111,11 @@ def flip_tile(t, h, v):
     return (code, th, tv) if th or tv else code
 
 
+class PartList(list):
+    """Tiles of a compound frame, part after part; parts = [(dy / 16 px, tiles)]."""
+    parts = ()
+
+
 def frame_tiles(p_rom, gid, frame, pal_of, depth=0, pal_gid=None):
     """[(x, y, tile, palette words)] of a graphic frame, relative to its anchor.
 
@@ -1128,19 +1133,23 @@ def frame_tiles(p_rom, gid, frame, pal_of, depth=0, pal_gid=None):
     out = []
     if raw >> 24 == 4:
         count = W(L(e - 4) & 0xFFFFFF)
-        # drawn from the back: the parts higher on the screen first (dy down; the
-        # sprite numbers of the crab of stage 2 in MAME follow it)
-        for k in sorted(range(count), key=lambda k: -sw(a + k * 8)):
+        # each part is an entry of the display list, sorted by height (dy down; at the
+        # same one the last part first: inserted before the equal ones, $5CC4)
+        out, parts = PartList(), []
+        for k in sorted(range(count), key=lambda k: (-sw(a + k * 8), -k)):
             dy, dx, gf = sw(a + k * 8), sw(a + k * 8 + 2), W(a + k * 8 + 4)
             attr = W(a + k * 8 + 6)     # flips of the part (its node +5, $55DE)
             if gf & 0xFF == 0 or abs(dy) > 0x800:
                 continue                # hidden part
+            n0 = len(out)
             for x, y, t, pal in frame_tiles(p_rom, gf >> 8, (gf & 0xFF) - 1, pal_of, depth + 1):
                 if attr & 1:
                     x = -x - 16
                 if attr & 2:
                     y = -y - 16
                 out.append((x + (dx >> 4), y - (dy >> 4), flip_tile(t, attr & 1, attr & 2), pal))
+            parts.append((dy, len(out) - n0))
+        out.parts = parts
         return out
     kind = W(a)
     if kind in (0, 4):                  # word 4: attribute: palette of the graphic << 8,
@@ -1548,6 +1557,7 @@ STG_HDR = ["MAGIC", "FLOOR_TILES", "FLOOR_MAP", "FLOOR_COLS", "FLOOR_LOOP", "FLO
            "NDECOR", "SHOTS", "SECW", "NSECW", "FLOOR_HALF", "FRONT", "FLOOR_STATIC",
            "END_PLANET", "END_SHIP"]
 STG_HDR_SIZE = 4 * 48
+SET_PARTS = 0x7FFE              # first word of a compound frame (instead of a command list)
 # tables copied into the program at a stage's load (src/vp.s stage_load), in this order
 STG_COPY = ["kind_table", "type_kind", "restart_table", "gate_table", "wall_posts",
             "floor_limit_list", "hud_glyphs", "overlay_glyphs"]
@@ -2072,7 +2082,7 @@ def main_render():
                                       0 if isinstance(t, int) else t[1],
                                       0 if isinstance(t, int) else t[2])) for x, y, t, pal in tiles]
                      for tiles in frames]
-            set_lists[name] = lists
+            set_lists[name] = [(c, getattr(t, "parts", None)) for c, t in zip(lists, frames)]
         front_map = []                  # column-major, bank tile + 1 (0: none)
         if floor_half:
             for col in floor_cols:
@@ -2104,11 +2114,24 @@ def main_render():
         for name, lists in set_lists.items():
             table = bytearray()
             body = bytearray()
-            for cmds in lists:
+            for cmds, cparts in lists:
                 table += struct.pack(">H", 2 * len(lists) + len(body))
-                for x, y, idx in cmds:
-                    body += struct.pack(">hhH", x, y, idx)
-                body += struct.pack(">h", 0x7FFF)
+                chunks = [cmds]
+                if cparts is not None:  # compound: SET_PARTS, count, per part dy (1/16 px,
+                    chunks, n = [], 0   # up), offset (from the word itself) of its list
+                    for _, k in cparts:
+                        chunks.append(cmds[n:n + k])
+                        n += k
+                    body += struct.pack(">HH", SET_PARTS, len(chunks))
+                    o = 4 * len(chunks)
+                    for i, ((dy, _), ch) in enumerate(zip(cparts, chunks)):
+                        body += struct.pack(">hH", dy, o - (4 * i + 2))
+                        o += 6 * len(ch) + 2
+                for ch in chunks:
+                    for x, y, idx in ch:
+                        body += struct.pack(">hhH", x, y, idx)
+                    body += struct.pack(">h", 0x7FFF)
+            assert len(table) + len(body) < 0x8000, f"set {name}: {len(table) + len(body)} bytes"
             set_data[name] = table + body
 
         def wave_bytes(ws):
@@ -2399,6 +2422,8 @@ def main_render():
                 f"VP_A0_LOOPW\tequ\t{a0_info['loopw']}\nVP_A0_BCOLS\tequ\t{a0_info['bcols']}\n")
         f.write(f"VP_HUD_COLOR\tequ\t{hud_color}\t\t; HUD band: text colour (reserved entry)\n")
         f.write(f"VP_HUD_BG\tequ\t{hud_bg}\t\t; HUD band: background colour (reserved entry)\n")
+        f.write(f"SET_PARTS\tequ\t{SET_PARTS}\t\t; first word of a compound frame: count.w, then\n"
+                "\t\t\t\t; dy.w (1/16 px, up), list.w (from itself) per part\n")
         f.write(f"VP_SCREEN_Y0\tequ\t{NG_SCREEN_Y0 - Y_CROP}\t\t; anchor Y = Y0 - (v-u)/32\n")
         f.write(f"VP_SCROLL_START\tequ\t{SCROLL_START}\t\t; camera pos at stage start (px)\n")
         f.write("; stage tables copied into the program (stage_load): sizes in bytes\n")

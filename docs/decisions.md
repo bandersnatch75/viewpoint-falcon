@@ -356,3 +356,15 @@ repeated in `CLAUDE.md` (Architecture decisions).
   not kept when the machine is switched off.
 - Test variants: `NAMETEST` (the entry at once), `NAMESCRIPT` (scripted controls),
   `SCORETEST=n` (a score at the start), `ENDTEST` (the ending at once).
+
+## 2026-11-23: one display list, the parts of the compounds in it
+- Seen in stage 1: the gate walls were drawn over their fans (one object, sorted by its
+  centre); in MAME the fan comes between two posts. The passes by class (ship, shots,
+  ground, air, enemy shots, explosions) are replaced by the original's lists: all the
+  objects of $1D8 by height, then the decor, then $1DC (bombs W and F, bonus scores).
+- dl_add / dl_put / dl_flush (vp.s): entries (command list, anchor, key = line of the
+  anchor in 1/16 px) in 112 buckets of 4 px, sorted chains; equal keys in the order added.
+- Compound frames in the STG files: SET_PARTS ($7FFE), count, (dy, list) per part; one
+  entry each (draw_set, outside the list, draws them in order).
+- Explosions only have a position in pixels: key = line x 16 + 8.
+- Cost: 0 to 5 % of a picture (1 ms at most in the scenes measured).
