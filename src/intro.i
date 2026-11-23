@@ -95,7 +95,12 @@ stage_music:
 ; original frames of the tick).  Called by game_flow.  Uses d1-d7/a0-a3.
 intro_flow:
 	move.w	game_state,d1
-	cmp.w	#GS_LAUNCH,d1
+	cmp.w	#GS_RANKING,d1		; TOP RANKING: a coin, the title again
+	bne.s	.nrk
+	tst.w	credits
+	bne	title_begin
+	bra	rank_flow
+.nrk:	cmp.w	#GS_LAUNCH,d1
 	beq	.launch
 	cmp.w	#GS_LAUNCHEND,d1
 	beq	.lend
@@ -107,6 +112,12 @@ intro_flow:
 .ain:	dbra	d6,.an
 	cmp.w	#GS_TSTART,game_state
 	beq.s	.tstart
+	cmp.w	#RK_AFTER,ti_frames	; the title a while, then TOP RANKING
+	blo.s	.trk
+	tst.w	credits
+	bne.s	.trk
+	bra	rank_show
+.trk:
 	ifd	INTROTEST		; (test: a coin after 100 frames)
 	cmp.w	#100,ti_frames
 	blo.s	.nocoin

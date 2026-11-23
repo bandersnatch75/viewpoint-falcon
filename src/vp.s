@@ -17,6 +17,11 @@ SKIP_TITLE	equ	1
 	ifd	STILLTEST
 SKIP_TITLE	equ	1
 	endc
+	ifd	NAMETEST
+	ifnd	SKIP_TITLE
+SKIP_TITLE	equ	1
+	endc
+	endc
 	ifd	ENDTEST
 	ifnd	SKIP_TITLE
 SKIP_TITLE	equ	1
@@ -170,6 +175,7 @@ KEY_COIN	equ	$06		; key "5" (as MAME): a coin
 	include	"gameover.i"		; continue, game over scene
 	include	"stageclr.i"		; end of a stage: fly-away, bonus, next stage
 	include	"ending.i"		; the ending (stage 8)
+	include	"ranking.i"		; the ranking, the name entry
 	include	"intro.i"		; title screens, launch level
 	include	"snd.i"			; sound: Z80 driver (snddrv.i), YM2610 on the DSP, requests
 
@@ -281,7 +287,8 @@ main:
 	ifnd	NOSOUND
 	bsr	snd_init		; (the original's sound: DSP, driver; Falcon only)
 	endc
-	move.l	#HISCORE_INIT,hiscore
+	bsr	rank_init		; (the ranking at power on: its first score)
+	move.l	rank_tab,hiscore
 	move.w	#CREDITS_INIT,credits
 	ifd	CONTTEST
 	move.w	#1,credits
@@ -989,11 +996,16 @@ draw:
 	bsr	draw_scene
 	bsr	draw_hud
 	bra	.rdone
-.game:	cmp.w	#GS_TITLE,game_state	; title screens
+.game:	cmp.w	#GS_RANKING,game_state
+	beq.s	.rank
+	cmp.w	#GS_TITLE,game_state	; title screens
 	beq.s	.title
 	cmp.w	#GS_TSTART,game_state
 	bne.s	.notit
 .title:	bsr	draw_title
+	bra	.rdone
+.rank:	bsr	draw_black		; TOP RANKING (attract)
+	bsr	draw_ranking
 	bra	.rdone
 .notit:	cmp.w	#GS_LAUNCH,game_state	; launch level
 	bne.s	.nolch
@@ -1205,7 +1217,10 @@ draw:
 	cmp.w	#GS_CONTINUE,game_state	; countdown over the frozen game
 	bne.s	.nocont
 	bsr	draw_continue
-.nocont:	cmp.w	#GS_RESTART,game_state	; READY until the ship is there
+.nocont:	cmp.w	#GS_NAME,game_state	; the name entry over it
+	bne.s	.nonam
+	bsr	draw_name
+.nonam:	cmp.w	#GS_RESTART,game_state	; READY until the ship is there
 	blo.s	.nordy
 	cmp.w	#GS_FLYIN,game_state
 	bhi.s	.nordy

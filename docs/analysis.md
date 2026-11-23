@@ -966,5 +966,25 @@ by 59/50 ≈ 1.18 to maintain the same speed per second.
   $5E at v - $90, animation `$B1EC`); $48 v += speed (+4 a frame up to $80) until $2000;
   $4C 30 frames, then a6+$1F = 1 ends the scene (~8700 frames after its start).
 - A button pressed ends it at once (`$43E2`, P1 or P2 new presses & $F0).
-- Then (not ported): the name entry (ENTER YOUR INITIALS, ranking: rank, score, area
-  "ALL", 3 letters), then the attract mode, which shows the TOP RANKING.
+- Then the name entry (see "The ranking"), then the attract mode.
+
+### The ranking (`$7300`, `$7784`, `$7A56`, `$7C96`; checked in MAME)
+
+- 5 entries at $1000CC (12 bytes: score BCD.l, name 4 bytes, area.w); at power on the
+  table `$10C56` (score BCD.l, area.w, name): 50000 MON, 40000 TUE, 30000 WED, 20000 THU,
+  10000 FRI, all area 1. The area shown: its digit, "ALL" above the stage count.
+- The name entry (a6+$CFA, a bit per player): after the ending (`$36DA`), and when the
+  continue count of a player runs out (`$3CD2`, over the frozen game, the count going on
+  under it). A score above an entry ($76C6) takes its row, the rows below go down. ENTER
+  YOUR INITIALS (message 15: big font, $0F = half a space), RANK SCORE AREA NAME (message
+  9, small, fix palette 2), the rows from fix row 12 every 3 rows (rank `$10284` big,
+  score in the narrow digits $80-$89 ending at column 19, area at column 21, name at
+  column 28), the player's row in fix palette 2.
+- Characters `$7A08`: A-Z , . $1A-$1D & ! ? space, $1E (rub out), $1F (end).
+  Up/left the previous one, down/right the next one (wrapping), A or B chooses (sound
+  $D0): after 3 characters only $1E/$1F. The current one in fix palette 1, shown 24
+  frames, hidden 12, over the bar (fix tile $491, palette 1) below. Every 61 frames two
+  counts go down: 10 (set again by any action) and 60; the entry ends when one runs out,
+  then 90 frames.
+- TOP RANKING (attract, `$7C96`): message 8 (big, palette 1), message 9, a row every 31
+  frames (a button: all), then the new entries blinking (7 frames) for $27 x 14 frames.

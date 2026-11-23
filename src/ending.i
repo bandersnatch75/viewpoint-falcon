@@ -196,6 +196,15 @@ ending_flow:
 .end:	clr.b	en_planet+PO_ACT
 	clr.b	en_ship+PO_ACT
 	clr.b	en_trail+PO_ACT
+	movem.l	d0/a0,-(sp)		; (the credits gone)
+	lea	enemy_data,a0
+	move.w	#ENEMY_MAX*ENEMY_ENTRY/2-1,d0
+.ce:	clr.w	(a0)+
+	dbra	d0,.ce
+	movem.l	(sp)+,d0/a0
+	moveq	#1,d0			; the name entry, then the title screens
+	bsr	name_begin
+	bne.s	.x
 	sf	pl_gone
 	bsr	scene_end
 .x:	rts

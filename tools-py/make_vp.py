@@ -40,8 +40,14 @@ HUD_GLYPHS = ([(f"D{d}", 0x330 + d, 0) for d in range(10)] +
 # yellow "INSERT COIN" / "PUSH START" below
 BIG_CHARS = "CONTIUE?0123456789SAGLR"
 BIG_RED = "0123456789"                  # the stage number of STAGE n CLEAR (fix palette 1)
-OVERLAY_SMALL = ([(f"O{c}", 0x300 + ord(c), 2) for c in "INSERTCOPUHADYLB"] +
-                 [(f"W{d}", 0x330 + d, 0) for d in range(10)])   # white digits (the bonus)
+OVERLAY_SMALL = ([(f"O{c}", 0x300 + ord(c), 2) for c in "INSERTCOPUHADYLBKM"] +
+                 [(f"W{d}", 0x330 + d, 0) for d in range(10)] +  # white digits (the bonus)
+                 [("UL", 0x491, 1)])     # the name entry's cursor bar ($792A: $1491)
+# the big font of the fix layer ($105A8: width, height, tiles) for the name entry and
+# the ranking ($7300, $7784), in fix palettes 0 (white), 1 (red), 2 (yellow)
+FONT_CODES = ([0x20] + list(range(0x41, 0x5B)) + list(range(0x30, 0x3A)) + list(range(0x80, 0x8A))
+              + [0x7F, 0x2C, 0x2E, 0x26, 0x21, 0x3F] + list(range(0x1A, 0x20)))
+FONT_PALS = (0, 1, 2)
 GO_GID, GO_FRAME = 0x6D, 4          # game over scene ($448C): background + wreck
 GO_LETTERS = 0x61                   # its letters (8 x 24 frames, $45E4, anim $4614)
 P1_ROM = os.path.join(ROMS, "051-p1.p1")
@@ -1932,6 +1938,12 @@ def main_render():
             a += W_(a)
             for k in range(4):
                 overlay_data += overlay_glyph(W_(a + 2 + 2 * k), 1)
+        for pal in FONT_PALS:               # the big font (font_map: vpkinds.i)
+            for c in FONT_CODES:
+                a = 0x105A8 + 2 * c
+                a += W_(a)
+                for k in range(p_rom[a] * p_rom[a + 1]):
+                    overlay_data += overlay_glyph(W_(a + 2 + 2 * k), pal)
 
         # --- Build tile bank ---
         # Key: (tile_code, pal_slot, hflip, vflip) -> bank index
@@ -2449,6 +2461,28 @@ def main_render():
         names += [f"BIGR{d}_{k}" for d in BIG_RED for k in range(4)]
         for i, name in enumerate(names):
             f.write(f"OG_{name}\tequ\t{i}\n")
+        # font_map: per code, width (1-2) << 12 | first glyph in fix palette 0 (0: none);
+        # the glyphs of palette p at + p * FONT_STRIDE (top row, then bottom row)
+        W_ = lambda a: struct.unpack_from(">H", p_rom, a)[0]
+        fmap, g = [0] * 256, len(names)
+        for c in FONT_CODES:
+            a = 0x105A8 + 2 * c
+            a += W_(a)
+            assert p_rom[a + 1] == 2 and p_rom[a] in (1, 2), hex(c)
+            fmap[c] = p_rom[a] << 12 | g
+            g += p_rom[a] * 2
+        f.write(f"FONT_STRIDE\tequ\t{g - len(names)}\t\t; glyphs of the big font per palette\n")
+        f.write("font_map:\n")
+        for i in range(0, 256, 16):
+            f.write("\tdc.w\t" + ",".join(str(x) for x in fmap[i:i + 16]) + "\n")
+        # the ranking at power on ($10C56: score BCD.l, area.w, name 4 bytes)
+        f.write("rank_default:\t\t; score.l, area.w, name (4 bytes), x 5\n")
+        for i in range(5):
+            e = 0x10C56 + 10 * i
+            f.write(f"\tdc.l\t{int(format(struct.unpack_from('>I', p_rom, e)[0], 'x'))}\n\tdc.w\t{W_(e + 4)}\n"
+                    f"\tdc.b\t{','.join(str(b) for b in p_rom[e + 6:e + 10])}\n")
+        f.write("name_chars:\t\t; the name entry's characters ($7A08)\n\tdc.b\t"
+                + ",".join(str(W_(0x7A08 + 2 * i)) for i in range(38)) + "\n\teven\n")
 
     # animations ($5AC0 scripts) expanded: length.w, loop.w, event.w, frame fields
     with open(os.path.join(DATA, "vpkinds.i"), "a") as f:

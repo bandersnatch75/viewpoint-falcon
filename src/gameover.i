@@ -73,7 +73,11 @@ game_flow:
 	cmp.w	#GS_ENDING,game_state
 	beq	.run
 	bra	.frozen
-.nen:	cmp.w	#GS_TITLE,d1		; title screens, launch (intro.i)
+.nen:	cmp.w	#GS_NAME,d1		; the name entry (ranking.i)
+	bne.s	.nne
+	bsr	name_flow
+	bra	.frozen
+.nne:	cmp.w	#GS_TITLE,d1		; title screens, launch (intro.i)
 	blo.s	.notin
 	bsr	intro_flow
 	bra	.frozen
@@ -87,6 +91,9 @@ game_flow:
 	bhi.s	.lives
 	cmp.w	#DEAD_GO,d2
 	blo	.frozen
+	moveq	#0,d0			; a score of the ranking: the name entry
+	bsr	name_begin		;  first ($3CD2)
+	bne	.frozen
 	bsr	continue_start
 	bra	.frozen
 .lives:	cmp.w	#DEAD_FADE0,d2		; fade out, black, then the restart
@@ -376,10 +383,19 @@ new_game:
 	clr.w	rs_point
 	sf	rs_dec
 	sf	stage_died
+	ifd	SCORETEST		; (test: a score at the start)
+	move.l	#SCORETEST,score
+	endc
 	ifd	ENDTEST			; (test: the ending at once)
 	bsr	ending_begin
 	else
 	bsr	restart_begin
+	endc
+	ifd	NAMETEST		; (test: the name entry at once, over stage 1)
+	moveq	#1,d0
+	bsr	name_begin
+	sf	blackout
+	sf	pl_dead
 	endc
 	movem.l	(sp)+,d0/a0-a1
 	rts

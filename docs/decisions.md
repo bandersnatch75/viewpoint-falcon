@@ -337,10 +337,22 @@ repeated in `CLAUDE.md` (Architecture decisions).
 - The ending is stage 8 (`STG8.DAT`, `ending.i`): the stage engine runs its waves and its
   fixed floor (`floor_static`) while `ending_frame` plays the player slot's states with
   three player objects (planet, ship, trail); a new press of fire or its end goes to the
-  title screens. The name entry and the ranking are not ported.
+  title screens.
 - Memory (14 MB): the 3 MB front layer buffers made the sound's 4 MB V ROM allocation
   fail, the sound tables stayed unset and a sound request could crash (the stage 6
   commit). The front buffers lose the 20 repeated groups (`draw_front` wraps: 1.8 MB, 31
   ms per image at the start of stage 6) and `snd_req` does nothing without the sound.
 - `area1_set` no longer clears `floor_half`: stage 6 reached from stage 5 kept a full
   speed back layer.
+
+## 2026-11-23: the ranking and the name entry
+
+- `ranking.i`: the ranking (power on: `$10C56`), the name entry after the ending and
+  after the last ship lost (when the score enters the ranking), TOP RANKING in the title
+  cycle (after 600 frames of the title). Texts in the big font of the fix layer
+  (`font_map`, overlay glyphs in fix palettes 0, 1, 2) at the positions measured in MAME.
+- Differences: the continue count does not run under the name entry (the entry, then
+  the continue); the attract is only the title and TOP RANKING (no demo); the ranking is
+  not kept when the machine is switched off.
+- Test variants: `NAMETEST` (the entry at once), `NAMESCRIPT` (scripted controls),
+  `SCORETEST=n` (a score at the start), `ENDTEST` (the ending at once).
