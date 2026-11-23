@@ -260,6 +260,16 @@ main:
 	add.l	#VP_STG_MAX,a1
 	bsr	lzb_load
 	bmi	.file
+	ifd	RENDER_MODE
+	move.l	buffer,a0		; the tables of the original (vptab.i), made for
+	add.l	#VP_TABLES,a0		;  this program?
+	lea	vp_tables,a1
+	move.w	#VP_TABLES_SIZE/2-1,d0
+.tab:	move.w	(a0)+,(a1)+
+	dbra	d0,.tab
+	cmp.l	#VP_ID,vp_id
+	bne	.ident
+	endc
 	moveq	#1,d0			; stage 1 (the title screens show its floor)
 	ifd	STAGE
 	moveq	#STAGE,d0		; (test: the game starts at stage STAGE)
@@ -415,9 +425,13 @@ main:
 
 .memory:
 	move.l	#msg_memory,exit_msg
-	bra.s	.end
+	bra.s	.fail
+.ident:
+	move.l	#msg_ident,exit_msg
+	bra.s	.fail
 .file:
 	move.l	#msg_file,exit_msg
+.fail:	move.w	#1,exit_wait		; (a key, before the desktop redraws the screen)
 .end:
 	ifd	PERF
 	bsr	perf_print
@@ -2050,7 +2064,7 @@ stage_load:
 	movem.l	d0-d3/a0-a3,-(sp)
 	move.w	d0,stage_num
 	add.b	#'0',d0
-	move.b	d0,stg_name+3
+	move.b	d0,stg_name+8
 	lea	stg_name,a0
 	move.l	buffer,a1
 	bsr	lzb_load
@@ -4666,10 +4680,17 @@ tilt_step:	dc.w	-TILT_ACCEL*21,-TILT_ACCEL*SHIP_DU,0
 ship_tilt_frames:	dc.b	$80+12,11,10,9,$80+6,5,4,3,$80+0
 	even
 	endc
-name_dat:	dc.b	"VP.DAT",0
-stg_name:	dc.b	"STG1.DAT",0
-msg_memory:	dc.b	"Not enough memory",13,10,0
-msg_file:	dc.b	"VP.DAT unreadable (make, then emu/hd/)",13,10,0
+name_dat:	dc.b	"DATA",92,"VP.DAT",0
+stg_name:	dc.b	"DATA",92,"STG1.DAT",0	; (the digit patched: + 8)
+msg_memory:	dc.b	"Not enough memory: 14 MB are needed.",13,10,0
+msg_file:	dc.b	"The game data (folder DATA) are",13,10	; (40 columns: the desktop)
+		dc.b	"missing or cannot be read.",13,10,13,10
+		dc.b	"Put your own MAME ROM set,",13,10
+		dc.b	"VIEWPOIN.ZIP, next to INSTALL.PRG",13,10
+		dc.b	"and run it (see README.TXT).",13,10,0
+msg_ident:	dc.b	"The game data (folder DATA) are those",13,10
+		dc.b	"of another version: run INSTALL.PRG",13,10
+		dc.b	"again (see README.TXT).",13,10,0
 	ifd	BENCH
 bench_hdr:	dc.b	"MESURE: ",0
 	endc
@@ -4715,6 +4736,7 @@ cur_pal:	ds.w	1
 nav_delay:	ds.w	1
 pal_saved:	ds.l	256
 	ifd	RENDER_MODE
+	include	"vptab.i"		; tables of the original (VP.DAT)
 sh_off:		ds.w	1		; vm_spawn_shot: raw offset, distance words
 sh_raw:		ds.w	1
 sh_set:		ds.l	1		; vm_spawn_shot: the set of the type (0: ESHOT)

@@ -12,7 +12,7 @@
 	section	text
 
 ; a0 = file name (0-terminated), a1 = destination -> d0.l = decompressed size, or -1
-; (missing or unreadable file, or not in LZB1 format; N = 1). Preserves the other registers.
+; (missing or unreadable file, or not in LZB1 / LZB0 format; N = 1). Preserves the other registers.
 lzb_load:
 	movem.l	d1-d7/a0-a4,-(sp)
 	move.l	a1,a4			; a4 = destination
@@ -31,9 +31,11 @@ lzb_load:
 	trap	#1
 	lea	12(sp),sp
 	cmp.l	#12,d0
-	bne.s	.close
+	bne	.close
+	cmp.l	#"LZB0",lzb_header	; stored (the Falcon's converter): read as it is
+	beq.s	.stored
 	cmp.l	#"LZB1",lzb_header
-	bne.s	.close
+	bne	.close
 	move.l	a4,a3			; the stream: at destination + gap
 	add.l	lzb_header+8,a3
 	move.l	a3,-(sp)		; Fread(handle, all the rest, a3)
@@ -56,6 +58,23 @@ lzb_load:
 	move.l	lzb_header+4,d6
 	bsr.s	lzb_chunk
 	move.l	lzb_header+4,d0
+	movem.l	(sp)+,d1-d7/a0-a4
+	rts
+.stored:
+	move.l	a4,-(sp)		; Fread(handle, size, destination)
+	move.l	lzb_header+4,-(sp)
+	move.w	d7,-(sp)
+	move.w	#$3f,-(sp)
+	trap	#1
+	lea	12(sp),sp
+	move.l	d0,d5
+	move.w	d7,-(sp)		; Fclose
+	move.w	#$3e,-(sp)
+	trap	#1
+	addq.l	#4,sp
+	cmp.l	lzb_header+4,d5
+	bne.s	.err
+	move.l	d5,d0			; (N = 0)
 	movem.l	(sp)+,d1-d7/a0-a4
 	rts
 .close:	move.w	d7,-(sp)		; Fclose

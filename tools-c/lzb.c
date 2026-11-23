@@ -75,27 +75,15 @@ static void length(long v)
 	dst[nd++] = (unsigned char)v;
 }
 
-int main(int argc, char **argv)
+/* src (n bytes) -> the stream in dst (nd bytes), its gap; checked.  0: failed */
+static int lzb_pack(const unsigned char *data, long size, long *gap_out)
 {
-	if (argc != 3) {
-		fprintf(stderr, "usage: lzb in out\n");
-		return 1;
-	}
-	FILE *f = fopen(argv[1], "rb");
-	if (!f) {
-		perror(argv[1]);
-		return 1;
-	}
-	fseek(f, 0, SEEK_END);
-	n = ftell(f);
-	fseek(f, 0, SEEK_SET);
+	n = size;
 	src = malloc(n + 8);
 	dst = malloc(n + n / 64 + 64);
 	head = malloc(sizeof(int) << HBITS);
 	prev = malloc(sizeof(int) * (n + 1));
-	if (fread(src, 1, n, f) != (size_t)n)
-		return 1;
-	fclose(f);
+	memcpy(src, data, n);
 	memset(head, 0xff, sizeof(int) << HBITS);
 	long i = 0, lit = 0, gap = 0;
 	nd = 0;
@@ -152,7 +140,7 @@ int main(int argc, char **argv)
 			do { c = b[p++]; L += c; } while (c == 255);
 		}
 		for (long k = 0; k < L; k++) {
-			if (o >= p) { fprintf(stderr, "lzb: in place impossible (%ld)\n", o); return 1; }
+			if (o >= p) { fprintf(stderr, "lzb: in place impossible (%ld)\n", o); return 0; }
 			b[o++] = b[p++];
 		}
 		if (o >= n)
@@ -165,25 +153,59 @@ int main(int argc, char **argv)
 		}
 		M += MIN_LEN;
 		for (long k = 0; k < M; k++) {
-			if (o >= p) { fprintf(stderr, "lzb: in place impossible (%ld)\n", o); return 1; }
+			if (o >= p) { fprintf(stderr, "lzb: in place impossible (%ld)\n", o); return 0; }
 			b[o] = b[o - d];
 			o++;
 		}
 	}
 	if (o != n || memcmp(b, src, n)) {
 		fprintf(stderr, "lzb: check failed\n");
+		return 0;
+	}
+	free(b);
+	free(src);
+	free(head);
+	free(prev);
+	*gap_out = gap;
+	return 1;
+}
+
+static void lzb_header(unsigned char *e, long u, long gap)
+{
+	memcpy(e, "LZB1", 4);
+	for (int k = 0; k < 4; k++) {
+		e[4 + k] = (unsigned char)(u >> (24 - 8 * k));
+		e[8 + k] = (unsigned char)(gap >> (24 - 8 * k));
+	}
+}
+
+#ifndef LZB_LIB
+int main(int argc, char **argv)
+{
+	if (argc != 3) {
+		fprintf(stderr, "usage: lzb in out\n");
 		return 1;
 	}
+	FILE *f = fopen(argv[1], "rb");
+	if (!f) {
+		perror(argv[1]);
+		return 1;
+	}
+	fseek(f, 0, SEEK_END);
+	long size = ftell(f), gap;
+	fseek(f, 0, SEEK_SET);
+	unsigned char *data = malloc(size + 1), e[12];
+	if (fread(data, 1, size, f) != (size_t)size)
+		return 1;
+	fclose(f);
+	if (!lzb_pack(data, size, &gap))
+		return 1;
 	f = fopen(argv[2], "wb");
 	if (!f) {
 		perror(argv[2]);
 		return 1;
 	}
-	unsigned char e[12] = {'L', 'Z', 'B', '1'};
-	for (int k = 0; k < 4; k++) {
-		e[4 + k] = (unsigned char)(n >> (24 - 8 * k));
-		e[8 + k] = (unsigned char)(gap >> (24 - 8 * k));
-	}
+	lzb_header(e, n, gap);
 	fwrite(e, 1, 12, f);
 	fwrite(dst, 1, nd, f);
 	fclose(f);
@@ -191,3 +213,4 @@ int main(int argc, char **argv)
 	       (double)n / (nd + 12), gap);
 	return 0;
 }
+#endif

@@ -1,64 +1,115 @@
 ==============================================================================
-              Viewpoint - Atari Falcon030 port
-                               version 0.1
+                    VIEWPOINT - Atari Falcon030 port
+                             version {{VERSION}}
 ==============================================================================
 
-A personal, non-distributed port of Viewpoint ({{ORIGINAL_MACHINE}}, {{PUBLISHER}},
-{{YEAR}}) to the Atari Falcon030. Developed and tested under the Hatari
-emulator.
+An unofficial, non-commercial port of Viewpoint (Neo Geo, Sammy / Aicom,
+1992) to the Atari Falcon030: the game logic, the 68030 renderer and the
+sound are rewritten for the Falcon; the objects run the original's scripts.
+
+BRING YOUR OWN ROM: the programs contain nothing of the original game. Its
+graphics, scripts and sounds are read in your own MAME ROM set, once, by a
+converter run on the Falcon, or on a PC or a Mac (see 3). Developed and tested
+under the Hatari emulator.
 
 
 ------------------------------------------------------------------------------
 1. THE GAME
 ------------------------------------------------------------------------------
 
+An isometric shoot'em up in six stages. The whole of the original game: the
+title screens, the launch, the six stages and their bosses, the bombs, the
+options and the shield, the continues, the ending, the ranking and the name
+entry, the music and the sounds. Not ported: the demos of the attract mode.
+The ranking is not kept when the machine is switched off.
+
 
 ------------------------------------------------------------------------------
 2. REQUIREMENTS
 ------------------------------------------------------------------------------
 
-  - Atari Falcon030 (16 MHz), RGB monitor / TV (PAL 50 Hz) or VGA monitor;
-  - memory: ;
-  - also runs on: Atari TT030, Falcon with an accelerator card (CT60).
-
-Installation: copy VP.PRG and the .DAT files into the same folder, then
-run VP.PRG from the desktop.
+  - Atari Falcon030, 14 MB of ST-RAM, RGB monitor / TV (PAL 50 Hz) or VGA
+    monitor; 26 MB free on the hard disk or memory card (10 MB when the
+    conversion is made on a PC or a Mac);
+  - your own MAME ROM set "viewpoin" (viewpoin.zip, not included).
 
 
 ------------------------------------------------------------------------------
-3. CONTROLS
+3. INSTALLATION
 ------------------------------------------------------------------------------
 
-  Esc                 quit
+On the Falcon (about 4 minutes):
+
+  1. copy the folder VIEWPT to the Falcon, and your viewpoin.zip into it;
+  2. run INSTALL.PRG, press Return: it checks the ROMs and makes the folder
+     DATA;
+  3. run VP.PRG. viewpoin.zip is not needed any more.
+
+  The files of the set also do, without the zip: next to INSTALL.PRG or in a
+  folder VIEWPOIN.
+
+Or on a PC, a Mac or Linux (a few seconds; the files are compressed):
+
+  1. put viewpoin.zip into the folder PC and run the converter there
+     (vpconv.exe, vpconv-mac or vpconv-linux). A Mac may ask to allow a
+     program that was downloaded: right click, Open;
+  2. copy the folder VIEWPT to the Falcon, and the folder DATA that was made
+     into it;
+  3. run VP.PRG.
+
+     From a terminal: vpconv-mac my/viewpoin.zip my/DATA
+
+The ROM set is the parent set "viewpoin" of MAME; the files are recognised by
+their size and CRC32, whatever their names:
+
+  051-p1.p1  1048576  17aa899d        051-v2.v1  2097152  019978b6
+  051-s1.s1   131072  9fea5758        051-v4.v2  2097152  5758f38c
+  051-m1.m1   131072  8e69f29a        051-c1.c1  2097152  d624c132
+                                      051-c2.c2  2097152  40d69f1e
+
+The data files go with their version of VP.PRG: with a new version, run its
+converter again (the game says so when they do not match).
+
+  VP.PRG         the game
+  INSTALL.PRG    the converter (needed once)
+  DATA           the data files
 
 
 ------------------------------------------------------------------------------
-4. FEATURES OF THE PORT
+4. CONTROLS
 ------------------------------------------------------------------------------
 
-  - Game logic at a fixed 50 Hz, like the original: speeds, timers and
-    animations kept as they are, whatever the number of frames displayed.
-  - RGB / TV and VGA monitors, TT030 and fast RAM detected at startup.
-  - Clean return to the desktop.
+  Joystick, arrows, joypad (port A)   move
+  Fire, Space, joypad A               fire (hold: charged shot)
+  Alt, left Shift, joypad B           bomb
+  5                                   insert a coin
+  1, Return, joypad Option            start, continue
+  Esc                                 quit
 
 
 ------------------------------------------------------------------------------
-5. CREDITS
+5. FEATURES OF THE PORT
 ------------------------------------------------------------------------------
 
-Viewpoint ({{ORIGINAL_MACHINE}}, {{YEAR}})
-  Publisher ............. {{PUBLISHER}}
-  (developer, programming, graphics, music, cover art)
+  - The rules, the speeds and the scripts of the original, at its own rate
+    (59 frames a second), whatever the number of images displayed.
+  - Original music and sounds: the sound driver on the 68030, the YM2610
+    played by the DSP56001.
+  - 320x200 in 64 colours, chosen for each stage.
+  - RGB / TV and VGA monitors; clean return to the desktop.
 
-All graphics, music, sounds, texts and game design are those of the
-original and belong to their authors and rights holders. This port is a
-personal learning project, non-commercial and not distributed.
 
-Third-party code the port directly relies on
-  - (original code run or transcribed, players, decompressors...)
+------------------------------------------------------------------------------
+6. CREDITS
+------------------------------------------------------------------------------
+
+Viewpoint (Neo Geo, 1992): Sammy, Aicom. All graphics, music, sounds, texts
+and game design belong to their authors and rights holders. This port is a
+personal, non-commercial project, not affiliated with them.
 
 Tools used (not included in the program)
-  - vasm and vlink (Volker Barthelmann, Frank Wille): 68030 assembler;
+  - vasm (Volker Barthelmann, Frank Wille): 68030 assembler;
+  - gcc for m68k-atari-mint (Thorsten Otto): INSTALL.PRG;
   - a56 (Quinn Jensen): DSP56001 assembler;
-  - Hatari: Atari emulator; EmuTOS: free TOS;
+  - Hatari: Atari emulator; EmuTOS: free TOS; MAME: the original, measured;
   - Python, NumPy, Pillow, Capstone.

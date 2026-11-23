@@ -17,7 +17,7 @@ for v in "${VARIANTS[@]}"; do
   # shellcheck disable=SC2086
   $VASM ${v#*:} -o "$OUT/${v%%:*}.PRG" "$ROOT/src/$MAIN_SRC" || exit 1
 done
-cp "$ROOT"/emu/hd/*.DAT "$OUT/" 2>/dev/null
+cp -r "$ROOT"/emu/hd/DATA "$OUT/" 2>/dev/null
 sed 's/$/\r/' "$ROOT/docs/hardware-tests.md" > "$OUT/TESTS.TXT"
 [ -f "$ROOT/readme.txt" ] && sed 's/$/\r/' "$ROOT/readme.txt" > "$OUT/README.TXT"
 ( cd "$OUT" && md5 -r *.PRG > VERSION.TXT; git -C "$ROOT" describe --tags --always --dirty >> VERSION.TXT )

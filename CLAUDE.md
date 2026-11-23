@@ -1,14 +1,20 @@
 # Viewpoint -> Atari Falcon030 / TT030
 
-Personal port (not distributed) of Viewpoint ({{ORIGINAL_MACHINE}}, {{PUBLISHER}} {{YEAR}}) to the
+Port ("bring your own ROM") of Viewpoint (Neo Geo, Sammy / Aicom 1992) to the
 Atari Falcon030 (then TT030, CT60), tested under Hatari on macOS. Project built with the atari-port-kit (/Users/laurent/Projets/atari-port-kit):
 the method is in `/Users/laurent/Projets/atari-port-kit/FRAMEWORK.md`. Code, comments, docs and commit messages in English;
 explain the choices to the owner in French.
 
 ## Commands
 - `make`: assembles `src/*.s` -> `build/VP.PRG` (the game) and `build/tests/*.PRG` (test
-  variants, tools), data generated in `build/data/`; everything is copied to `emu/hd/` (= drive
-  C: of the Falcon, flat).
+  variants, tools), data generated in `build/data/`; the programs are copied to `emu/hd/` (= drive
+  C: of the Falcon), the data files go into `emu/hd/DATA/` (`DATA\` on the Falcon).
+- `scripts/release.sh VERSION`: the archive in `build/release/` (VP.PRG, INSTALL.PRG, README.TXT, the PC
+  converters), audited against the ROMs. No table of the ROM is assembled into the programs:
+  `make_vp.py` puts them in VP.DAT (`tab()`, `vptab.i` in the bss).
+- The player's converter: `src/conv` in C, the twin of `make_vp.py` (**any change of `make_vp.py`'s output
+  goes into `conv.c` too**): `scripts/conv_test.sh` (same files to the byte, on the Mac), `scripts/conv-build.sh`
+  (INSTALL.PRG, vpconv for Mac / Windows / Linux), `scripts/conv_fat.sh` (INSTALL.PRG on a FAT16 image).
 - `scripts/run.sh [PROG.PRG]`: Hatari in a window (interactive use); `JOYPAD=1`: joypad A
   emulated on the keyboard.
 - `scripts/shot.sh [PROG.PRG] [VBL] [out.png]`: capture without a window after N VBLs (50/s), in

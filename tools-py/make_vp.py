@@ -14,12 +14,16 @@ import os
 import struct
 import subprocess
 import sys
+import zlib
 
 import numpy as np
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import lzb as lzb_mod
+
 ROOT = os.path.join(os.path.dirname(__file__), "..")
 DATA = os.path.join(ROOT, "build", "data")
-HD = os.path.join(ROOT, "emu", "hd")
+HD = os.path.join(ROOT, "emu", "hd", "DATA")
 ROMS = os.path.join(ROOT, "emu", "mame", "roms", "viewpoin")
 C1_ROM = os.path.join(ROMS, "051-c1.c1")
 C2_ROM = os.path.join(ROMS, "051-c2.c2")
@@ -1598,6 +1602,7 @@ STG_HDR = ["MAGIC", "FLOOR_TILES", "FLOOR_MAP", "FLOOR_COLS", "FLOOR_LOOP", "FLO
            "NDECOR", "SHOTS", "SECW", "NSECW", "FLOOR_HALF", "FRONT", "FLOOR_STATIC",
            "END_PLANET", "END_SHIP"]
 STG_HDR_SIZE = 4 * 48
+LZB_MARGIN = 4096               # decompression in place: bytes after the data (any compressor)
 SET_PARTS = 0x7FFE              # first word of a compound frame (instead of a command list)
 # tables copied into the program at a stage's load (src/vp.s stage_load), in this order
 STG_COPY = ["kind_table", "type_kind", "restart_table", "gate_table", "wall_posts",
@@ -1728,14 +1733,6 @@ def main_render():
                 part_spawns.append((k, param, u0 + pt["off"][1], v0 + pt["off"][0], ang, pos16))
                 k = pt["next"]
         for k, pt in enumerate(parts):
-            sp = next((x for x in part_spawns if x[0] == k), None)
-            fr = 0
-            if sp:
-                out, _ = vp_paths.simulate(p_rom, pt["type"], sp[1], 300, PLAYER_VU, True,
-                                           (sp[2], sp[3]), True, sp[4], pt["script"], limits, sp[5])
-                nfr = rom_frame_count(p_rom, pt["gid"])
-                fr = next((f for *_, f in out if 0 <= f < nfr), 0)
-            pt["first"] = fr
             gid = pt["gid"]
             if pt["state"] == 6:            # sliding wall ($DA98): posts shown one by one
                 pt["posts"] = compound_posts(p_rom, gid)
@@ -1794,6 +1791,7 @@ def main_render():
         key_to_slot = {}
         slot_rgb = []
         pal_slot = {}
+        recipe = []                     # per distinct colour: its centre, its weight
         for p in used_pals:
             key = tuple(floor_pals[p])
             if key not in key_to_slot:
@@ -1913,11 +1911,19 @@ def main_render():
                 lab = np.argmin(((X[:, None] - cent[None]) ** 2).sum(2), 1)
                 used = sorted(set(lab))
                 newc = {k: i + 1 for i, k in enumerate(used)}
-                crgb = {}                         # (each centre: the weighted mean colour)
+                # each centre: the mean colour, in integers (weights 1-255 in each centre);
+                # the centres and weights are the palette's recipe, for the converter in C
+                # (src/conv/conv.c), which reads the colours in the ROM
+                crgb, w8 = {}, np.zeros(len(rgbs), int)
                 for k in used:
-                    m = lab == k
-                    crgb[newc[k]] = tuple(int(round(v)) for v in
-                                          (pts[m] * wts[m, None]).sum(0) / wts[m].sum())
+                    m = np.nonzero(lab == k)[0]
+                    top = wts[m].max()
+                    for i in m:
+                        w8[i] = max(1, int(round(255 * wts[i] / top)))
+                    tot = int(w8[m].sum())
+                    crgb[newc[k]] = tuple((2 * sum(int(w8[i]) * rgbs[i][c] for i in m) + tot) // (2 * tot)
+                                          for c in range(3))
+                recipe = [(newc[lab[i]], int(w8[i])) for i in range(len(rgbs))]
                 old_to_new = {all_rgb[r]: newc[lab[i]] for i, r in enumerate(rgbs)}
                 for k, v in color_remap.items():
                     if v:
@@ -2139,17 +2145,6 @@ def main_render():
             assert pt["atab"] == 0 or ROM_BASE <= pt["atab"] < ROM_END
             assert pt["path"] == 0 or ROM_BASE <= pt["path"] < ROM_END
 
-        # Collision box per kind: first shown frame, the top 2/3 for air objects
-        kind_boxes = []
-        for k, pt in enumerate(parts):
-            cls = pt["cls"]
-            tiles = sets[f"K{k}"][1][pt["first"]] or [(0, 0, 0, None)]
-            x0 = min(x for x, _, _, _ in tiles); x1 = max(x for x, _, _, _ in tiles) + 16
-            y0 = min(y for _, y, _, _ in tiles); y1 = max(y for _, y, _, _ in tiles) + 16
-            if cls == KIND_AIR:
-                y1 = y0 + (y1 - y0) * 2 // 3
-            kind_boxes.append((x0 + 2, y0 + 2, x1 - x0 - 4, y1 - y0 - 4))
-
         # sprite sets: frame offset table (words, from the set start) then lists
         set_data = {}
         for name, lists in set_lists.items():
@@ -2263,9 +2258,9 @@ def main_render():
         # the tables copied into the program
         tabs = {}
         kt = bytearray()
-        for k, (pt, box) in enumerate(zip(parts, kind_boxes)):
+        for k, pt in enumerate(parts):
             vmin, vmax, uchk = STATE_RANGE.get(pt["state"], STATE_RANGE[1])
-            e = struct.pack(">I6hIBBIBBhhhBBhhhIBB", kset[k], box[0], box[1], box[2], box[3],
+            e = struct.pack(">I6hIBBIBBhhhBBhhhIBB", kset[k], 0, 0, 0, 0,     # (4 words: free)
                             pt["cls"], pt["hp"], pt["atab"], pt["beh"], pt["field"],
                             pt["path"], pt["pidx"], pt["flags"], pt["next"], pt["off"][0],
                             pt["off"][1], pt["state"], int(uchk), vmin, vmax,
@@ -2280,7 +2275,7 @@ def main_render():
         Lw = lambda a: struct.unpack_from(">I", p_rom, a)[0]
         Ww = lambda a: struct.unpack_from(">H", p_rom, a)[0]
         cps, a = [], Lw(Lw(Lw(0x80000) + 4 * area) + 10) & 0xFFFFFF
-        while Ww(a) != 0xFFFF:
+        while a and Ww(a) != 0xFFFF:    # (none in the ending)
             if Ww(a) < 0x7FFF:
                 cps.append(Ww(a))
             a += 2
@@ -2345,7 +2340,7 @@ def main_render():
                 vmt_cases.append(dict(kind=k, type=parts[k]["type"], script=parts[k]["script"],
                                       param=param, angle=ang, u=u, v=v, pv=pv[0], pu=pv[1],
                                       pos16=pos16, frames=VMT_FRAMES, area=area))
-        info = dict(sets=sets, tabs={n: len(t) for n, t in tabs.items()}, vmt=vmt_cases,
+        info = dict(recipe=recipe, sets=sets, tabs={n: len(t) for n, t in tabs.items()}, vmt=vmt_cases,
                     parts=parts, first=first_part, set_lists=set_lists)
         print(f"Stage {stage}: {len(blob)} bytes")
         return bytes(blob), hdr, fixed, info
@@ -2373,20 +2368,14 @@ def main_render():
     trig_data = bytes(p_rom[TRIG_BASE:TRIG_END])
 
     def lzb(raw, name):
-        """Compress raw into emu/hd/name -> buffer size for in-place decompression."""
+        """Compress raw into DATA/name (LZB_MARGIN: room for the decompression in place,
+        whatever the compressor)."""
         raw_path = os.path.join(DATA, name.lower().replace(".dat", ".bin"))
-        open(raw_path, "wb").write(raw)
         dat_path = os.path.join(HD, name)
-        subprocess.run([os.path.join(ROOT, "build", "lzb"), raw_path, dat_path], check=True)
-        d = open(dat_path, "rb").read()
-        magic, u, gap = struct.unpack(">4sLL", d[:12])
-        assert magic == b"LZB1" and u == len(raw)
-        print(f"{name}: {len(raw)} bytes, {len(d)} compressed")
-        return (max(u, gap + len(d) - 12) + 15) & ~15
+        n = lzb_mod.pack_file(raw, raw_path, dat_path, LZB_MARGIN)
+        print(f"{name}: {len(raw)} bytes, {n} compressed", flush=True)
 
-    stg_max = 0
-    for s in STAGES:
-        stg_max = max(stg_max, lzb(built[s][0], f"STG{s}.DAT"))
+    stg_max = (max(len(built[s][0]) for s in STAGES) + LZB_MARGIN + 15) & ~15
     # common file: at the end of the stage area
     common = bytearray()
 
@@ -2401,7 +2390,130 @@ def main_render():
     go_offset = cput(go_blob)
     ti_offset = cput(ti_blob)
     a0_offset = cput(a0_blob)
-    buf_size = stg_max + lzb(bytes(common), "VP.DAT")
+
+    # Tables of the original the program uses: in VP.DAT, copied into the program's BSS
+    # (vptab.i) at the start; nothing of the ROM is in the program.  equs: the equates
+    equs, tables = [], []               # tables: (label, bytes, comment)
+
+    def tab(label, data, comment=""):
+        tables.append((label, bytes(data) + bytes(len(data) & 1), comment))
+
+    def anim_tab(label, a):             # $5AC0 script: length.w, loop.w, event.w, frame fields
+        fr, lp, ev = expand_anim(p_rom, a)
+        tab(f"anim_{label}", struct.pack(">Hhh", len(fr), lp, ev) + bytes(fr), f"${a:06X}")
+    # game over letters ($45E4: gid:frame, y8, x16 per letter) and their animation
+    gl = b""
+    for i in range(8):
+        gf, y8, x16 = (struct.unpack_from(">H", p_rom, 0x45E4 + 6 * i + 2 * k)[0] for k in range(3))
+        gl += struct.pack(">Hhh", gf & 0xFF, x16 >> 4, NG_SCREEN_Y0 - (y8 >> 4) - Y_CROP)
+    tab("go_letters", gl, "base frame (1-based), x, y (px, Falcon)")
+    anim_tab("go", 0x4614)
+
+    # launch animations: ship $B416 (step 2), sled $B426 / $B466, trail $B1EC (step 2)
+    for name, a in (("lship", 0xB416), ("lsled", 0xB426), ("lsled_end", 0xB466),
+                    ("ltrail", 0xB1EC)):
+        anim_tab(name, a)
+
+    # title texts: glyph indices (-2 space, -1 end), digits and CREDIT glyphs; the
+    # ship animation ($475A)
+    for name, gl in ti_glyphs["msgs"].items():
+        tab(f"ti_{name.lower()}", struct.pack(f">{len(gl) + 1}b", *gl, -1))
+    equs.append(f"TG_D0\tequ\t{ti_glyphs['d0']}\nTG_CR0\tequ\t{ti_glyphs['cr0']}\n"
+                f"TG_C0\tequ\t{ti_glyphs['c0']}\n")
+    anim_tab("title", 0x475A)
+
+    # HUD and overlay glyph indices (the glyphs: in the stage files)
+    equs.append(f"HG_BYTES\tequ\t{8 * n_planes}\t\t; HUD glyph: 8 rows of plane bytes\n")
+    for i, (name, tile, pal) in enumerate(HUD_GLYPHS):
+        equs.append(f"HG_{name}\tequ\t{i}\n")
+    equs.append(f"OG_BYTES\tequ\t{8 * (n_planes + 1)}\t\t; overlay glyph: 8 x (mask, planes)\n")
+    names = [f"BIG{BIG_CHARS.index(ch)}_{k}" for ch in BIG_CHARS for k in range(4)]
+    names += [name for name, _, _ in OVERLAY_SMALL]
+    names += [f"PAD{i}" for i in range(-len(names) % 4)]
+    names += [f"BIGR{d}_{k}" for d in BIG_RED for k in range(4)]
+    for i, name in enumerate(names):
+        equs.append(f"OG_{name}\tequ\t{i}\n")
+    # font_map: per code, width (1-2) << 12 | first glyph in fix palette 0 (0: none);
+    # the glyphs of palette p at + p * FONT_STRIDE (top row, then bottom row)
+    W_ = lambda a: struct.unpack_from(">H", p_rom, a)[0]
+    fmap, g = [0] * 256, len(names)
+    for c in FONT_CODES:
+        a = 0x105A8 + 2 * c
+        a += W_(a)
+        assert p_rom[a + 1] == 2 and p_rom[a] in (1, 2), hex(c)
+        fmap[c] = p_rom[a] << 12 | g
+        g += p_rom[a] * 2
+    equs.append(f"FONT_STRIDE\tequ\t{g - len(names)}\t\t; glyphs of the big font per palette\n")
+    tab("font_map", struct.pack(">256H", *fmap))
+    # the ranking at power on ($10C56: score BCD.l, area.w, name 4 bytes)
+    rk = b""
+    for i in range(5):
+        e = 0x10C56 + 10 * i
+        rk += struct.pack(">LH", int(format(struct.unpack_from(">I", p_rom, e)[0], "x")), W_(e + 4))
+        rk += p_rom[e + 6:e + 10]
+    tab("rank_default", rk, "score.l, area.w, name (4 bytes), x 5")
+    tab("name_chars", bytes(W_(0x7A08 + 2 * i) for i in range(38)), "the name entry's characters ($7A08)")
+
+    # animations ($5AC0 scripts) expanded
+    for name, a in (("shot", 0xAF54), ("shot_imp", 0xB070), ("charge12", 0xAF60),
+                    ("charge34", 0xAF80), ("charge_imp", 0xB08A), ("glow0", 0xAFA0),
+                    ("glow0f", 0xAFE0), ("glow1", 0xB020), ("sat0", 0xB17C), ("sat1", 0xB148),
+                    ("shield", 0xB124), ("bomb1", 0xB254), ("bomb2", 0xB30E), ("blast", 0xB3D4),
+                    ("end_planet", 0xB478), ("end_ship", 0xB416), ("end_trail", 0xB1EC)):
+        anim_tab(name, a)
+    tab("missile_frames", p_rom[0xB354:0xB354 + 128],
+        "bomb H missile frame by heading ($B354): bit 7 = flipped, frame 1-based")
+
+    # skip length tables of the path interpreter ($F0D6): opcodes, motion commands, tests
+    for name, a, n in (("vm_len_ops", 0xF126, 0x80), ("vm_len_cmds", 0xF11E, 0x80),
+                       ("vm_len_tests", 0xF7C4, 0x80)):
+        tab(name, p_rom[a:a + n])
+
+    # stage clear ($7F64): bonus per stage ($8110) and extras by condition ($812C, $AEDE),
+    # BCD there; the texts ($124B6 11, 12: big STAGE   CLEAR, small CLEAR BONUS; the
+    # stage number $726B in palette 1, the bonus $7212): Falcon x, y of fix cells
+    def bcd(v):
+        return int(f"{v:x}")
+
+    def fix_xy(col, row):               # (row: fix map row, 2 = the top line)
+        return col * 8, (row - 2) * 8 - Y_CROP
+
+    def text_pos(i):
+        a = 0xFF26 + 2 * i
+        a += struct.unpack_from(">H", p_rom, a)[0]
+        while p_rom[a] != 0x0A:
+            a += 1
+        return fix_xy(p_rom[a + 2], p_rom[a + 1] + 2)
+    tab("stage_bonus", struct.pack(">7L", *(bcd(struct.unpack_from(">I", p_rom, 0x8110 + 4 * i)[0])
+                                            for i in range(7))))
+    tab("bonus_extra", struct.pack(">5L", *(bcd(struct.unpack_from(">I", p_rom, 0x812C + 4 * i)[0])
+                                            for i in range(5))))
+    for name, i in (("CLEAR", 11), ("CBONUS", 12)):
+        x, y = text_pos(i)
+        equs.append(f"TX_{name}_X\tequ\t{x}\nTX_{name}_Y\tequ\t{y}\n")
+    for name, a in (("SNUM", 0x726B), ("BONUS", 0x7212)):
+        x, y = fix_xy((a - 0x7000) // 32, (a - 0x7000) % 32)
+        equs.append(f"TX_{name}_X\tequ\t{x}\nTX_{name}_Y\tequ\t{y}\n")
+
+    # player stick table ($95F2: stick bits up/down/left/right -> offset in $9602: dv.w du.w)
+    tab("pl_stick_idx", p_rom[0x95F2:0x9602])
+    tab("pl_stick", p_rom[0x9602:0x9602 + 36])
+
+    tab_blob = bytearray(4) + b"".join(d for _, d, _ in tables)     # (first: VP_ID)
+    tab_offset = cput(tab_blob)
+    buf_size = stg_max + ((len(common) + LZB_MARGIN + 15) & ~15)
+
+    with open(os.path.join(DATA, "vpkinds.i"), "w") as f:
+        f.write("; generated by tools-py/make_vp.py --render: do not edit\n")
+        f.write("; (the stage tables: kind_table, type_kind, restart_table, gate_table, wall_posts,\n"
+                ";  floor_limit_list, hud_glyphs, overlay_glyphs come from STGn.DAT: src/vp.s)\n")
+        f.writelines(equs)
+    with open(os.path.join(DATA, "vptab.i"), "w") as f:
+        f.write("; generated by tools-py/make_vp.py --render: do not edit\n"
+                "; tables of the original, copied from VP.DAT at the start (bss)\n")
+        f.write("vp_tables:\nvp_id:\tds.l\t1\n")
+        for name, data, comment in tables:
+            f.write(f"{name}:\tds.b\t{len(data)}" + (f"\t\t; {comment}" if comment else "") + "\n")
 
     s1 = built[1]
     sets1 = s1[3]["sets"]
@@ -2410,6 +2522,8 @@ def main_render():
         f.write("; generated by tools-py/make_vp.py --render: do not edit\n")
         f.write(f"VP_SIZE\t\tequ\t{buf_size}\t\t; buffer: a stage (STGn.DAT), then VP.DAT\n")
         f.write(f"VP_STG_MAX\tequ\t{stg_max}\t\t; stage area (in-place decompression)\n")
+        f.write(f"VP_TABLES\tequ\t{tab_offset}\t\t; tables of vptab.i: to copy into the bss\n")
+        f.write(f"VP_TABLES_SIZE\tequ\t{len(tab_blob)}\n")
         f.write(f"VP_STAGES\tequ\t{max(s for s in STAGES if s != END_STAGE)}\t\t; stages: 1..VP_STAGES\n")
         f.write(f"VP_END_STAGE\tequ\t{END_STAGE}\t\t; the ending's file (STG8.DAT)\n")
         f.write("; stage file header (longs, offsets from the buffer)\n")
@@ -2478,139 +2592,31 @@ def main_render():
         f.write(f"VP_PAGES\tequ\t1\n")
         f.write(f"RENDER_MODE\tequ\t1\n")
 
-    with open(os.path.join(DATA, "vpkinds.i"), "w") as f:
-        f.write("; generated by tools-py/make_vp.py --render: do not edit\n")
-        f.write("; (the stage tables: kind_table, type_kind, restart_table, gate_table, wall_posts,\n"
-                ";  floor_limit_list, hud_glyphs, overlay_glyphs come from STGn.DAT: src/vp.s)\n")
+    # identity of the data layout: what the program was assembled with must be what the
+    # files were made with (VP_ID, first long of the tables)
+    vp_id = zlib.crc32("".join(
+        line.split(";")[0] for n in ("vp.i", "vpkinds.i", "vptab.i")
+        for line in open(os.path.join(DATA, n))).encode())
+    with open(os.path.join(DATA, "vp.i"), "a") as f:
+        f.write(f"VP_ID\t\tequ\t${vp_id:08X}\t; layout of the data files\n")
+    o = tab_offset - stg_max
+    common[o:o + 4] = struct.pack(">L", vp_id)
+    print(f"Data layout {vp_id:08X}")
+    for s in STAGES:
+        lzb(built[s][0], f"STG{s}.DAT")
+    lzb(bytes(common), "VP.DAT")
 
-    # game over letters ($45E4: gid:frame, y8, x16 per letter) and their animation
-    with open(os.path.join(DATA, "vpkinds.i"), "a") as f:
-        f.write("go_letters:\t\t; base frame (1-based), x, y (px, Falcon)\n")
-        for i in range(8):
-            gf, y8, x16 = (struct.unpack_from(">H", p_rom, 0x45E4 + 6 * i + 2 * k)[0] for k in range(3))
-            f.write(f"\tdc.w\t{gf & 0xFF},{x16 >> 4},{NG_SCREEN_Y0 - (y8 >> 4) - Y_CROP}\n")
-        fr, lp, ev = expand_anim(p_rom, 0x4614)
-        f.write(f"anim_go:\t\t; $004614\n\tdc.w\t{len(fr)},{lp},{ev}\n")
-        for i in range(0, len(fr), 32):
-            f.write("\tdc.b\t" + ",".join(str(x) for x in fr[i:i + 32]) + "\n")
-        f.write("\teven\n")
-
-    # launch animations: ship $B416 (step 2), sled $B426 / $B466, trail $B1EC (step 2)
-    with open(os.path.join(DATA, "vpkinds.i"), "a") as f:
-        for name, a in (("lship", 0xB416), ("lsled", 0xB426), ("lsled_end", 0xB466),
-                        ("ltrail", 0xB1EC)):
-            fr, lp, ev = expand_anim(p_rom, a)
-            f.write(f"anim_{name}:\t\t; ${a:06X}\n\tdc.w\t{len(fr)},{lp},{ev}\n")
-            for i in range(0, len(fr), 32):
-                f.write("\tdc.b\t" + ",".join(str(x) for x in fr[i:i + 32]) + "\n")
-            f.write("\teven\n")
-
-    # title texts: glyph indices (-2 space, -1 end), digits and CREDIT glyphs; the
-    # ship animation ($475A)
-    with open(os.path.join(DATA, "vpkinds.i"), "a") as f:
-        for name, gl in ti_glyphs["msgs"].items():
-            f.write(f"ti_{name.lower()}:\tdc.b\t" + ",".join(str(g) for g in gl) + ",-1\n")
-        f.write("\teven\n")
-        f.write(f"TG_D0\tequ\t{ti_glyphs['d0']}\nTG_CR0\tequ\t{ti_glyphs['cr0']}\n"
-                f"TG_C0\tequ\t{ti_glyphs['c0']}\n")
-        fr, lp, ev = expand_anim(p_rom, 0x475A)
-        f.write(f"anim_title:\t\t; $00475A\n\tdc.w\t{len(fr)},{lp},{ev}\n")
-        for i in range(0, len(fr), 32):
-            f.write("\tdc.b\t" + ",".join(str(x) for x in fr[i:i + 32]) + "\n")
-        f.write("\teven\n")
-
-    # HUD and overlay glyph indices (the glyphs: in the stage files)
-    with open(os.path.join(DATA, "vpkinds.i"), "a") as f:
-        f.write(f"HG_BYTES\tequ\t{8 * n_planes}\t\t; HUD glyph: 8 rows of plane bytes\n")
-        for i, (name, tile, pal) in enumerate(HUD_GLYPHS):
-            f.write(f"HG_{name}\tequ\t{i}\n")
-        f.write(f"OG_BYTES\tequ\t{8 * (n_planes + 1)}\t\t; overlay glyph: 8 x (mask, planes)\n")
-        names = [f"BIG{BIG_CHARS.index(ch)}_{k}" for ch in BIG_CHARS for k in range(4)]
-        names += [name for name, _, _ in OVERLAY_SMALL]
-        names += [f"PAD{i}" for i in range(-len(names) % 4)]
-        names += [f"BIGR{d}_{k}" for d in BIG_RED for k in range(4)]
-        for i, name in enumerate(names):
-            f.write(f"OG_{name}\tequ\t{i}\n")
-        # font_map: per code, width (1-2) << 12 | first glyph in fix palette 0 (0: none);
-        # the glyphs of palette p at + p * FONT_STRIDE (top row, then bottom row)
-        W_ = lambda a: struct.unpack_from(">H", p_rom, a)[0]
-        fmap, g = [0] * 256, len(names)
-        for c in FONT_CODES:
-            a = 0x105A8 + 2 * c
-            a += W_(a)
-            assert p_rom[a + 1] == 2 and p_rom[a] in (1, 2), hex(c)
-            fmap[c] = p_rom[a] << 12 | g
-            g += p_rom[a] * 2
-        f.write(f"FONT_STRIDE\tequ\t{g - len(names)}\t\t; glyphs of the big font per palette\n")
-        f.write("font_map:\n")
-        for i in range(0, 256, 16):
-            f.write("\tdc.w\t" + ",".join(str(x) for x in fmap[i:i + 16]) + "\n")
-        # the ranking at power on ($10C56: score BCD.l, area.w, name 4 bytes)
-        f.write("rank_default:\t\t; score.l, area.w, name (4 bytes), x 5\n")
-        for i in range(5):
-            e = 0x10C56 + 10 * i
-            f.write(f"\tdc.l\t{int(format(struct.unpack_from('>I', p_rom, e)[0], 'x'))}\n\tdc.w\t{W_(e + 4)}\n"
-                    f"\tdc.b\t{','.join(str(b) for b in p_rom[e + 6:e + 10])}\n")
-        f.write("name_chars:\t\t; the name entry's characters ($7A08)\n\tdc.b\t"
-                + ",".join(str(W_(0x7A08 + 2 * i)) for i in range(38)) + "\n\teven\n")
-
-    # animations ($5AC0 scripts) expanded: length.w, loop.w, event.w, frame fields
-    with open(os.path.join(DATA, "vpkinds.i"), "a") as f:
-        ANIMS = [("shot", 0xAF54), ("shot_imp", 0xB070), ("charge12", 0xAF60),
-                 ("charge34", 0xAF80), ("charge_imp", 0xB08A), ("glow0", 0xAFA0),
-                 ("glow0f", 0xAFE0), ("glow1", 0xB020), ("sat0", 0xB17C), ("sat1", 0xB148),
-                 ("shield", 0xB124), ("bomb1", 0xB254), ("bomb2", 0xB30E), ("blast", 0xB3D4),
-                 ("end_planet", 0xB478), ("end_ship", 0xB416), ("end_trail", 0xB1EC)]
-        for name, a in ANIMS:
-            fr, lp, ev = expand_anim(p_rom, a)
-            f.write(f"anim_{name}:\t\t; ${a:06X}\n\tdc.w\t{len(fr)},{lp},{ev}\n")
-            for i in range(0, len(fr), 32):
-                f.write("\tdc.b\t" + ",".join(str(x) for x in fr[i:i + 32]) + "\n")
-            f.write("\teven\n")
-        f.write("; bomb H missile frame by heading ($B354): bit 7 = flipped, frame 1-based\n")
-        f.write("missile_frames:\n")
-        for i in range(0, 128, 32):
-            f.write("\tdc.b\t" + ",".join(str(b) for b in p_rom[0xB354 + i:0xB354 + i + 32]) + "\n")
-
-    # skip length tables of the path interpreter ($F0D6): opcodes, motion commands, tests
-    with open(os.path.join(DATA, "vpkinds.i"), "a") as f:
-        for name, a, n in (("vm_len_ops", 0xF126, 0x80), ("vm_len_cmds", 0xF11E, 0x80),
-                           ("vm_len_tests", 0xF7C4, 0x80)):
-            f.write(f"{name}:\n\tdc.b\t" + ",".join(str(b) for b in p_rom[a:a + n]) + "\n")
-        f.write("\teven\n")
-
-    # stage clear ($7F64): bonus per stage ($8110) and extras by condition ($812C, $AEDE),
-    # BCD there; the texts ($124B6 11, 12: big STAGE   CLEAR, small CLEAR BONUS; the
-    # stage number $726B in palette 1, the bonus $7212): Falcon x, y of fix cells
-    def bcd(v):
-        return int(f"{v:x}")
-
-    def fix_xy(col, row):               # (row: fix map row, 2 = the top line)
-        return col * 8, (row - 2) * 8 - Y_CROP
-
-    def text_pos(i):
-        a = 0xFF26 + 2 * i
-        a += struct.unpack_from(">H", p_rom, a)[0]
-        while p_rom[a] != 0x0A:
-            a += 1
-        return fix_xy(p_rom[a + 2], p_rom[a + 1] + 2)
-    with open(os.path.join(DATA, "vpkinds.i"), "a") as f:
-        f.write("stage_bonus:\n\tdc.l\t" + ",".join(str(bcd(struct.unpack_from(">I", p_rom, 0x8110 + 4 * i)[0]))
-                                             for i in range(7)) + "\n")
-        f.write("bonus_extra:\n\tdc.l\t" + ",".join(str(bcd(struct.unpack_from(">I", p_rom, 0x812C + 4 * i)[0]))
-                                             for i in range(5)) + "\n")
-        for name, i in (("CLEAR", 11), ("CBONUS", 12)):
-            x, y = text_pos(i)
-            f.write(f"TX_{name}_X\tequ\t{x}\nTX_{name}_Y\tequ\t{y}\n")
-        for name, a in (("SNUM", 0x726B), ("BONUS", 0x7212)):
-            x, y = fix_xy((a - 0x7000) // 32, (a - 0x7000) % 32)
-            f.write(f"TX_{name}_X\tequ\t{x}\nTX_{name}_Y\tequ\t{y}\n")
-
-    # player stick table ($95F2: stick bits up/down/left/right -> offset in $9602: dv.w du.w)
-    with open(os.path.join(DATA, "vpkinds.i"), "a") as f:
-        f.write("pl_stick_idx:\n\tdc.b\t" + ",".join(str(b) for b in p_rom[0x95F2:0x9602]) + "\n")
-        f.write("pl_stick:\n\tdc.w\t" + ",".join(str(s16w(p_rom, 0x9602 + 2 * i))
-                                               for i in range(18)) + "\n")
+    # for the converter in C: the palettes' recipes, the layout
+    with open(os.path.join(DATA, "recipe.h"), "w") as f:
+        f.write("/* generated by tools-py/make_vp.py: do not edit.  Our choices of colours: per stage, per\n"
+                " * distinct colour (in the order the converter meets them), its palette entry, its weight */\n")
+        f.write(f"#define VP_LAYOUT 0x{vp_id:08X}ul\n")
+        for s in STAGES:
+            r = built[s][3]["recipe"]
+            f.write(f"#define RECIPE{s}_N {len(r)}\nstatic const unsigned char recipe{s}[] = {{\n")
+            for i in range(0, len(r), 12):
+                f.write("\t" + " ".join(f"{c},{w}," for c, w in r[i:i + 12]) + "\n")
+            f.write("};\n")
 
     # VM self-test cases (VMT.PRG, stage 1) and the same list for tools-py/vmt_compare.py
     vmt_stage = next((int(a.split("=")[1]) for a in sys.argv if a.startswith("--vmt-stage=")), 1)

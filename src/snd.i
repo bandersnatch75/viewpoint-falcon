@@ -414,9 +414,9 @@ snd_send:
 	move.l	d0,SND_HOST_DATA.w
 	rts
 
-snd_vrom_name:	dc.b	"SNDV.DAT",0
-snd_m1_name:	dc.b	"SNDM1.DAT",0
-snd_q_name:	dc.b	"SNDQ.DAT",0
+snd_vrom_name:	dc.b	"DATA",92,"SNDV.DAT",0
+snd_m1_name:	dc.b	"DATA",92,"SNDM1.DAT",0
+snd_q_name:	dc.b	"DATA",92,"SNDQ.DAT",0
 	even
 
 	section	data

@@ -136,7 +136,7 @@ loadf:	move.l	a0,a1
 
 IN_MAX		equ	1024*1024
 OUT_MAX		equ	4*1024*1024
-vrom_name:	dc.b	"SNDV.DAT",0
+vrom_name:	dc.b	"DATA",92,"SNDV.DAT",0
 in_name:	dc.b	"YMH.IN",0
 out_name:	dc.b	"YMH.OUT",0
 	even

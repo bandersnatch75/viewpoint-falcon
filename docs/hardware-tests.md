@@ -127,3 +127,10 @@ Keys 1 to 6: test; C: compensation of the fine scrolling; Esc: exit. Photo or vi
 | T3 | Colours | compare with the Falcon | 12-bit TT palette | - |
 | T4 | Return to the desktop | Esc | original resolution | - |
 | T5 | Sound (8-bit DMA, 68030 mixing) | if planned | right tempo, no crackles | - |
+
+## INSTALL.PRG (the converter of the ROM set)
+
+- VIEWPOIN.ZIP next to it, on the machine's own disk: the time shown at the end (Hatari: 3 min 40 s),
+  then VP.PRG. With the files of the set in VIEWPOIN too (Hatari: 2 min 22 s).
+- The game's loading times with these stored files (26 MB), against the compressed ones made on a PC.
+- With fast RAM (CT60): buffers anywhere (Mxalloc mode 3), disk accesses to them.

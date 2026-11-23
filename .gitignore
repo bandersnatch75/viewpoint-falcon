@@ -3,6 +3,7 @@ tools/
 emu/rom/
 emu/hd/*.PRG
 emu/hd/*.DAT
+emu/hd/DATA/
 emu/hd/*.OUT
 # test inputs made from captures of the original (YM writes, ADPCM data of the V ROM)
 emu/hd/*.IN

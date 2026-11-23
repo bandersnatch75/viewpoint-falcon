@@ -308,7 +308,7 @@ ym_wb:	tst.b	rec_on
 
 	include	"snddrv.i"
 
-m1_name:	dc.b	"SNDM1.DAT",0
+m1_name:	dc.b	"DATA",92,"SNDM1.DAT",0
 evt_name:	dc.b	"SNDT.EVT",0
 out_name:	dc.b	"SNDT.OUT",0
 msg_ok:		dc.b	"SNDT done",13,10,0

@@ -85,7 +85,7 @@ def host_test(log, seconds, vbls, nbs=None):
             for st, p, r, v in evf:
                 f.write(struct.pack(">HBBBB", st, p, r, v, 0))
         f.write(struct.pack(">H", 0xffff))
-    d = run_prg("YMH.PRG", "YMH.OUT", vbls, ["build/tests/YMH.PRG", "emu/hd/SNDV.DAT"])
+    d = run_prg("YMH.PRG", "YMH.OUT", vbls, ["build/tests/YMH.PRG", "emu/hd/DATA/SNDV.DAT"])
     ticks = struct.unpack(">I", d[:4])[0]
     got = struct.unpack(f">{(len(d) - 4) // 4}I", d[4:])
     want = [w & 0xffffff for f in fr for w in f]

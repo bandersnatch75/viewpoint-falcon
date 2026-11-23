@@ -386,3 +386,35 @@ repeated in `CLAUDE.md` (Architecture decisions).
 - Result (Hatari, 16 MHz): 50 images/s from the start of the motion (118 -> 288 images in
   the sequence), its duration the original's. Test variant: `LAUNCHTEST`.
 
+## 2026-11-23: a "bring your own ROM" release
+
+- The tables of the original assembled into the program until now (animations, missile
+  frames, script lengths, scores, stick table...) are in VP.DAT, copied into the bss at
+  the start (`vptab.i`); VP_ID (CRC32 of the generated constants) is their first long: the
+  program refuses the data made for another version. Audit of VP.PRG: nothing at 32
+  bytes; at 12-16, four code idioms and "TOP RANKING".
+- Data in `DATA\` (the kit's rule). Buffers: room for the decompression in place
+  (LZB_MARGIN) instead of the size of our compressor's output, so that the layout does not
+  depend on the compressor.
+- `scripts/release.sh`: the archive. The audit needs the program ROM byte-swapped too (the
+  earlier audits only had the files as they are in the set).
+
+## 2026-11-23: the converter in C, on the Falcon and on PCs
+
+- `src/conv/conv.c`: the C twin of `make_vp.py`, one source for INSTALL.PRG (gcc 4.6.4
+  m68k-atari-mint, no C library: `plat_tos.c`) and vpconv (Mac, Windows, Linux: `plat_pc.c`);
+  checked on the Mac with the address and undefined behaviour sanitizers, the nine files
+  identical to the byte (`scripts/conv_test.sh`). A recipe run by a 68030 engine (Beast's
+  method) was not needed: the C code decides by itself what comes from the ROMs.
+- Integers only, so the reference changed: the palettes' centres are still found by
+  `make_vp.py` (k-means), their entry and an 8-bit weight per colour are the recipe
+  (`recipe.h`, ours, in the converter), the colours are read in the ROM and their weighted
+  means computed in integers (one Videl step of difference at most). The collision boxes of
+  kind_table, no longer used, are 0 (they needed the simulation of the paths). The ending has no
+  checkpoint list (null pointer).
+- The zip (deflate) read on the Falcon (`zip.c`): the ROMs by size and CRC32 of its directory,
+  then the CRC32 of what was unpacked; or the files of the set.
+- On the Falcon the files are stored, not compressed ("LZB0", `lzb.i`): 26 MB instead of 10,
+  the loading reads more and unpacks nothing. VP.DAT last: no game before the end.
+- Time (Hatari, 16 MHz): 3 min 40 s from the zip (3 min 58 s on an IDE FAT16 image), 2 min 22 s from
+  the files; memory 11 MB at most. PC: 1 s, the build's files to the byte.
