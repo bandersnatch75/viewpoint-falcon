@@ -101,3 +101,15 @@ What each opportunity gave:
 The logic (about 36 % of the CPU at tick 3500) is now the largest part after the
 sprites; the floor copy is bound by the ST-RAM bandwidth (only a hardware scroll would
 remove it, not testable in Hatari).
+
+## BANCMEM on a real Falcon (2026-11-28, stock Falcon030 16 MHz, CT60 inactive, RGB; kit v0.9.1)
+
+| measure | 8-bit screen (256 colours) | 16-bit screen (true colour) |
+|---|---|---|
+| compute (registers) | 4.5 MIPS | - |
+| write ST-RAM | 5752 KB/s | 5350 KB/s |
+| read ST-RAM | 4532 KB/s | 4252 KB/s |
+| copy window 57.6 KB ST->ST | 18.6 ms | 20.2 ms |
+| copy 16-bit screen ST->ST | 43.0 ms | 46.1 ms |
+| chunky->planes window to ST | 165.0 ms | 176.6 ms |
+(no fast RAM: the fast RAM lines empty.)
