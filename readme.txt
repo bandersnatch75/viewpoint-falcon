@@ -30,7 +30,10 @@ The ranking is not kept when the machine is switched off.
 
   - Atari Falcon030, 14 MB of ST-RAM, RGB monitor / TV (PAL 50 Hz) or VGA
     monitor; 26 MB free on the hard disk or memory card (10 MB when the
-    conversion is made on a PC or a Mac);
+    conversion is made on a PC or a Mac); the game needs about 12.4 MB of
+    free memory: without an accelerator card, keep the AUTO programs and
+    accessories few (if too little is free, the game plays without sound and
+    says so when you quit);
   - your own MAME ROM set "viewpoin" (viewpoin.zip, not included).
 
 

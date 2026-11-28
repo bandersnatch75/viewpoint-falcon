@@ -34,22 +34,22 @@ snd_init:
 	trap	#1
 	addq.l	#8,sp
 	move.l	d0,d6
-	lea	snd_vrom_name(pc),a0	; the V ROM (4 MB, any RAM)
-	move.w	#3,-(sp)
-	ifd	SND_NOMEM		; (test: -DSND_NOMEM, the allocation refused: the message on exit)
-	move.l	#$7ffffff0,-(sp)
-	else
-	move.l	#YM_VROM_SIZE,-(sp)
-	endc
-	move.w	#$44,-(sp)
-	trap	#1
-	addq.l	#8,sp
+	lea	snd_vrom_name(pc),a0	; the samples (SNDV.DAT, 2.9 MB, any RAM)
+	bsr	ym_vrom_load
 	tst.l	d0
-	bne.s	.vr
+	beq.s	.vr
+	bmi	.x			; (missing: no sound)
 	lea	snd_msg_kb,a0		; no room: no sound, and why (shown on exit: a real Falcon
-	move.l	d6,d0			;  with its TOS and drivers may have less ST-RAM free than
-	moveq	#10,d1			;  Hatari's EmuTOS, seen 2026-11-28: sound only with the CT60's
-	lsr.l	d1,d0			;  FastRAM)
+	add.l	#1023,d0		;  with its TOS and drivers may have less ST-RAM free than
+	moveq	#10,d1			;  Hatari, seen 2026-11-28: sound only with the CT60's FastRAM)
+	lsr.l	d1,d0
+	bsr	utoa
+	lea	snd_msg_mid(pc),a1
+.m1:	move.b	(a1)+,(a0)+
+	bne.s	.m1
+	subq.l	#1,a0
+	move.l	d6,d0
+	lsr.l	d1,d0
 	bsr	utoa
 	lea	snd_msg_end(pc),a1
 .m:	move.b	(a1)+,(a0)+
@@ -60,26 +60,6 @@ snd_init:
 	move.w	#1,exit_wait
 	bra	.x
 .vr:
-	move.l	d0,ym_vrom
-	move.l	d0,a3
-	clr.w	-(sp)			; Fopen
-	pea	snd_vrom_name(pc)
-	move.w	#$3d,-(sp)
-	trap	#1
-	addq.l	#8,sp
-	tst.w	d0
-	bmi	.x
-	move.w	d0,d7
-	move.l	a3,-(sp)		; Fread
-	move.l	#YM_VROM_SIZE,-(sp)
-	move.w	d7,-(sp)
-	move.w	#$3f,-(sp)
-	trap	#1
-	lea	12(sp),sp
-	move.w	d7,-(sp)
-	move.w	#$3e,-(sp)
-	trap	#1
-	addq.l	#4,sp
 	ifnd	SND_REPLAY
 	lea	snd_m1_name(pc),a0	; the driver's Z80 image (M1 ROM)
 	lea	snd_rom,a1
@@ -439,12 +419,13 @@ snd_send:
 	rts
 
 snd_vrom_name:	dc.b	"DATA",92,"SNDV.DAT",0
+snd_msg_mid:	dc.b	" KB needed,",13,10,"largest free block ",0
 snd_msg_end:	dc.b	" KB).",13,10,0
 	even
 	section	data
-snd_msg:	dc.b	13,10,"Viewpoint: no sound, not enough memory for DATA",92,"SNDV.DAT",13,10
-		dc.b	"(4096 KB needed, largest free block "
-snd_msg_kb:	ds.b	40
+snd_msg:	dc.b	13,10,"Viewpoint: no sound, not enough memory",13,10	; (lines of 40 characters at most:
+		dc.b	"for DATA",92,"SNDV.DAT ("	;  the desktop in 40 columns)
+snd_msg_kb:	ds.b	64
 	even
 	section	text
 snd_m1_name:	dc.b	"DATA",92,"SNDM1.DAT",0

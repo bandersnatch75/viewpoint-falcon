@@ -11,7 +11,8 @@ the V ROMs). On the Falcon, all from the user's ROMs (nothing of them in the rep
 | synthesis | YM2610 | DSP56001 at 24 585 Hz | `tools-py/make_ym.py` -> `build/ym.a56` |
 | timing | YM2610 timers -> Z80 IRQ | the timers in DSP samples, all in the VBL interrupt | `src/snd.i` |
 
-Data at run time (made by the build): `SNDV.DAT` (the two V ROMs, 4 MB, raw), `SNDM1.DAT` (Z80
+Data at run time (made by the build): `SNDV.DAT` (the samples of the two V ROMs
+the driver can play: 2966 KB of the 4 MB, `tools-py/make_sndv.py`, below), `SNDM1.DAT` (Z80
 image, lzb), `SNDQ.DAT` (the 68000's table of the codes and its strings, P ROM $129D4-$12BF7).
 Falcon only: the TT has no DSP (silent). `-DNOSOUND`: the game without sound.
 
@@ -307,3 +308,22 @@ jingle $7F first, the boot string ($FF, $03, $07).
 
 The captures of MAME (Lua taps on the Z80's I/O) are only in the scratchpad: never in the
 repository (they hold data of the original). `emu/hd/*.IN` too (gitignored).
+
+## SNDV.DAT: the samples only (2026-11-28)
+
+A real Falcon (14 MB, TOS 4.04 with its drivers, CT60 off) had no room for the 4 MB of the V ROMs,
+allocated last (`snd_init`): sound only with the CT60's FastRAM. Hatari + TOS 4.04 without AUTO:
+largest free block 5002 KB at that moment (EmuTOS: 4678 KB). `SNDV.DAT` now keeps only the 1 KB
+pages that hold a sample of the driver's two tables (M1: ADPCM-A 1-$75 at $90E5, ADPCM-B 1-$37 at
+$963D): 2966 KB, 2982 KB with its table (the margin under TOS 4.04: 2 MB instead of 0.9). Checked:
+every code $20-$FF played by the model (`vp_snd.py`) starts only ranges of these tables (2754 KB;
+the 16 entries never started are kept anyway: `$18 nn` / `$19 nn` can start any of them).
+Format: `'SNDV'`, the bytes of data, 4096 longs (per 1 KB page of the 4 MB: V ROM offset - data
+offset, -1 if not kept), the data. `ym_vrom_load` (`src/ymhost.i`) loads it in one block (any RAM);
+`ym_start` translates a sample's start and end with the delta of its start's page (the pages of a
+sample are kept together, so its end has the same delta). Made by `tools-py/make_sndv.py` and its
+C twin `sndv_map` (`src/conv/conv.c`, written by `install.c`): the same file to the byte. Checked:
+`test_ym.py LOG 36 --host` identical (1800 frames, a log made with the model: songs $24 $33 $2F $36,
+effects $C2 $CE $CF $D0, ADPCM-A and B). If there is still no room, the game says on exit how much
+it needs and the largest free block (`snd_msg`).
+

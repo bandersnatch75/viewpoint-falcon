@@ -1602,7 +1602,7 @@ STG_HDR = ["MAGIC", "FLOOR_TILES", "FLOOR_MAP", "FLOOR_COLS", "FLOOR_LOOP", "FLO
            "NDECOR", "SHOTS", "SECW", "NSECW", "FLOOR_HALF", "FRONT", "FLOOR_STATIC",
            "END_PLANET", "END_SHIP"]
 STG_HDR_SIZE = 4 * 48
-DATA_VERSION = 2                # to change with the contents of the data files: the players' are made again
+DATA_VERSION = 3                # to change with the contents of the data files: the players' are made again
 LZB_MARGIN = 4096               # decompression in place: bytes after the data (any compressor)
 SET_PARTS = 0x7FFE              # first word of a compound frame (instead of a command list)
 # tables copied into the program at a stage's load (src/vp.s stage_load), in this order

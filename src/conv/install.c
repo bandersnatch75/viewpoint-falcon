@@ -11,6 +11,37 @@ static void load(u32 r, u8 *dest)
 		p_fail(from_zip ? "The zip file cannot be read (damaged?)." : "A file of the ROM set cannot be read.");
 }
 
+/* SNDV.DAT: 'SNDV', the bytes of data, the deltas of the pages (sndv_map), the pages kept of V1 then V2
+ * (t: a buffer of V1's size, the M1 ROM in it) */
+static void sndv_write(u8 *t)
+{
+	static u32 delta[SNDV_PAGES];
+	static u8 h[8 + 4 * SNDV_PAGES];
+	u32 n = sndv_map(t, delta), i, r, p, per = roms[R_V1].size / 1024;
+	memcpy(h, "SNDV", 4);
+	for (i = 0; i <= SNDV_PAGES; i++) {
+		u32 v = i ? delta[i - 1] : n;
+		h[4 + 4 * i] = (u8)(v >> 24);
+		h[5 + 4 * i] = (u8)(v >> 16);
+		h[6 + 4 * i] = (u8)(v >> 8);
+		h[7 + 4 * i] = (u8)v;
+	}
+	w_open("SNDV.DAT");
+	w_write(h, sizeof h);
+	for (r = 0; r < 2; r++) {
+		load(r ? R_V2 : R_V1, t);
+		for (p = 0; p < per; p = i) {		/* (runs of pages: one write each) */
+			for (i = p; i < per && delta[r * per + i] != SNDV_NONE; i++)
+				;
+			if (i > p)
+				w_write(t + p * 1024, (i - p) * 1024);
+			else
+				i++;
+		}
+	}
+	w_close();
+}
+
 /* the ROMs found? (files: the sizes and CRC are checked when they are loaded) */
 void install(const char *zip)
 {
@@ -41,14 +72,9 @@ void install(const char *zip)
 	p_begin();
 	p_say("Sounds");
 	t = p_alloc(roms[R_V1].size);
-	load(R_V1, t);
-	w_open("SNDV.DAT");
-	w_write(t, roms[R_V1].size);
-	load(R_V2, t);
-	w_write(t, roms[R_V2].size);
-	w_close();
 	load(R_M, t);
 	p_emit("SNDM1.DAT", t, 0xA000);
+	sndv_write(t);
 	p_free(t);
 	p_say("Reading the program and the tiles");
 	rom_p = p_alloc(roms[R_P].size);

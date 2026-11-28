@@ -7,11 +7,10 @@
 	include	"falcon.i"
 
 main:
-	lea	vrom_name(pc),a0	; the V ROM
-	move.l	#YM_VROM_SIZE,d6
-	bsr	loadf
-	beq	.quit
-	move.l	a0,ym_vrom
+	lea	vrom_name(pc),a0	; the V ROM's samples
+	bsr	ym_vrom_load
+	tst.l	d0
+	bne	.quit
 	lea	in_name(pc),a0		; the writes
 	move.l	#IN_MAX,d6
 	bsr	loadf

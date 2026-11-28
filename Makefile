@@ -74,10 +74,11 @@ build/tests/YMT.PRG: src/ymt.s src/falcon.i build/data/ym.dsp
 build/tests/YMH.PRG: src/ymh.s src/ymhost.i src/falcon.i $(YM_GEN) emu/hd/DATA/SNDV.DAT
 build/tests/SNDP.PRG: OPTS := -DSND_REPLAY=1 -DSND_LOG=8192 -DSNDP_SECONDS=40
 build/tests/SNDP.PRG: src/sndp.s src/snd.i src/ymhost.i src/falcon.i $(YM_GEN) build/data/ym.dsp emu/hd/DATA/SNDV.DAT
-# The V ROM (ADPCM samples, 4 MB) from the MAME set: read at run time, never in the repository
-emu/hd/DATA/SNDV.DAT: emu/mame/roms/viewpoin/051-v2.v1 emu/mame/roms/viewpoin/051-v4.v2
+# The V ROM's samples (ADPCM, the 2.9 MB the driver can play of the 4 MB) from the MAME set: read at run
+# time, never in the repository
+emu/hd/DATA/SNDV.DAT: tools-py/make_sndv.py emu/mame/roms/viewpoin/051-m1.m1 emu/mame/roms/viewpoin/051-v2.v1 emu/mame/roms/viewpoin/051-v4.v2
 	@mkdir -p emu/hd/DATA
-	cat $^ > $@
+	$(PY) $^ $@
 
 # Sound driver (the Z80 program of 051-m1.m1 translated: src/snddrv.i, model tools-py/vp_snd.py):
 # the M1 ROM image (emu/hd/DATA/SNDM1.DAT, from the user's ROM at build time) and its test SNDT

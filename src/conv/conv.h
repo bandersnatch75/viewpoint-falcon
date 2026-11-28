@@ -15,6 +15,9 @@ extern u8 *rom_p, *rom_s, *rom_c1, *rom_c2;
 
 /* core */
 void conv_all(void);			/* every file made from P, S, C1, C2: STGn.DAT, VP.DAT, SNDQ.DAT, VPID.DAT */
+#define SNDV_PAGES 4096			/* SNDV.DAT: 1 KB pages of the V ROMs (4 MB) */
+#define SNDV_NONE 0xFFFFFFFFu
+u32 sndv_map(const u8 *m1, u32 *delta);	/* the samples kept: delta per page, -> bytes of data */
 
 /* platform */
 void *p_alloc(u32 n);			/* (fails by itself) */

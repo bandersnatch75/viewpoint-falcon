@@ -1,12 +1,12 @@
 ; ymhost.i - the YM2610's registers on the 68030's side: what tools-py/ym_light.py's Host does, to the
 ; bit (checked by tools-py/test_ym.py --host with YMH.PRG). The driver's writes (ym_wa, ym_wb) become
 ; ready values for the DSP (build/ym.a56): phase increments, envelope rates, gains, keys; the ADPCM
-; samples are streamed from the V ROM (ym_vrom, 4 MB) into the DSP's rings; the end flags of the
+; samples are streamed from the V ROM (ym_vrom: the samples of SNDV.DAT, ym_vrom_load) into the DSP's rings; the end flags of the
 ; samples (port 6) are found by the same computation as the DSP's.
 ; A frame (one VBL): the events call ym_wa / ym_wb with ym_stamp = their block in the frame, then
 ; ym_frame builds the frame: header and length (ym_fhead, ym_flen), then items (ym_items: the ADPCM
 ; data read from the V ROM where it is, the messages); ym_frame_done empties them.
-; Needs: ym_host.i (make_ym.py), YMTAB.BIN (tables), ym_vrom (pointer to the V ROM).
+; Needs: ym_host.i (make_ym.py), YMTAB.BIN (tables), ym_vrom_load done (SNDV.DAT).
 
 	include	"ym_host.i"
 
@@ -14,7 +14,8 @@ YM_MSG_MAX	equ	2048		; timed messages per frame (12 bytes: block, word, value)
 YM_HDR_MAX	equ	256		; DATA chunks per frame
 YM_ITEM_MAX	equ	1024		; items of a frame (12 bytes: kind, address, words)
 YM_TB_MAX	equ	64		; last partial words of samples in a frame
-YM_VROM_SIZE	equ	$400000
+YM_VPAGES	equ	4096		; SNDV.DAT (tools-py/make_sndv.py): 1 KB pages of the 4 MB V ROM,
+YM_VMAP_BYTES	equ	YM_VPAGES*4	;  a long each (V ROM offset - data offset; -1: not kept)
 
 ; an ADPCM channel's state (7: 0-5 A, 6 B)
 CH_ON		equ	0		; b
@@ -947,6 +948,21 @@ ym_start:
 	move.l	d4,d2			; (ym_chan sets d4, d5)
 	move.l	d5,d3
 	move.w	d0,d6
+	move.l	d2,d1			; V ROM offsets -> the data's (SNDV.DAT keeps the samples
+	moveq	#10,d0			;  only: the page of the start gives the delta of the sample)
+	lsr.l	d0,d1
+	cmp.l	#YM_VPAGES,d1
+	bhs.s	.none
+	move.l	ym_vmap,a0
+	move.l	(a0,d1.l*4),d1
+	cmp.l	#-1,d1
+	beq.s	.none
+	sub.l	d1,d2
+	sub.l	d1,d3
+	bra.s	.mapped
+.none:	moveq	#0,d2			; (a page not kept: nothing to play)
+	moveq	#0,d3
+.mapped:
 	bsr	ym_now
 	move.l	d0,d7			; t
 	move.w	d6,d0
@@ -1185,6 +1201,76 @@ ym_frame_done:
 	rts
 
 ; --- start -------------------------------------------------------------------------------------------
+; ym_vrom_load: the samples (a0: the name of SNDV.DAT, tools-py/make_sndv.py) into one block of any RAM:
+; ym_vmap, ym_vrom set; -> d0.l = 0, or the bytes needed if there is no room for them, or -1 (the file
+; missing or not of this format)
+ym_vrom_load:
+	movem.l	d1-d7/a0-a3,-(sp)
+	clr.w	-(sp)			; Fopen
+	move.l	a0,-(sp)
+	move.w	#$3d,-(sp)
+	trap	#1
+	addq.l	#8,sp
+	tst.l	d0
+	bmi	.bad
+	move.w	d0,d7
+	pea	ym_vhead		; 'SNDV', the bytes of data
+	pea	8.w
+	move.w	d7,-(sp)
+	move.w	#$3f,-(sp)
+	trap	#1
+	lea	12(sp),sp
+	cmp.l	#8,d0
+	bne	.close
+	cmp.l	#'SNDV',ym_vhead
+	bne	.close
+	move.l	ym_vhead+4,d6		; the table and the data
+	add.l	#YM_VMAP_BYTES,d6
+	move.w	#3,-(sp)		; Mxalloc
+	ifd	SND_NOMEM		; (test: -DSND_NOMEM, the allocation refused)
+	move.l	#$7ffffff0,-(sp)
+	else
+	move.l	d6,-(sp)
+	endc
+	move.w	#$44,-(sp)
+	trap	#1
+	addq.l	#8,sp
+	tst.l	d0
+	bne.s	.got
+	bsr.s	.fclose
+	move.l	d6,d0
+	bra.s	.x
+.got:	move.l	d0,a3
+	move.l	a3,-(sp)		; Fread
+	move.l	d6,-(sp)
+	move.w	d7,-(sp)
+	move.w	#$3f,-(sp)
+	trap	#1
+	lea	12(sp),sp
+	cmp.l	d6,d0
+	beq.s	.ok
+	move.l	a3,-(sp)		; Mfree
+	move.w	#$49,-(sp)
+	trap	#1
+	addq.l	#6,sp
+	bra.s	.close
+.ok:	move.l	a3,ym_vmap
+	add.l	#YM_VMAP_BYTES,a3
+	move.l	a3,ym_vrom
+	bsr.s	.fclose
+	moveq	#0,d0
+	bra.s	.x
+.close:	bsr.s	.fclose
+.bad:	moveq	#-1,d0
+.x:	movem.l	(sp)+,d1-d7/a0-a3
+	rts
+.fclose:
+	move.w	d7,-(sp)
+	move.w	#$3e,-(sp)
+	trap	#1
+	addq.l	#4,sp
+	rts
+
 ; the state as at the chip's reset (ym_vrom set before)
 ym_host_init:
 	movem.l	d0-d2/a0-a1,-(sp)
@@ -1351,7 +1437,9 @@ ym_dchunk:	ds.l	1
 ym_nwords:	ds.l	1
 ym_fhead:	ds.l	1		; the frame: header, length
 ym_flen:	ds.l	1
-ym_vrom:	ds.l	1
+ym_vrom:	ds.l	1		; the samples (SNDV.DAT's data)
+ym_vmap:	ds.l	1		; its table: a long per 1 KB page of the V ROM
+ym_vhead:	ds.l	2		; (ym_vrom_load: its header)
 ym_msgs:	ds.b	12*YM_MSG_MAX
 ym_mout:	ds.l	2*YM_MSG_MAX+YM_MSG_MAX
 ym_hdr:		ds.l	YM_HDR_MAX

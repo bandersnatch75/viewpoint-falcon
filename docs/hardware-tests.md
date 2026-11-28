@@ -63,7 +63,7 @@ Prepared by `scripts/kit-test.sh` in `kit-test/` (to copy into one folder of the
 
 | No. | Test | How | Expected | Result |
 |---|---|---|---|---|
-| E1 | Music and sound effects | each level | like the original; no crackles | KO (2026-11-28, v0.9.1, Falcon 14 MB): sound only with the CT60 active. Likely cause: the V ROM (4 MB, `snd_init`, allocated last) no longer fits in the ST-RAM left by TOS 4.04 and its drivers (Hatari, EmuTOS: largest free block 4678 KB at that moment); since then the game says why on exit (`snd_msg`: largest free block). To redo: note the message |
+| E1 | Music and sound effects | each level | like the original; no crackles | KO (2026-11-28, v0.9.1, Falcon 14 MB): sound only with the CT60 active. Likely cause: the V ROM (4 MB, `snd_init`, allocated last) no longer fits in the ST-RAM left by TOS 4.04 and its drivers (Hatari, EmuTOS: largest free block 4678 KB at that moment); since then the game says why on exit (`snd_msg`: largest free block). Under Hatari + TOS 4.04 (no AUTO): 5002 KB free there, so the real machine's drivers took more than 900 KB. Since 2026-11-28: SNDV.DAT keeps the samples only (2982 KB needed instead of 4096, docs/sound.md). To redo with CT60 off: sound? If not, note the message on exit (KB needed, largest free block) |
 | E2 | Sound after returning to the desktop | Esc | silence; DSP and matrix given back to the system | - |
 | E3 | DSP load of the YM2610 | `YMT.PRG` on the stage 1 capture (`test_ym.py LOG 82` makes `YMT.IN`): the 200 Hz ticks in `YMT.OUT` | Hatari: 82 s rendered in 31 s; on the real DSP < 82 s, else lower the rate or the FM cost | - |
 | E4 | Real-time sound | `VPN.PRG`, stage 1 | no crackle (underrun: raise `SND_LEAD` in `snd.i`), effects in time with the picture | - |

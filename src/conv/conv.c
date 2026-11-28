@@ -5,6 +5,30 @@
 #include "conv.h"
 #include "recipe.h"
 
+/* SNDV.DAT (tools-py/make_sndv.py): the 1 KB pages of the V ROMs that hold a sample of the driver's two
+ * tables (M1: ADPCM-A 1-$75 at $90E5, 11 bytes; ADPCM-B 1-$37 at $963D, 26 bytes; start, end at +1, +3 in
+ * 256-byte units); delta: V ROM offset - data offset (SNDV_NONE: not kept) */
+u32 sndv_map(const u8 *m1, u32 *delta)
+{
+	static const u32 tab[2][3] = { { 0x90E5, 0x75, 11 }, { 0x963D, 0x37, 26 } };
+	u32 t, e, p, k = 0;
+	for (p = 0; p < SNDV_PAGES; p++)
+		delta[p] = SNDV_NONE;
+	for (t = 0; t < 2; t++)
+		for (e = 1; e <= tab[t][1]; e++) {
+			const u8 *ix = m1 + tab[t][0] + tab[t][2] * e;
+			u32 s = (ix[1] | ix[2] << 8) >> 2, f = (ix[3] | ix[4] << 8) >> 2;
+			if (f > SNDV_PAGES - 1)
+				f = SNDV_PAGES - 1;
+			for (p = s; p <= f; p++)
+				delta[p] = 0;
+		}
+	for (p = 0; p < SNDV_PAGES; p++)
+		if (delta[p] != SNDV_NONE)
+			delta[p] = (p - k++) * 1024;
+	return k * 1024;
+}
+
 /* buffers (checked; the sizes of this set: 3.87 MB, 367 KB with the check's room, 1958, 2205, 384...) */
 #define CONV_BLOB 3880000u		/* the largest file */
 #define CONV_LISTS 400000u
