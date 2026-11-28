@@ -119,6 +119,56 @@ sm_build:
 	bsr	sm_tile
 	lea	256(a1),a1
 	dbra	d7,.dot
+	; 1b. the dots shrunk: 4 dots x 16 shrinks x 16 rows of (mask, 6 planes), the kept
+	;  pixels of each way (sm_zoom) packed to the left
+	lea	sm_dotspr,a1
+	move.w	#4*16*16*14/4-1,d0
+.dc:	clr.l	(a1)+
+	dbra	d0,.dc
+	lea	sm_dotspr,a1
+	moveq	#0,d7			; dot
+.dd:	moveq	#0,d6			; shrink
+.dh:	lea	sm_zoom,a0
+	move.w	(a0,d6.w*2),d5		; kept pixels
+	move.l	a1,a2			; its rows
+	moveq	#15,d4			; tile row (bit)
+.dry:	btst	d4,d5
+	beq.s	.dny
+	lea	sm_dotpix,a0
+	move.w	d7,d0
+	lsl.w	#8,d0
+	add.w	d0,a0
+	moveq	#15,d0
+	sub.w	d4,d0
+	lsl.w	#4,d0
+	add.w	d0,a0			; tile row
+	moveq	#15,d3			; bit of the image
+	moveq	#15,d2			; tile column (bit)
+.drx:	btst	d2,d5
+	beq.s	.dnx
+	moveq	#15,d0
+	sub.w	d2,d0
+	move.b	(a0,d0.w),d0		; colour
+	beq.s	.dsk
+	move.l	a2,a4
+	bsr	sm_dbit			; mask
+	moveq	#5,d1
+.dpl:	addq.l	#2,a4
+	lsr.b	#1,d0
+	bcc.s	.dp0
+	bsr	sm_dbit
+.dp0:	dbra	d1,.dpl
+.dsk:	subq.w	#1,d3
+.dnx:	dbra	d2,.drx
+	lea	14(a2),a2
+.dny:	dbra	d4,.dry
+	lea	16*14(a1),a1
+	addq.w	#1,d6
+	cmp.w	#16,d6
+	blo.s	.dh
+	addq.w	#1,d7
+	cmp.w	#4,d7
+	blo.s	.dd
 	; 2. shift 0: the 6 planes of each group of 16 px
 	move.l	a6,a1			; out
 	move.l	a6,a0
@@ -187,6 +237,15 @@ sm_build:
 	blo.s	.sh
 	move.l	a6,sm_buf
 .x:	movem.l	(sp)+,d0-d7/a0-a6
+	rts
+
+; sm_dbit: bit d3 of the word at a4 set.  Keeps the registers.
+sm_dbit:
+	move.l	d0,-(sp)
+	move.w	(a4),d0
+	bset	d3,d0
+	move.w	d0,(a4)
+	move.l	(sp)+,d0
 	rts
 
 ; sm_tile: tile d0 (1-$24), attr d1 (palette $FC-$FE in the high byte, bit 0: h flip, bit 1:
@@ -279,6 +338,10 @@ sm_begin:
 	move.l	buffer,a0		; the title's palette under the intro's colours
 	add.l	#VP_TI_PAL,a0
 	move.l	a0,pal_base
+	lea	sm_lastpal,a0		; (the first palette made whatever the colours)
+	moveq	#48/2-1,d0
+.lp:	move.l	#-1,(a0)+
+	dbra	d0,.lp
 	bsr	sm_palette
 	move.w	#$21,d0			; the attract's song ($28D0)
 	bsr	snd_req
@@ -292,12 +355,16 @@ sm_flow:
 	bne	title_show
 	movem.l	d0-d7/a0-a6,-(sp)
 	lea	sm_m,a6
-	move.w	d7,d6
-	bra.s	.in
+	moveq	#1,d6			; one original frame per tick (not d7: a double step
+	bra.s	.in			;  of the waves, one tick in 5, showed as a jerk)
 .f:
 	ifd	SMFREEZE		; (test: the intro stops at frame SMFREEZE)
 	cmp.w	#SMFREEZE,$412(a6)
+	ifd	SMBENCH			; (and its drawing timed: 50 images)
+	bhs	.bench
+	else
 	bhs.s	.in
+	endc
 	endc
 	lea	$42C(a6),a0		; what the VBL sends to the video ($1C7E): palettes, sprites;
 	lea	sm_shown,a1		;  then the frame's table ($11FE)
@@ -312,11 +379,35 @@ sm_flow:
 	rts
 .over:	movem.l	(sp)+,d0-d7/a0-a6
 	bra	title_show
+	ifd	SMBENCH
+.bench:	move.l	$4BA.w,d5
+	moveq	#49,d4
+.bd:	move.l	screen_back,a6
+	bsr	sm_draw
+	dbra	d4,.bd
+	move.l	$4BA.w,d0
+	sub.l	d5,d0
+	move.l	d0,bench_ticks
+	move.w	#1,quit
+	movem.l	(sp)+,d0-d7/a0-a6
+	rts
+	endc
 
 ; sm_palette: pal_work = the title's palette, the intro's entries (sm_idx) = the colours sent
 ; ($42C, Neo Geo).
 sm_palette:
 	movem.l	d0-d3/a0-a2,-(sp)
+	lea	sm_shown,a0		; (the same colours: nothing to do)
+	lea	sm_lastpal,a1
+	moveq	#48/2-1,d0
+.s:	cmpm.l	(a0)+,(a1)+
+	dbne	d0,.s
+	beq	.x
+	lea	sm_shown,a0
+	lea	sm_lastpal,a1
+	moveq	#48/2-1,d0
+.s2:	move.l	(a0)+,(a1)+
+	dbra	d0,.s2
 	move.l	pal_base,a0
 	lea	pal_work,a1
 	move.w	#256-1,d0
@@ -362,7 +453,7 @@ sm_palette:
 	blo	.k
 	st	pal_new
 	move.w	#16,fade_level
-	movem.l	(sp)+,d0-d3/a0-a2
+.x:	movem.l	(sp)+,d0-d3/a0-a2
 	rts
 
 ; --------------------------------------------------------------------------
@@ -737,26 +828,47 @@ sm_draw:
 	mulu.w	#SM_ROWB,d1
 	add.l	d1,a0			; its row
 	moveq	#0,d1
-	moveq	#19,d4			; screen groups
-	moveq	#0,d3			; group
-.g:	move.w	d3,d2
-	sub.w	d0,d2			; group of the logo
-	cmp.w	#SM_GROUPS,d2
-	bhs.s	.gz
-	mulu.w	#12,d2
-	move.l	(a0,d2.w),(a1)+
-	move.l	4(a0,d2.w),(a1)+
-	move.l	8(a0,d2.w),(a1)+
-	addq.l	#4,a1
-	addq.w	#1,d3
-	dbra	d4,.g
-	bra.s	.nrow
-.gz:	move.l	d1,(a1)+
+	moveq	#20,d3			; screen groups left
+	moveq	#SM_GROUPS,d2		; logo groups
+	tst.w	d0
+	bmi.s	.left
+	beq.s	.copy
+	move.w	d0,d4			; black groups on the left
+	cmp.w	d3,d4
+	bls.s	.l1
+	move.w	d3,d4
+.l1:	sub.w	d4,d3
+	subq.w	#1,d4
+.lz:	move.l	d1,(a1)+
 	move.l	d1,(a1)+
 	move.l	d1,(a1)+
 	addq.l	#4,a1
-	addq.w	#1,d3
-	dbra	d4,.g
+	dbra	d4,.lz
+	bra.s	.copy
+.left:	add.w	d0,d2			; logo groups cut on the left
+	ble.s	.tail
+	move.w	d0,d4
+	neg.w	d4
+	mulu.w	#12,d4
+	add.l	d4,a0
+.copy:	cmp.w	d3,d2
+	bls.s	.c1
+	move.w	d3,d2
+.c1:	sub.w	d2,d3
+	subq.w	#1,d2
+	bmi.s	.tail
+.cl:	move.l	(a0)+,(a1)+
+	move.l	(a0)+,(a1)+
+	move.l	(a0)+,(a1)+
+	addq.l	#4,a1
+	dbra	d2,.cl
+.tail:	subq.w	#1,d3			; black groups on the right
+	bmi.s	.nrow
+.tz:	move.l	d1,(a1)+
+	move.l	d1,(a1)+
+	move.l	d1,(a1)+
+	addq.l	#4,a1
+	dbra	d3,.tz
 	bra.s	.nrow
 .empty:	moveq	#0,d1
 	moveq	#19,d4
@@ -812,18 +924,16 @@ sm_draw:
 	movem.l	(sp)+,d0-d7/a0-a5
 	rts
 
-; sm_dot: dot d7 (sprite 11 + d7) on the screen a6: its tile (sm_dotpix), shrink (h + 1 of 16
-; pixels each way, sm_zoom), x, y.  Uses d0-d6, a0-a3.
+; sm_dot: dot d7 (sprite 11 + d7) on the screen a6: its image for the shrink h (h + 1 rows of
+; mask and 6 planes, sm_dotspr), shifted to x.  Uses d0-d6, a0-a3.
 sm_dot:
 	movem.l	d7,-(sp)
 	lea	sm_shown,a0
 	move.w	d7,d0
 	add.w	d0,d0
-	move.w	$4A0-$42C(a0,d0.w),d1	; shrink: h in bits 8-11
-	lsr.w	#8,d1
-	and.w	#15,d1
-	lea	sm_zoom,a1
-	move.w	(a1,d1.w*2),d5		; kept pixels (bit 15: pixel 0)
+	move.w	$4A0-$42C(a0,d0.w),d6	; shrink: h in bits 8-11
+	lsr.w	#8,d6
+	and.w	#15,d6
 	move.w	$4D8-$42C(a0,d0.w),d3	; x
 	lsr.w	#7,d3
 	cmp.w	#320,d3
@@ -835,64 +945,57 @@ sm_dot:
 	add.w	#496,d4
 	and.w	#511,d4
 	sub.w	#SM_YOFS,d4
-	lea	sm_dotpix,a2
-	lsl.w	#8,d7
-	add.w	d7,a2			; its 16 x 16 pixels
-	moveq	#15,d6			; tile row (bit)
-.ty:	btst	d6,d5
-	beq.s	.ny
-	move.l	a2,a3			; this row
-	moveq	#15,d0
-	sub.w	d6,d0
+	lea	sm_dotspr,a2
+	move.w	d7,d0
 	lsl.w	#4,d0
-	add.w	d0,a3
-	cmp.w	#PLAY_H,d4
+	add.w	d6,d0
+	mulu.w	#16*14,d0
+	add.l	d0,a2			; its image
+	moveq	#15,d5
+	and.w	d3,d5			; shift
+	asr.w	#4,d3
+	lsl.w	#4,d3			; group offset
+	tst.w	d3
+	bmi.s	.x
+	cmp.w	#19*16,d3		; (the dots stay inside: x 82-236)
+	bhi.s	.x
+.r:	cmp.w	#PLAY_H,d4
 	bhs.s	.skip
-	move.w	d3,d1			; x of the pixel
-	moveq	#15,d2			; tile column (bit)
-.tx:	btst	d2,d5
-	beq.s	.nx
-	moveq	#15,d0
-	sub.w	d2,d0
-	move.b	(a3,d0.w),d0		; colour
-	beq.s	.adv
-	cmp.w	#320,d1
-	bhs.s	.adv
-	bsr	sm_plot
-.adv:	addq.w	#1,d1
-.nx:	dbra	d2,.tx
-.skip:	addq.w	#1,d4
-.ny:	dbra	d6,.ty
-	movem.l	(sp)+,d7
-	rts
-
-; sm_plot: pixel (d1, d4) of colour d0.b (6 planes) on the screen a6.  Keeps d1-d7, a2-a3.
-sm_plot:
-	movem.l	d1-d3/a0,-(sp)
-	move.w	d4,d2
-	mulu.w	#LINE_BYTES,d2
-	move.l	a6,a0
-	add.l	d2,a0
-	move.w	d1,d2
-	lsr.w	#4,d2
-	lsl.w	#4,d2
-	add.w	d2,a0			; group
-	btst	#3,d1
-	beq.s	.h
-	addq.l	#1,a0			; low byte of the words
-.h:	moveq	#7,d2
-	and.w	d1,d2
-	moveq	#7,d3
-	sub.w	d2,d3			; bit
-	moveq	#5,d2
-.p:	lsr.b	#1,d0
-	bcc.s	.c
-	bset	d3,(a0)
+	move.w	d4,d0
+	mulu.w	#LINE_BYTES,d0
+	move.l	a6,a3
+	add.l	d0,a3
+	add.w	d3,a3
+	moveq	#0,d0			; mask: high word for the group, low for the next
+	move.w	(a2)+,d0
+	swap	d0
+	lsr.l	d5,d0
+	not.l	d0
+	swap	d0
+	moveq	#5,d7
+.pl:	moveq	#0,d1
+	move.w	(a2)+,d1
+	swap	d1
+	lsr.l	d5,d1
+	swap	d1
+	move.w	(a3),d2
+	and.w	d0,d2
+	or.w	d1,d2
+	move.w	d2,(a3)
+	swap	d0
+	swap	d1
+	move.w	16(a3),d2
+	and.w	d0,d2
+	or.w	d1,d2
+	move.w	d2,16(a3)
+	swap	d0
+	addq.l	#2,a3
+	dbra	d7,.pl
 	bra.s	.n
-.c:	bclr	d3,(a0)
-.n:	addq.l	#2,a0
-	dbra	d2,.p
-	movem.l	(sp)+,d1-d3/a0
+.skip:	lea	14(a2),a2
+.n:	addq.w	#1,d4
+	dbra	d6,.r
+.x:	movem.l	(sp)+,d7
 	rts
 
 sm_dotp:	dc.w	$414,$08,$3000,$B401	; the dots: variables, first phase, place x, y
@@ -916,6 +1019,8 @@ sm_pw:		ds.w	6
 sm_used:	ds.b	64		; palette entries of the CREDIT glyphs
 sm_idx:		ds.b	48		; entry of Neo Geo colour k ($FC + k / 16; 0: transparent)
 sm_dotpix:	ds.b	4*256		; the dots' tiles
+sm_dotspr:	ds.b	4*16*16*14	; the dots shrunk (sm_build)
+sm_lastpal:	ds.w	48		; the colours of the last palette made
 sm_raster:	ds.b	1		; the line table in use
 sm_cycle:	ds.b	1		; attract cycles: the intro when 0 ($100092)
 	even

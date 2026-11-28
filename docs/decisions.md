@@ -463,10 +463,19 @@ repeated in `CLAUDE.md` (Architecture decisions).
 - Drawing: the logo pre-shifted at the start (`sm_build`: 16 shifts x 128 rows x 11 groups of 6
   planes, 290 KB with Mxalloc after the sound's memory; none: no intro), one x per row from the
   line table (the original's line interrupt), rows 30-175 rewritten each frame; the dots plotted
-  pixel by pixel (shrink: MAME's pattern of kept pixels, both ways). 50 frames/s under Hatari at
-  16 MHz.
+  pre-built for each shrink (MAME's pattern of kept pixels, both ways) and drawn as masked words.
+  Drawing: 8 ms under Hatari at 16 MHz (`-DSMFREEZE=n -DSMBENCH=1`: 50 drawings timed); the palette
+  made again only when its colours change.
+- One original frame per 50 Hz tick (not the 59.18 Hz ratio of the game): with it, a double step
+  of the waves one tick in five looked like missed frames (real Falcon, 2026-11-28). The intro
+  lasts 11.5 s instead of 9.7 s.
 - Palette: the title's, the intro's 45 colours on the entries the CREDIT glyphs do not use.
 - When: the attract starts with it one cycle in three (`sm_cycle` = the original's $100092, + 1
   after each TOP RANKING), so at power on and after a game over on that cycle; not with a credit.
   A coin during it: the start screen. Its song ($21) with it; the title silent (`title_show`).
 - Test variant `-DSMFREEZE=n`: the intro stops at its frame n.
+
+## 2026-11-28: the launch's boost
+
+- The boost trail was drawn at v = its animation frame - $90 (`anim_step` changes d1, the ship's
+  v), far down-left of the ship: now ship v - $90 as the original ($92EE), checked against MAME.

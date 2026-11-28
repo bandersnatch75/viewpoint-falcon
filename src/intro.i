@@ -399,6 +399,7 @@ launch_frame:
 	move.w	PO_U(a0),d2
 	lea	l_trail,a0
 	bsr	anim_step
+	move.w	l_ship+PO_V,d1		; (anim_step changes d1) trail v = ship v - $90
 	sub.w	#L_TRAIL_DV,d1
 	tst.w	l_pv+4			; (its first frame: no motion to show)
 	bne.s	.s30p
@@ -698,6 +699,16 @@ draw_launch:
 	move.w	l_sled+PO_V,-(sp)
 	move.w	l_trail+PO_V,-(sp)
 	bsr	launch_lerp
+	ifd	DEBUG_MEM		; (test: ship and trail as drawn)
+	move.w	l_ship+PO_V,$3E0.w
+	move.w	l_ship+PO_U,$3E2.w
+	move.w	l_trail+PO_V,$3E4.w
+	move.w	l_trail+PO_U,$3E6.w
+	move.b	l_trail+PO_FIELD,$3E8.w
+	move.b	l_trail+PO_ACT,$3E9.w
+	move.w	l_pv+4,$3EA.w
+	move.w	po_dx,$3EC.w
+	endc
 	moveq	#L_FILL_STEP-1,d7
 	move.l	cam16,d0		; (the base hides the clouds at first)
 	cmp.l	#VP_A0_OPAQUE*16,d0

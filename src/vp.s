@@ -35,6 +35,9 @@ SKIP_TITLE	equ	1
 	ifd	DRAWBENCH
 NEED_PRINT	equ	1
 	endc
+	ifd	SMBENCH			; (test: the Sammy intro's drawing timed at SMFREEZE)
+NEED_PRINT	equ	1
+	endc
 	ifd	PERF
 NEED_PRINT	equ	1
 PERF_LEN	equ	500		; measure window (ticks from stage tick PERF)
@@ -534,6 +537,18 @@ main:
 .end:
 	ifd	PERF
 	bsr	perf_print
+	endc
+	ifd	SMBENCH
+	pea	drawbench_hdr
+	move.w	#9,-(sp)
+	trap	#1
+	addq.l	#6,sp
+	move.l	bench_ticks,d0
+	bsr	print_dec
+	pea	bench_tail
+	move.w	#9,-(sp)
+	trap	#1
+	addq.l	#6,sp
 	endc
 	ifd	DRAWBENCH
 	pea	drawbench_hdr
