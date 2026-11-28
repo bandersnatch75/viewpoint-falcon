@@ -395,6 +395,7 @@ main:
 	bsr	vm_selftest
 	bra	.end
 	endc
+	bsr	pal_vbl_on		; (the palette changed at the VBL of its picture)
 	ifnd	NOSOUND
 	bsr	snd_init		; (the original's sound: DSP, driver; Falcon only)
 	endc
@@ -485,7 +486,7 @@ main:
 	bsr	perf_add
 	endc
 	tst.w	quit
-	bne.s	.end
+	bne	.end
 
 .render:
 	ifd	PERF
@@ -508,6 +509,7 @@ main:
 .shown:	move.l	screen_back,a0
 	bsr	show_screen
 	move.l	$466.w,show_vbl
+	bsr	pal_queue		; (a new palette: shown with this picture)
 	move.l	screen_shown,d0		; free: the one shown until now
 	move.l	screen_front,screen_shown
 	move.l	screen_back,screen_front
@@ -542,6 +544,7 @@ main:
 	ifnd	NOSOUND
 	bsr	snd_exit
 	endc
+	bsr	pal_vbl_off
 	lea	pal_saved,a0
 	move.l	palette_addr,a1
 	move.w	#255,d0
@@ -644,7 +647,9 @@ logic:
 	bra.s	.sndd
 .snd:	bsr	snd_tick
 .sndd:	dbra	d2,.snd
-	tst.b	pl_dead			; (dead: no control)
+	tst.b	pl_dead			; (dead: no control; but the name entry after
+	beq.s	.alive			;  the last ship lost takes them)
+	cmp.w	#GS_NAME,game_state
 	beq.s	.alive
 	moveq	#0,d0
 .alive:

@@ -223,18 +223,18 @@ expl_tick:
 	dbra	d1,.x
 	rts
 
-; fade_to: palette pal_base at level d0.w (0 black .. 16) into the Videl
-; palette (only when it changes).  Each colour computed in a register and
-; written as a long word: on a real Falcon, a byte written into a palette
-; register loses its red byte (seen 2026-11-28: no red at all; Hatari takes
-; the bytes).  Preserves all registers.
+; fade_to: palette pal_base at level d0.w (0 black .. 16), for the next picture
+; shown (pal_queue: the Videl's palette changes at the VBL where that picture
+; appears; written at once, a real Falcon showed it in the middle of a frame, on
+; the picture before: a band of the launch's clouds, lines in the fades).
+; Preserves all registers.
 fade_to:
 	cmp.w	fade_level,d0
 	beq.s	.same
 	movem.l	d0-d4/a0-a1,-(sp)
 	move.w	d0,fade_level
 	move.l	pal_base,a0
-	move.l	palette_addr,a1
+	lea	pal_work,a1
 	move.w	#256-1,d2
 .p:	move.l	(a0)+,d1		; RRGG00BB
 	moveq	#4-1,d3
@@ -248,8 +248,84 @@ fade_to:
 	dbra	d3,.b			; (4 x 8 bits: back in place)
 	move.l	d1,(a1)+
 	dbra	d2,.p
+	st	pal_new
 	movem.l	(sp)+,d0-d4/a0-a1
 .same:	rts
+
+; pal_queue: after show_screen: a palette made since the last picture goes with
+; this one (pal_vbl: at the VBL after the screen change, the one where it
+; appears).  Preserves all registers.
+pal_queue:
+	tst.b	pal_new
+	beq.s	.x
+	movem.l	d0/a0-a1,-(sp)
+	sf	pal_new
+	sf	pal_q_on		; (the VBL leaves pal_q alone meanwhile)
+	lea	pal_work,a0
+	lea	pal_q,a1
+	move.w	#256/4-1,d0
+.c:	move.l	(a0)+,(a1)+
+	move.l	(a0)+,(a1)+
+	move.l	(a0)+,(a1)+
+	move.l	(a0)+,(a1)+
+	dbra	d0,.c
+	move.l	pal_vblc,pal_q_vbl
+	st	pal_q_on
+	movem.l	(sp)+,d0/a0-a1
+.x:	rts
+
+; pal_vbl_on / pal_vbl_off: our VBL routine, before the system's (and tt_vbl).
+pal_vbl_on:
+	move.l	a0,-(sp)
+	lea	pal_vbl(pc),a0
+	move.l	$70.w,pal_vbl_old
+	move.l	a0,$70.w
+	st	pal_vbl_set
+	move.l	(sp)+,a0
+	rts
+pal_vbl_off:
+	tst.b	pal_vbl_set
+	beq.s	.x
+	move.l	pal_vbl_old,$70.w
+	sf	pal_vbl_set
+.x:	rts
+
+; pal_vbl: the queued palette into the Videl (palette_addr: the TT's shadow) at
+; the first VBL after its picture's screen change.
+pal_vbl:
+	addq.l	#1,pal_vblc
+	tst.b	pal_q_on
+	beq.s	.x
+	move.l	d0,-(sp)
+	move.l	pal_vblc,d0
+	cmp.l	pal_q_vbl,d0
+	beq.s	.n
+	movem.l	a0-a1,-(sp)
+	lea	pal_q,a0
+	move.l	palette_addr,a1
+	move.w	#256/4-1,d0
+.c:	move.l	(a0)+,(a1)+
+	move.l	(a0)+,(a1)+
+	move.l	(a0)+,(a1)+
+	move.l	(a0)+,(a1)+
+	dbra	d0,.c
+	sf	pal_q_on
+	movem.l	(sp)+,a0-a1
+.n:	move.l	(sp)+,d0
+.x:	move.l	pal_vbl_old,-(sp)
+	rts
+
+	section	bss
+pal_work:	ds.l	256		; fade_to: the palette made
+pal_q:		ds.l	256		; pal_queue: waiting for its picture
+pal_vblc:	ds.l	1		; VBLs counted by pal_vbl
+pal_q_vbl:	ds.l	1		; pal_vblc when pal_q was queued
+pal_vbl_old:	ds.l	1
+pal_new:	ds.b	1
+pal_q_on:	ds.b	1
+pal_vbl_set:	ds.b	1
+	even
+	section	text
 
 ; flyin_frame: one original frame of the ship flying in (GS_RESTART: not yet
 ; there) instead of player_frame: the camera ($66AC), v += 24 up to $500,
