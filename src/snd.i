@@ -28,14 +28,38 @@ snd_init:
 	clr.w	snd_on
 	tst.w	machine_tt
 	bne	.x
+	move.w	#3,-(sp)		; (the largest free block, for the message below)
+	move.l	#-1,-(sp)
+	move.w	#$44,-(sp)
+	trap	#1
+	addq.l	#8,sp
+	move.l	d0,d6
 	lea	snd_vrom_name(pc),a0	; the V ROM (4 MB, any RAM)
 	move.w	#3,-(sp)
+	ifd	SND_NOMEM		; (test: -DSND_NOMEM, the allocation refused: the message on exit)
+	move.l	#$7ffffff0,-(sp)
+	else
 	move.l	#YM_VROM_SIZE,-(sp)
+	endc
 	move.w	#$44,-(sp)
 	trap	#1
 	addq.l	#8,sp
 	tst.l	d0
-	beq	.x
+	bne.s	.vr
+	lea	snd_msg_kb,a0		; no room: no sound, and why (shown on exit: a real Falcon
+	move.l	d6,d0			;  with its TOS and drivers may have less ST-RAM free than
+	moveq	#10,d1			;  Hatari's EmuTOS, seen 2026-11-28: sound only with the CT60's
+	lsr.l	d1,d0			;  FastRAM)
+	bsr	utoa
+	lea	snd_msg_end(pc),a1
+.m:	move.b	(a1)+,(a0)+
+	bne.s	.m
+	tst.l	exit_msg
+	bne	.x
+	move.l	#snd_msg,exit_msg
+	move.w	#1,exit_wait
+	bra	.x
+.vr:
 	move.l	d0,ym_vrom
 	move.l	d0,a3
 	clr.w	-(sp)			; Fopen
@@ -415,6 +439,14 @@ snd_send:
 	rts
 
 snd_vrom_name:	dc.b	"DATA",92,"SNDV.DAT",0
+snd_msg_end:	dc.b	" KB).",13,10,0
+	even
+	section	data
+snd_msg:	dc.b	13,10,"Viewpoint: no sound, not enough memory for DATA",92,"SNDV.DAT",13,10
+		dc.b	"(4096 KB needed, largest free block "
+snd_msg_kb:	ds.b	40
+	even
+	section	text
 snd_m1_name:	dc.b	"DATA",92,"SNDM1.DAT",0
 snd_q_name:	dc.b	"DATA",92,"SNDQ.DAT",0
 	even

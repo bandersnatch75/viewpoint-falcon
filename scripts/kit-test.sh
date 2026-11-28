@@ -5,7 +5,7 @@
 # Usage: scripts/kit-test.sh [FOLDER]
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="${1:-$ROOT/kit-test}"
-GAME="${GAME:-DEMO}"; MAIN_SRC="${MAIN_SRC:-demo.s}"
+GAME="${GAME:-VP}"; MAIN_SRC="${MAIN_SRC:-vp.s}"   # (was the template's DEMO: the kit of 2026-11-28 lacked VP.PRG)
 VASM="$ROOT/tools/bin/vasmm68k_mot -m68030 -Ftos -nosym -quiet -I $ROOT/src -I $ROOT/build/data"
 make -C "$ROOT" -s || exit 1
 rm -rf "$OUT"; mkdir -p "$OUT"

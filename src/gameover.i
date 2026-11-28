@@ -224,23 +224,31 @@ expl_tick:
 	rts
 
 ; fade_to: palette pal_base at level d0.w (0 black .. 16) into the Videl
-; palette (only when it changes).  Preserves all registers.
+; palette (only when it changes).  Each colour computed in a register and
+; written as a long word: on a real Falcon, a byte written into a palette
+; register loses its red byte (seen 2026-11-28: no red at all; Hatari takes
+; the bytes).  Preserves all registers.
 fade_to:
 	cmp.w	fade_level,d0
 	beq.s	.same
-	movem.l	d0-d3/a0-a1,-(sp)
+	movem.l	d0-d4/a0-a1,-(sp)
 	move.w	d0,fade_level
 	move.l	pal_base,a0
 	move.l	palette_addr,a1
-	move.w	#256*4-1,d2
-.p:	moveq	#0,d1
-	move.b	(a0)+,d1
-	mulu	d0,d1
-	lsr.w	#4,d1
-	and.b	#$FC,d1
-	move.b	d1,(a1)+
+	move.w	#256-1,d2
+.p:	move.l	(a0)+,d1		; RRGG00BB
+	moveq	#4-1,d3
+.b:	rol.l	#8,d1			; each byte in turn in the low byte
+	moveq	#0,d4
+	move.b	d1,d4
+	mulu	d0,d4
+	lsr.w	#4,d4
+	and.b	#$FC,d4
+	move.b	d4,d1
+	dbra	d3,.b			; (4 x 8 bits: back in place)
+	move.l	d1,(a1)+
 	dbra	d2,.p
-	movem.l	(sp)+,d0-d3/a0-a1
+	movem.l	(sp)+,d0-d4/a0-a1
 .same:	rts
 
 ; flyin_frame: one original frame of the ship flying in (GS_RESTART: not yet

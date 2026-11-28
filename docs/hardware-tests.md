@@ -29,6 +29,7 @@ Prepared by `scripts/kit-test.sh` in `kit-test/` (to copy into one folder of the
 |---|---|---|---|---|
 | A1 | Startup under TOS 4.04 (real TOS, not EmuTOS) | from the desktop | starts without bombs | - |
 | A2 | Return to the desktop | Esc on each screen | desktop intact: resolution, colours, mouse, sound off | - |
+| A6 | Colours (palette) | title screen, stage 1, compare with MAME | the red of the ship, the silver logo | KO (2026-11-28, v0.9.1): no red at all (blue, some yellow); RASTEST's bars right. Cause: `fade_to` (gameover.i) wrote the palette registers byte by byte, the red byte lost on a real Videl (Hatari takes it): now a long word per colour. To redo |
 | A3 | Memory detection | 14 MB, then 4 MB | version chosen as planned | - |
 | A4 | Reading the .DAT files on a real disk | IDE / CF / SCSI; time the loadings | no error; durations noted (Hatari: almost instant) | - |
 | A5 | Started from a subfolder | kit in `C:\VP\` | the .DAT files are found | - |
@@ -62,7 +63,7 @@ Prepared by `scripts/kit-test.sh` in `kit-test/` (to copy into one folder of the
 
 | No. | Test | How | Expected | Result |
 |---|---|---|---|---|
-| E1 | Music and sound effects | each level | like the original; no crackles | - |
+| E1 | Music and sound effects | each level | like the original; no crackles | KO (2026-11-28, v0.9.1, Falcon 14 MB): sound only with the CT60 active. Likely cause: the V ROM (4 MB, `snd_init`, allocated last) no longer fits in the ST-RAM left by TOS 4.04 and its drivers (Hatari, EmuTOS: largest free block 4678 KB at that moment); since then the game says why on exit (`snd_msg`: largest free block). To redo: note the message |
 | E2 | Sound after returning to the desktop | Esc | silence; DSP and matrix given back to the system | - |
 | E3 | DSP load of the YM2610 | `YMT.PRG` on the stage 1 capture (`test_ym.py LOG 82` makes `YMT.IN`): the 200 Hz ticks in `YMT.OUT` | Hatari: 82 s rendered in 31 s; on the real DSP < 82 s, else lower the rate or the FM cost | - |
 | E4 | Real-time sound | `VPN.PRG`, stage 1 | no crackle (underrun: raise `SND_LEAD` in `snd.i`), effects in time with the picture | - |
