@@ -257,7 +257,11 @@ rank_flow:
 	add.w	d7,gf_timer
 	cmp.w	#RK_ROWWAIT*RK_N+RK_ROWWAIT+RK_HOLDN,gf_timer
 	blo.s	.x
-	bra	title_begin
+	addq.b	#1,sm_cycle		; an attract cycle more ($2A80: $100092 + 1, modulo 3)
+	cmp.b	#3,sm_cycle
+	blo.s	.c
+	sf	sm_cycle
+.c:	bra	title_begin
 .x:	rts
 
 ; draw_ranking: TOP RANKING on the screen a6 (black play area): the title,

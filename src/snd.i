@@ -11,6 +11,10 @@
 ; Falcon only (the TT has no DSP: no sound).
 
 	include	"ym_dsp.i"
+	include	"loader_dsp.i"
+	if	DSP_YM_END_P>DSP_LOADER_LD_START
+	fail	"ym.a56 reaches the loader (loader.a56, LD)"
+	endif
 
 SND_HOST_ISR	equ	$ffffa202
 SND_HOST_DATA	equ	$ffffa204
@@ -102,12 +106,25 @@ snd_init:
 	clr.w	$ffff8920.w
 	clr.b	$ffff8939.w
 	clr.w	$ffff893a.w
-	clr.w	-(sp)			; Dsp_ExecProg(code, words, ability)
-	move.l	#DSP_YM_WORDS,-(sp)
-	pea	snd_dsp_code
-	move.w	#109,-(sp)
-	trap	#14
+	clr.w	-(sp)			; Dsp_ExecBoot(loader, 512 words): DSP reset, then the loader
+	move.l	#512,-(sp)		;  (Dsp_ExecProg assumes the TOS loader in the DSP: it hung or
+	pea	snd_dsp_loader		;  crashed at the restart, our program still running there;
+	move.w	#110,-(sp)		;  padded to 512 words: the 56001's boot reads 512, the TOS
+	trap	#14			;  4.04 does not pad)
 	lea	12(sp),sp
+	and.b	#$fc,$ffffa200.w	; (no interrupt of the host port on the 68030's side: a handler
+	lea	snd_dsp_code,a0		;  of the TOS would read the DSP's answers)
+	move.w	#DSP_YM_WORDS-1,d1	; Dsp_ExecProg's binary as it is, through the loader, then
+.ld:	moveq	#0,d0			;  type 3 (end: P:0)
+	move.b	(a0)+,d0
+	lsl.l	#8,d0
+	move.b	(a0)+,d0
+	lsl.l	#8,d0
+	move.b	(a0)+,d0
+	bsr	snd_dsp_put
+	dbra	d1,.ld
+	moveq	#3,d0
+	bsr	snd_dsp_put
 	bsr	ym_host_init
 	clr.l	snd_sent
 	clr.l	snd_played
@@ -132,6 +149,13 @@ snd_init:
 	move.l	#snd_vbl,$70.w
 	move.w	(sp)+,sr
 .x:	movem.l	(sp)+,d0-d7/a0-a6
+	rts
+
+; d0.l: one word for the DSP's loader (waits for the host port)
+snd_dsp_put:
+	btst	#1,SND_HOST_ISR.w
+	beq.s	snd_dsp_put
+	move.l	d0,SND_HOST_DATA.w
 	rts
 
 ; the sound stopped: the VBL and the matrix given back, the DAC silent
@@ -433,6 +457,8 @@ snd_q_name:	dc.b	"DATA",92,"SNDQ.DAT",0
 	even
 
 	section	data
+snd_dsp_loader:	incbin	"loader.boot"
+	dcb.b	(512-DSP_LOADER_BOOT_WORDS)*3,0
 snd_dsp_code:	incbin	"ym.dsp"
 	even
 

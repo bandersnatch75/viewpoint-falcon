@@ -1,0 +1,61 @@
+; loader.a56 - loader of the sound program (ym.a56: more than the 512 words of internal P, and
+; X / Y blocks). Loaded by Dsp_ExecBoot (XBIOS 110), which resets the DSP: Dsp_ExecProg (109)
+; assumes the TOS loader is in the DSP and hangs if our program still runs there (restart after
+; a return to the desktop, real Falcon 2026-11-28; like beast-falcon, tempest-falcon,
+; wingcommander-falcon, whose loader takes P blocks only).
+;
+; P:0 copies the loader's body to P:LD (external memory, outside the program to load), then jumps
+; there. The body receives through the host port Dsp_ExecProg's binary as it is (blocks: type 0 P,
+; 1 X, 2 Y, address, number of words, words), then type 3 (end): jump to P:0.
+; Image for Dsp_ExecBoot: tools-py/dsp.py (mark BOOT_RELOCATE: the high part is put after the low
+; part, at ld_src).
+;BOOT_RELOCATE
+;EXPORT ld_start
+
+PBC	equ	$ffe0
+HSR	equ	$ffe9		; bit 0: word received
+HRX	equ	$ffeb
+LD	equ	$7f00		; (external memory, outside the program to load)
+LD_N	equ	48		; words of the body (ld_end-ld_start, checked by dsp.py)
+
+	org	p:0
+	move	#ld_src,r0
+	move	#LD,r1
+	do	#LD_N,ld_cop
+	movem	p:(r0)+,x0
+	movem	x0,p:(r1)+
+ld_cop	jmp	LD
+ld_src
+
+	org	p:LD
+ld_start	movep	#1,x:PBC	; host port
+ld_block	jclr	#0,x:HSR,ld_block
+	movep	x:HRX,b		; type (0 P, 1 X, 2 Y; 3 = end)
+	move	#>3,x0
+	cmp	x0,b
+	jeq	0
+ld_addr	jclr	#0,x:HSR,ld_addr
+	movep	x:HRX,r0
+ld_nb	jclr	#0,x:HSR,ld_nb
+	movep	x:HRX,x1
+	tst	b
+	jeq	ld_p
+	move	#>1,x0
+	cmp	x0,b
+	jeq	ld_x
+	do	x1,ld_ye
+ld_yw	jclr	#0,x:HSR,ld_yw
+	movep	x:HRX,y:(r0)+
+	nop
+ld_ye	jmp	ld_block
+ld_x	do	x1,ld_xe
+ld_xw	jclr	#0,x:HSR,ld_xw
+	movep	x:HRX,x:(r0)+
+	nop
+ld_xe	jmp	ld_block
+ld_p	do	x1,ld_pe
+ld_pw	jclr	#0,x:HSR,ld_pw
+	movep	x:HRX,p:(r0)+
+	nop
+ld_pe	jmp	ld_block
+ld_end

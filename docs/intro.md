@@ -44,6 +44,32 @@ Leaving: `$47EE` returns -1 when a player started (`$101468`/`$101469`, set by P
 `$40B8`), the attract code then jumps to the game start `$2AF2` -> `$2B64`. `$47EE` returns +1
 (skip) only if ROM byte `$3FFFE` bit 7 is set; it is `$7F`, so no skip in this ROM.
 
+## Part 1 - 2b. The Sammy intro (`$11FE`), decoded (2026-11-28)
+
+Work area a6 = `$10A000`; the VBL routine (`$1C7E`, during the intro: `$101480` set) sends the
+palettes `$FC`-`$FE` (a6+`$42C`, 48 words) and the shrink, y, x of sprites 1-14 (a6+`$48C`,
+`$4A8`, `$4C4`), sets the timer to one line (`$180`) and calls `$11FE`; the timer interrupt
+(`$81C` -> `$1D1E`) takes the next 8-byte entry of the table a6+0 (x value, VRAM address `$8401`
+= x of sprite 1, timer) on each line.
+- Sprites 1-10: the logo, 160 x 128 (sprites 2-10 sticky), tile map `$197E` (8 tiles each,
+  palettes `$FC`-`$FE`, flips), y 48 (visible line), x `$A800` then `$2800` (80). Sprites 11-14:
+  the 4 dots (one tile each, palette `$FD`), shrunk (SCB2 `$022F` growing to `$0FFF`).
+- `$11FE`: a6+`$412` counts the frames (end at `$240`); a6+`$406`: frames to wait, state.
+  State 0 (`$1242`): set up (`$1874`: SCB2-4 from `$18BA`, `$18D6`, `$18F2`; `$190E`: the tile
+  map), then state 1. State 1 (`$1270`, every frame): `$174E` (frames 0-127: the 48 colours from
+  black to their targets `$17C4`, 3 levels of `$14DA` each); the table: 64 pairs of lines, x =
+  x0 + a6+`$400` px (even line) or - (odd), each plus sine(`$1B7C`)[phase] x a6+`$403` / 256
+  (`$1ACE`, the fraction in a6+`$401`), phase + 4 per line and + `$80` on odd lines, + 9 per
+  frame; every other frame a6+`$403` - 1 and a6+`$400` + 1 (from `$60`: the halves meet at 256,
+  x = `$2800`); the dots (`$159A`: shrink from their frame count `$171C`, spiral `$1B00`, places
+  after `$1A7` frames). When a6+`$403` = 0: line interrupts off (`$3C0006` = 8), state 2
+  (`$136C`, every 2 frames): the "Sammy" letters' colours (`$137C`: a6+`$46E`, steps `$1410`
+  to the targets `$1856`) and the dots' (`$1428`: a6+`$44E`, `$14B6` / `$14C8`).
+- Measured on MAME's pictures: the entry i is used from visible line 46 + i (2 lines above the
+  logo); the last two rows of the logo keep entry 127. The Falcon version (`src/sammy.i`) runs
+  this logic on the same work area; its RAM matched MAME's for all 576 frames, its pictures
+  MAME's (frozen frames, `-DSMFREEZE=n`) but for the shrink pattern of the dots, guessed.
+
 ## Part 1 - 3. Attract title screen (`$2926`)
 
 Order: `$7E98` (fix clear), `$46DA` (sprites + ship object), one frame, message 3 (logo),

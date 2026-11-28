@@ -189,6 +189,7 @@ KEY_COIN	equ	$06		; key "5" (as MAME): a coin
 	include	"ending.i"		; the ending (stage 8)
 	include	"ranking.i"		; the ranking, the name entry
 	include	"intro.i"		; title screens, launch level
+	include	"sammy.i"		; the Sammy intro (attract)
 	include	"snd.i"			; sound: Z80 driver (snddrv.i), YM2610 on the DSP, requests
 
 ; pre_video (falcon.i, before any video change, in text mode): the data files are there,
@@ -400,6 +401,11 @@ main:
 	bsr	snd_init		; (the original's sound: DSP, driver; Falcon only)
 	endc
 	bsr	rank_init		; (the ranking at power on: its first score)
+	ifnd	SKIP_TITLE
+	ifnd	LAUNCHTEST
+	bsr	sm_build		; (the Sammy intro's logo, pre-shifted: after the sound's memory)
+	endc
+	endc
 	move.l	rank_tab,hiscore
 	move.w	#CREDITS_INIT,credits
 	ifd	CONTTEST
@@ -618,6 +624,13 @@ logic:
 	endc
 	endc
 .cmd:
+	ifd	QUITTEST		; (test: quits by itself after QUITTEST ticks)
+	addq.l	#1,qt_count
+	cmp.l	#QUITTEST,qt_count
+	blo.s	.qt
+	move.w	#1,quit
+.qt:
+	endc
 	tst.b	keys+KEY_ESC
 	beq.s	.noesc
 	move.w	#1,quit
@@ -1122,6 +1135,11 @@ draw:
 	bra	.rdone
 .game:	cmp.w	#GS_RANKING,game_state
 	beq.s	.rank
+	cmp.w	#GS_SAMMY,game_state	; the Sammy intro
+	bne.s	.nosm
+	bsr	sm_draw
+	bra	.rdone
+.nosm:
 	cmp.w	#GS_TITLE,game_state	; title screens
 	beq.s	.title
 	cmp.w	#GS_TSTART,game_state
@@ -4825,6 +4843,9 @@ last:		ds.l	1
 frames:		ds.l	1
 tick:		ds.l	1
 quit:		ds.w	1
+	ifd	QUITTEST
+qt_count:	ds.l	1
+	endc
 cur_page:	ds.l	1
 cur_pal:	ds.w	1
 nav_delay:	ds.w	1

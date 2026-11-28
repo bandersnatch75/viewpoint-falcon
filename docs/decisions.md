@@ -440,3 +440,33 @@ repeated in `CLAUDE.md` (Architecture decisions).
   (the fish of stage 2, the bird of stage 6): their palettes are the same as before.
 - `DATA_VERSION` (in VP_ID): to change with the contents of the data files, so that VP.PRG makes
   the player's again.
+
+## 2026-11-28: the DSP loaded by Dsp_ExecBoot; the attract's sound; palette at the VBL
+
+- Real Falcon: quitting and starting again locked or reset the machine. `Dsp_ExecProg` assumes
+  the TOS loader in the DSP, but our program still runs there after the exit. `snd_init` now
+  resets the DSP with `Dsp_ExecBoot` of `src/loader.a56` (copied to P:$7F00, takes the blocks of
+  Dsp_ExecProg's binary, P, X and Y, then type 3: P:0), as beast, tempest and wingcommander do.
+  Hatari did not show the lock (6 starts in a row under TOS 4.04, before and after); test variant
+  `-DQUITTEST=n` (quits after n ticks) for such loops.
+- The attract plays with its sound (MVS demo sound on, MAME's default): the song $21 with the
+  Sammy intro (below), the title silent.
+- `fade_to` prepares the palette, the VBL routine `pal_vbl` writes it at the first VBL after the
+  picture's screen change (real Falcon: written mid-frame before, a band of the next picture's
+  colours at the end of the launch, lines on the floor during the fade-in of stage 1).
+
+## 2026-11-28: the Sammy intro
+
+- `src/sammy.i`: the original's logic (`$11FE`, docs/intro.md) on its own work area, checked frame
+  by frame against MAME's RAM; its tables ($1400-$1C7F) and tiles 1-$24 in VP.DAT (`sm_rom`,
+  `sm_tiles`, make_vp.py and conv.c).
+- Drawing: the logo pre-shifted at the start (`sm_build`: 16 shifts x 128 rows x 11 groups of 6
+  planes, 290 KB with Mxalloc after the sound's memory; none: no intro), one x per row from the
+  line table (the original's line interrupt), rows 30-175 rewritten each frame; the dots plotted
+  pixel by pixel (shrink: MAME's pattern of kept pixels, both ways). 50 frames/s under Hatari at
+  16 MHz.
+- Palette: the title's, the intro's 45 colours on the entries the CREDIT glyphs do not use.
+- When: the attract starts with it one cycle in three (`sm_cycle` = the original's $100092, + 1
+  after each TOP RANKING), so at power on and after a game over on that cycle; not with a credit.
+  A coin during it: the start screen. Its song ($21) with it; the title silent (`title_show`).
+- Test variant `-DSMFREEZE=n`: the intro stops at its frame n.

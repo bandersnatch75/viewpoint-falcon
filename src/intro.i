@@ -46,8 +46,20 @@ L_BLACK		equ	58		; black frames before READY (MAME 1761-1819)
 L_FILL		equ	256		; cloud cells built, then copied (launch_fill)
 L_FILL_STEP	equ	6		; per image
 
-; title_begin: the attract title (after a game over, at the start)
+; title_begin: the attract (at the start, after a game over, after TOP RANKING): the MVS
+; "demo sound" setting on ($488A: a6+$23 from the soft DIP; MAME's default); the Sammy intro
+; first on one cycle in three ($28C0: when $100092 = 0; sammy.i), not with a credit.
 title_begin:
+	st	snd_enabled
+	tst.w	credits
+	bne.s	title_show
+	tst.b	sm_cycle
+	bne.s	title_show
+	tst.l	sm_buf			; (no memory for it: the title)
+	bne	sm_begin
+
+; title_show: the attract title ($2926: silent, the intro played the song)
+title_show:
 	movem.l	d0/a0-a1,-(sp)
 	move.w	#GS_TITLE,game_state
 	sf	blackout
@@ -67,8 +79,6 @@ title_begin:
 	move.l	#VP_TI_SHIP,PO_SET(a0)
 	lea	anim_title,a1
 	bsr	anim_start
-	move.w	#$21,d0			; the attract's song ($28D0; heard once the
-	bsr	snd_req			; sound is enabled: after a game)
 	movem.l	(sp)+,d0/a0-a1
 	rts
 
@@ -96,6 +106,8 @@ stage_music:
 ; original frames of the tick).  Called by game_flow.  Uses d1-d7/a0-a3.
 intro_flow:
 	move.w	game_state,d1
+	cmp.w	#GS_SAMMY,d1		; the Sammy intro (sammy.i)
+	beq	sm_flow
 	cmp.w	#GS_RANKING,d1		; TOP RANKING: a coin, the title again
 	bne.s	.nrk
 	tst.w	credits
@@ -261,6 +273,9 @@ area1_set:
 	move.l	buffer,a0
 	add.l	#VP_PAL,a0
 	move.l	a0,pal_base
+	move.w	fade_level,d0		; the palette made again from it, at the same level: the
+	move.w	#-1,fade_level		;  pictures with the stage's glyphs (READY, HUD) are not
+	bsr	fade_to			;  shown in the launch's colours
 	move.l	#hud_glyphs,hud_glyph_tab
 	movem.l	(sp)+,d0/a0
 	rts

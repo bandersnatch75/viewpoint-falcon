@@ -49,6 +49,9 @@ u32 sndv_map(const u8 *m1, u32 *delta)
 #define SCROLL_START 160
 #define END_STAGE 8
 #define ROM_BASE 0x20000u
+#define SM_ROM 0x1400u			/* the Sammy intro's tables ($1400-$1C7F), tiles 1-$24 */
+#define SM_ROM_END 0x1C80u
+#define SM_TILES 0x24u
 #define ROM_END 0x40000u
 #define TRIG_BASE 0x11026u
 #define TRIG_END 0x13494u
@@ -2338,6 +2341,13 @@ static void make_tables(void)
 		o32(bcd(L(0x812C + 4 * i)));
 	obytes(rom_p + 0x95F2, 16);
 	obytes(rom_p + 0x9602, 36);
+	obytes(rom_p + SM_ROM, SM_ROM_END - SM_ROM);	/* the Sammy intro: tables, tiles 1-$24 */
+	for (i = 1; i <= SM_TILES; i++) {
+		s32 o = tile_offset(i);
+		check(o >= 0, "sammy tile");
+		obytes(rom_c1 + o, 64);
+		obytes(rom_c2 + o, 64);
+	}
 }
 
 static void make_common(void)

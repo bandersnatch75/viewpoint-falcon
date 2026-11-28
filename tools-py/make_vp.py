@@ -644,6 +644,8 @@ NG_HZ = 59.185
 PLAYER_VU = (1296, 1264)            # player (v, u) for the first frame shown: ship centre
 ESHOT_GID = 0x37                    # graphic of the enemy shots of types 0-2, 6-9 ($03EF78)
 PLAYER_GID = 0x01
+SM_ROM, SM_ROM_END = 0x1400, 0x1C80    # the Sammy intro's tables (sammy.i)
+SM_TILES = 0x24                         # its tiles: 1-$24
 ROM_BASE, ROM_END = 0x20000, 0x40000    # object scripts, path bytecode, animations
 TRIG_BASE, TRIG_END = 0x11026, 0x13494  # atan2 base angles + table, sin/cos table
 VMT_PLAYERS = [(1296, 1264), (700, 1800), (1800, 700)]  # VM self-test player (v, u)
@@ -2526,6 +2528,15 @@ def main_render():
     # player stick table ($95F2: stick bits up/down/left/right -> offset in $9602: dv.w du.w)
     tab("pl_stick_idx", p_rom[0x95F2:0x9602])
     tab("pl_stick", p_rom[0x9602:0x9602 + 36])
+    # the Sammy intro ($28C0, sequence $11FE, line interrupt $1D1E; docs/intro.md): its tables
+    # ($1400-$1C7F: colours, ramps, sprite set up, tile map $197E, sine $1B7C) and its tiles
+    # 1-$24 (C1 then C2 bytes of each), decoded and pre-shifted by the program (sammy.i)
+    tab("sm_rom", p_rom[SM_ROM:SM_ROM_END], f"${SM_ROM:04X}-${SM_ROM_END - 1:04X}")
+    sm_tiles = b""
+    for code in range(1, SM_TILES + 1):
+        o = tile_code_to_rom_offset(code, len(c1_data))
+        sm_tiles += c1_data[o:o + 64] + c2_data[o:o + 64]
+    tab("sm_tiles", sm_tiles, f"tiles 1-${SM_TILES:X}")
 
     tab_blob = bytearray(4) + b"".join(d for _, d, _ in tables)     # (first: VP_ID)
     tab_offset = cput(tab_blob)
