@@ -113,3 +113,83 @@ remove it, not testable in Hatari).
 | copy 16-bit screen ST->ST | 43.0 ms | 46.1 ms |
 | chunky->planes window to ST | 165.0 ms | 176.6 ms |
 (no fast RAM: the fast RAM lines empty.)
+
+## 2026-11-28: stage 1 with the sound, the display list (Hatari, 16 MHz)
+
+`scripts/profile.sh 3500` (fixed: the Videl at 50 Hz, one VBL per tick; the program's symbols by its
+text address): 17.9-18.2 images/s, logic 9.2 ms per tick, draw 29.6 ms per image, 22 objects.
+Profile: sprites (`draw_tiles`) 25 %, floor copy 21 %, floor cells 7 %, object scripts (`vm_*`)
+12 %, hit tests 10 %, sound on the 68030 (Z80 driver, YM registers, sending) 9 %, `logic` 5 %.
+Without the sound (`-DNOSOUND`): 22.4 images/s. The real machine's measures: hardware-tests.md P.
+
+## 2026-11-28: the real Falcon (stock 16 MHz, RGB) against Hatari
+
+Measuring programs of the kit (hardware-tests.md P). Drawing x 1.7 to 2.3 (ST-RAM shared with
+the Videl), logic x 1.5 to 1.8. Middle of stage 1 (tick 3500): logic 15.3 ms per tick (12.6 without
+the sound), draw 65 ms per image (52.5): 500 ticks take 15.8 s, the game runs at 63 % of its speed
+with 7.9 images/s (4 ticks per image, the cap). Without the sound: 12.9 s (78 %), 9.7 images/s.
+The logic and the sound alone take 77 % of each 20 ms tick there: drawing faster is not enough,
+the logic (object scripts, hit tests, floor cells) and the sound's 68030 part come first.
+
+## 2026-11-28: the logic (Hatari, tick 3500, without the sound)
+
+The real Falcon has its caches on (CACR $3111 left by TOS 4.04; forcing them changes nothing).
+Logic per tick, Hatari: about 7.6 ms spread over twenty routines: floor cells 1.35 ms, `logic`
+1.05, `obj_hit` 0.75, `vm_tick` 0.67, `vm_step` 0.64, hit boxes and pools 0.85, `vm_sincos`,
+`vm_beh`, `vm_frame`, `vm_test` 0.2-0.26 each, `obj_state` 0.16. No hot loop: calls, saved
+registers, tests of each slot.
+- `hit_pool`: a one-box object's box placed once, `box_test` inline: 8.3 -> 7.9 ms per tick
+  (same images to the pixel: the scripted game frozen at ticks 600-5500).
+- Not done, with why: the floor cells without the 20 repeated groups (draw_floor would copy
+  group by group across the ring's end: more than it saves under Hatari); the display pass
+  (E_X, E_Y, E_FRAME) once per image instead of per tick (the explosions take the position of
+  the tick before: not exact); the motion's sine and cosine (the polar mode already turns
+  linear, the arcs need them each frame).
+
+## 2026-11-28: the sound on the real Falcon
+
+`VPP35` (tick 3500): sound 3.2 ms per VBL (16 % of the time): the driver with its YM register
+writes 1.6 ms, the frame's building (ym_frame: ADPCM accounting, items) 0.6 ms, the sending to
+the DSP 1.0 ms (Hatari: 2.3, 1.2, 0.6, 0.5). The sending is at the host port's minimum: about 290
+words per VBL, 3 byte writes each (the port is 8 bits) and one test of the transmit flag (the DSP
+reads each word in a fast interrupt; without the test a word could be lost behind a `rep`). The
+rest is spread over the translated Z80 driver and the YM layer (checked to the bit against the
+Python model): a few calls each per VBL, no loop to speed up.
+
+## 2026-11-28: the BLiTTER, and Hatari's 68030 timing (BLITBNCH.PRG on the real Falcon)
+
+Floor copy (184 x 20 groups): 68030 14.9 ms, BLiTTER 15.5 (HOG) and 16.5 (shared). The 68030 does
+not run while the BLiTTER has the bus, even from its caches: copy + work 45.3 ms, the BLiTTER
+copying during the work 46.2; work in registers 141.6 ms, with the BLiTTER 158.0. The BLiTTER
+brings nothing for the floor.
+Hatari gave 11.1 (copy), 5.6 (memory work) and 5.0 ms (work in registers): its 68030 counts
+little or nothing for instructions run from the cache (x 28 on the register loop, x 5 on the
+memory work, x 1.3 on the copy). Its profiles weigh the memory-bound code (copies, sprites) and
+underweigh the computing (multiplies, shifts, branches): the real machine's measures decide.
+
+## 2026-11-29: profile of the real Falcon (VPR35.PRG, PROF.DAT, tools-py/prof_real.py)
+
+Middle of stage 1 (tick 3500), 33671 samples of Timer A (about 2 kHz) over the 500 ticks:
+drawing 41.6 %, logic 37.6 %, sound 17.8 % (Hatari: 46, 40, 11): the same shape, the sound
+heavier (the DSP's host port). Routines: sprites (`draw_tiles`) 25.7 % (of which its shifted row
+loop about 22 %), floor copy 12.5 %, floor cells 8.3 %, sending to the DSP 5.5 %, `logic` 5.4 %,
+hit tests about 9.9 % (`obj_hit` 3.2, `hit_boxes_test` 2.1, `hit_pool` 2.1, `obj_hit_chain` 1.3,
+`box_test` 0.6, `obj_boxes` 0.6), object scripts about 9 % (`vm_tick` 2.9, `vm_step` 2.6, `vm_beh`
+1.2, `vm_sincos` 1.1, `vm_frame` 0.9), the YM layer about 6 %, the joypad's reading 0.6 %.
+
+## 2026-11-29: what the music costs (Hatari, tick 3500)
+
+`-DNO_MUSIC` (the music codes $21-$2F dropped, the effects kept): sound 1.1 ms per VBL instead of
+2.2 (driver and YM registers 0.5 instead of 1.2, sending 0.2 instead of 0.4); 20.6 images/s
+against 18.5 with the music and 23.1 without any sound. The music is half of the sound's cost;
+the effects alone keep the other half (the frame's building, their FM and ADPCM-A).
+
+## 2026-11-29: the candidates measured on the real Falcon (RUNALL.PRG)
+
+Tick 3500, the window's time (logic + draw): VPP35 15.5 s (game at 64 %), VPP35H 15.4 s (the
+colliders' box, `-DOPT_HIT`: logic -4 %, -1 % in all: kept as a variant), the floor ring without
+its repeated columns 15.8 s (+2 %: the copy across the ring's end costs more than the cells save),
+the sprites' shifted rows unrolled +3 % (VPD36 54.1, unrolled 55.7 ms): both removed. None of
+them helps much: the stock Falcon is at its limit in the busy parts. The game keeps slowing down
+there (`MAX_TICKS` = 4: at most 4 ticks per image, then slower), as an arcade board does: skipping
+more images would keep the speed but make the enemy shots jump too far between images.

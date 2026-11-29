@@ -111,6 +111,63 @@ ST-RAM ~7300 KB/s, 288x200 window ST->ST 14.4 ms, chunky->planes ~110 ms.
 | M1 | Bare Falcon, RGB | `BANCMEM.PRG` | results + `MESURES.TXT` | - |
 | M2 | Falcon + CT60 | the same | copies to ST-RAM, 8 / 16 bits | - |
 
+## P. Performance on a stock Falcon (measuring programs of the kit)
+
+`RUNALL.PRG` runs them all, one after the other, without a key (about 25 minutes on a stock
+Falcon): RESULTS.TXT in the kit's folder (each program's name, then its lines), PROF.DAT from
+VPR35. A key at the end. Each program alone still shows its lines and waits for a key.
+
+Each program runs by itself (no key), quits, shows its result on the desktop and waits for a key:
+note the lines. `VPP*`: the scripted game (stick, fire, invulnerable ship) from the start of stage 1,
+10 s measured from the stage tick in its name (20, 35, 50 = 2000, 3500, 5000 ticks: 40 s, 70 s, 100
+s after the start, then 10 s): images/s, logic ms per tick (20 ms), drawing ms per image, objects
+alive per image. `VPD*`: one frozen image of the same game drawn 50 times (drawing only, no logic):
+ms per image. `SMB`: a busy image of the Sammy intro, the same. Under Hatari the video does not slow
+the CPU: the gap with the real machine is the cost of the ST-RAM shared with the Videl.
+Real machine (stock Falcon, RGB, 2026-11-28, kit 18:30): the time of a window is (logic + draw) x 5 ms
+(all of it is measured): when it is over 10 s, the game ran slower than real time (at most 4 ticks per
+image, `MAX_TICKS`: 125 images = the cap).
+
+| No. | Program | Hatari (16 MHz, 2026-11-28) | Real Falcon |
+|---|---|---|---|
+| P1 | `VPP20.PRG` | 35.9 images/s, logic 4.8 ms/tick, draw 21.0 ms/image, 8.8 objects | 16.1 images/s, logic 8.8, draw 40.3, 8.8 objects; the 500 ticks in 10.9 s: 14.7 images/s, game at 91 % |
+| P2 | `VPP35.PRG` | 17.9 images/s, logic 9.3 ms/tick, draw 29.7 ms/image, 21.9 objects | 12.5 (the 4 ticks per image cap), logic 15.3, draw 64.9, 22.1 objects; in 15.8 s: 7.9 images/s, game at 63 % |
+| P3 | `VPP50.PRG` | 22.8 images/s, logic 5.7 ms/tick, draw 31.5 ms/image, 15.1 objects | 12.5 (cap), logic 9.9, draw 71.6, 15.3 objects; in 14.0 s: 8.9 images/s, game at 72 % |
+| P4 | `VPP35NS.PRG` (no sound) | 22.4 images/s, logic 8.3 ms/tick, draw 26.0 ms/image, 22.0 objects | 12.5 (cap), logic 12.6, draw 52.5, 22.0 objects; in 12.9 s: 9.7 images/s, game at 78 % |
+| P5 | `VPD21.PRG` | draw 22.3 ms per image | 42.5 ms (x 1.9) |
+| P6 | `VPD36.PRG` | draw 26.9 ms per image | 54.6 ms (x 2.0) |
+| P7 | `SMB.PRG` | draw 8.3 ms per image | 14.2 ms (x 1.7) |
+| P8 | `VPP35C.PRG` (68030 caches forced on: instructions, data, write allocation) | as P2 (EmuTOS already has them on: CACR $3111) | 15.3 ms/tick logic, 64.1 ms/image draw, CACR $3111: the same as P2 (15.4, 63.4, CACR $3111: TOS 4.04 leaves all the caches on) |
+| P9 | `VPP35.PRG`, line "sound" (since 22:40: the sound per VBL: all; the driver with its YM register writes; the sending to the DSP; the rest is the frame's building, ym_frame) | sound 2.3 ms/VBL: driver+YM regs 1.2, sending 0.5 | sound 3.2 ms/VBL: driver+YM regs 1.6, sending 1.0 (so the frame's building 0.6); logic 15.4 ms/tick, draw 64.6 ms/image (2026-11-28, kit 22:33) |
+| P10 | `VPR35.PRG`: VPP35 with a sampling of the running code (Timer A, about 2000 per second) in the measure window | writes PROF.DAT next to it (16 KB; Hatari: 20237 samples): bring the file back; `tools-py/prof_real.py PROF.DAT VPR35S.PRG` (the same variant assembled with its symbols, same sources) gives the time per routine | 33671 samples: drawing 41.6 %, logic 37.6 %, sound 17.8 % (2026-11-29, measures.md) |
+| P11 | `VPP35H.PRG` (colliders' box: objects far from every collider skip the hit tests) | logic 8.8 ms/tick (VPP35 9.3), 19.0 images/s | logic 14.7 ms/tick (VPP35 the same day 15.3), draw 64.2 (63.0): the window in 15.4 s (15.5): -1 % (2026-11-29, RUNALL) |
+| P12 | `VPP35F.PRG` (floor ring without the 20 repeated columns; the copy across its end) | logic 8.8 ms/tick, 18.9 images/s | logic 14.9, draw 66.7: 15.8 s: +2 % (the copy across the ring's end costs more than the cells save) (variant removed) |
+| P13 | `VPP35A.PRG` (P11 + P12 + P14) | logic 8.5, draw 32.5 ms/image, 17.6 images/s | logic 13.9, draw 68.6: 15.6 s: +0.2 % (variant removed) |
+| P14 | `VPD36U.PRG` (sprites: the shifted rows' 3 plane pairs unrolled) | 30.2 ms per image (VPD36: 26.9; Hatari's i-cache: unrolled loops slower there) | 55.7 ms (VPD36 the same day 54.1): slower here too (variant removed) |
+
+## B. The BLiTTER for the floor copy (`BLITBNCH.PRG`)
+
+Runs by itself (about 10 s), then shows its lines on the desktop (a key). The game's floor copy
+(184 lines x 20 groups of 6 plane words, ring buffer -> screen) by the 68030 and by the BLiTTER
+(20 column blits), and whether the 68030 can work while the BLiTTER copies (shared bus).
+"BLiTTER copy: correct" = the same screen bytes. Hatari does not run the 68030 during a blit: no
+overlap there (8 = 3 + 7); on the real machine, 6 below 5 is what the game would win per image
+by handing its floor copy to the BLiTTER, and 8 against 3 and 7 the most it could win.
+Real Falcon (2026-11-28, kit 22:49): no overlap at all (6 = 5, 8 = 3 + 7): the 68030 waits while
+the BLiTTER has the bus, even for work in its caches; the BLiTTER copies a little slower than the
+68030. Not worth it for the floor.
+
+| No. | Line | Hatari (2026-11-28) | Real Falcon |
+|---|---|---|---|
+| B1 | 1 68030 copy | 11.1 ms | 14.9 ms |
+| B2 | 2 BLiTTER HOG | 11.1 ms | 15.5 ms |
+| B3 | 3 BLiTTER shared | 11.8 ms | 16.5 ms |
+| B4 | 4 work alone (memory) | 5.6 ms | 30.4 ms |
+| B5 | 5 68030 copy + work | 16.8 ms | 45.3 ms |
+| B6 | 6 BLiTTER \|\| work | 17.3 ms | 46.2 ms |
+| B7 | 7 work in registers | 5.0 ms | 141.6 ms |
+| B8 | 8 BLiTTER \|\| reg work | 16.7 ms | 158.0 ms |
+
 ## R. Videl raster effects (`RASTEST.PRG`)
 
 Keys 1 to 6: test; C: compensation of the fine scrolling; Esc: exit. Photo or video.

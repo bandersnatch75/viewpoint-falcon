@@ -999,6 +999,31 @@ obj_hit:
 	clr.w	hit_dmg
 	clr.w	hit_flags
 	clr.l	hit_last
+	ifd	OPT_HIT			; (variant: a one-box object outside the box of all the
+	tst.w	hit_nbox		;  colliders, hit_union, is hit by none of them)
+	bne.s	.full
+	move.w	E_V(a0),d1
+	add.w	(a3),d1
+	move.w	4(a3),d2
+	move.w	d1,d3
+	add.w	d2,d3
+	cmp.w	hu_vmin,d3
+	blt	.out
+	sub.w	d2,d1
+	cmp.w	hu_vmax,d1
+	bgt	.out
+	move.w	E_U(a0),d1
+	add.w	2(a3),d1
+	move.w	6(a3),d2
+	move.w	d1,d3
+	add.w	d2,d3
+	cmp.w	hu_umin,d3
+	blt	.out
+	sub.w	d2,d1
+	cmp.w	hu_umax,d1
+	bgt	.out
+.full:
+	endc
 	; the player ($B752, when vulnerable): solid boxes push it, others kill it
 	tst.w	quit
 	bne	.opts
@@ -1077,6 +1102,71 @@ obj_hit:
 	movem.l	(sp)+,d0/a1/a3
 	rts
 
+	ifd	OPT_HIT
+HU_MARGIN	equ	$100		; (wide: the u halves carry flag nibbles, box_test's -$10)
+; hit_union: hu_vmin..hu_vmax, hu_umin..hu_umax: the boxes of the player, the options, the shots and
+; the bombs that collide, widened: an object outside cannot touch any of them (obj_hit).  Once a
+; tick, before the objects (the player and its weapons have moved).  Preserves all registers.
+hit_union:
+	movem.l	d0-d5/a0-a1,-(sp)
+	move.w	#$7FFF,d2		; v min, max; u min, max
+	move.w	#-$8000,d3
+	move.w	#$7FFF,d4
+	move.w	#-$8000,d5
+	move.w	pl_v,d0			; the player (always)
+	move.w	#VP_BOX_PLAYER_V,d1
+	bsr.s	.v
+	move.w	pl_u,d0
+	move.w	#VP_BOX_PLAYER_U,d1
+	bsr.s	.u
+	lea	opt_pool,a0
+	lea	2*PO_ENTRY(a0),a1
+	bsr.s	.pool
+	lea	shot_pool,a0		; shots and bombs (contiguous)
+	lea	(SHOT_MAX+BOMB_SLOTS)*PO_ENTRY(a0),a1
+	bsr.s	.pool
+	move.w	d2,hu_vmin
+	move.w	d3,hu_vmax
+	move.w	d4,hu_umin
+	move.w	d5,hu_umax
+	movem.l	(sp)+,d0-d5/a0-a1
+	rts
+.pool:	tst.b	PO_COLL(a0)
+	beq.s	.pn
+	move.w	PO_V(a0),d0
+	move.w	PO_HV(a0),d1
+	bsr.s	.v
+	move.w	PO_U(a0),d0
+	move.w	PO_HU(a0),d1
+	bsr.s	.u
+.pn:	lea	PO_ENTRY(a0),a0
+	cmp.l	a1,a0
+	blo.s	.pool
+	rts
+.v:	add.w	#HU_MARGIN,d1		; v +- (half + margin)
+	sub.w	d1,d0
+	cmp.w	d2,d0
+	bge.s	.v1
+	move.w	d0,d2
+.v1:	add.w	d1,d0
+	add.w	d1,d0
+	cmp.w	d3,d0
+	ble.s	.v2
+	move.w	d0,d3
+.v2:	rts
+.u:	add.w	#HU_MARGIN,d1
+	sub.w	d1,d0
+	cmp.w	d4,d0
+	bge.s	.u1
+	move.w	d0,d4
+.u1:	add.w	d1,d0
+	add.w	d1,d0
+	cmp.w	d5,d0
+	ble.s	.u2
+	move.w	d0,d5
+.u2:	rts
+	endc
+
 ; hit_boxes_test: does any box of the object a0 overlap the box d4 v, d5 u,
 ; d6 hv, d7 hu?  d4 = 1 and d6 = flag nibble when so.  Uses d0-d7, a3.
 hit_boxes_test:
@@ -1108,45 +1198,96 @@ hit_boxes_test:
 
 ; hit_pool: the player objects a4 (up to a1) touching the object a0 add
 ; their damage; shots stop unless they pierce, bombs are told.  Uses d0-d7, a3.
+; One box (most objects): its place once, box_test inline (the same arithmetic).
 hit_pool:
+	tst.w	hit_nbox
+	bne.s	.multi
+	move.l	hit_boxes,a3
+	move.w	E_V(a0),d0
+	add.w	(a3)+,d0
+	move.w	E_U(a0),d1
+	add.w	(a3)+,d1
+	move.w	(a3)+,d2
+	move.w	(a3),d3
+.s:	tst.b	PO_COLL(a4)
+	beq.s	.sn
+	move.w	PO_HU(a4),d7		; u: -(sum + $10) < du < sum
+	add.w	d3,d7
+	move.w	PO_U(a4),d5
+	sub.w	d1,d5
+	bmi.s	.su
+	cmp.w	d7,d5
+	bhs.s	.sn
+	bra.s	.sv
+.su:	eor.w	#$FFF0,d7
+	cmp.w	d7,d5
+	bls.s	.sn
+.sv:	move.w	PO_HV(a4),d6		; v: |dv| < sum
+	add.w	d2,d6
+	move.w	PO_V(a4),d4
+	sub.w	d0,d4
+	bpl.s	.sp
+	neg.w	d4
+.sp:	cmp.w	d6,d4
+	bhs.s	.sn
+	moveq	#$F,d6			; (flag nibble)
+	and.w	d7,d6
+	bsr.s	hit_one
+.sn:	lea	PO_ENTRY(a4),a4
+	cmp.l	a1,a4
+	blo.s	.s
+	rts
+.multi:
 .p:	tst.b	PO_COLL(a4)
-	beq	.nx
+	beq.s	.nx
 	move.w	PO_V(a4),d4
 	move.w	PO_U(a4),d5
 	move.w	PO_HV(a4),d6
 	move.w	PO_HU(a4),d7
 	bsr	hit_boxes_test
 	tst.w	d4
-	beq	.nx
+	beq.s	.nx
+	bsr.s	hit_one
+.nx:	lea	PO_ENTRY(a4),a4
+	cmp.l	a1,a4
+	blo.s	.p
+	rts
+
+; hit_one: the player object a4 touches the object a0 (d6: flag nibble): its damage; a shot
+; stops unless it pierces, a bomb is told.  Uses d4, d6.
+hit_one:
 	move.l	a4,hit_last
 	or.w	#$8000,d6
 	or.w	d6,hit_flags
-	move.w	PO_DMG(a4),d0
-	add.w	d0,hit_dmg
+	move.w	PO_DMG(a4),d4
+	add.w	d4,hit_dmg
 	cmp.l	#shot_pool,a4
-	blo.s	.nx
+	blo.s	.x
 	cmp.l	#shot_pool+SHOT_MAX*PO_ENTRY,a4
 	bhs.s	.bomb
 	tst.w	E_HP(a0)		; a shot stops unless its damage is over
-	beq	.stop			; the hit points left (pierces)
+	beq.s	.stop			; the hit points left (pierces)
 	btst	#0,d6
-	bne	.stop
-	cmp.w	E_HP(a0),d0
-	bhi.s	.nx
+	bne.s	.stop
+	cmp.w	E_HP(a0),d4
+	bhi.s	.x
 .stop:	clr.b	PO_FLY(a4)
 	clr.b	PO_COLL(a4)
-	bra	.nx
-.bomb:	clr.b	PO_FLY(a4)		; (+$36: the missile blasts)
-.nx:	lea	PO_ENTRY(a4),a4
-	cmp.l	a1,a4
-	blo	.p
 	rts
+.bomb:	clr.b	PO_FLY(a4)		; (+$36: the missile blasts)
+.x:	rts
 
 ; solid_push: the player overlaps a solid box (d0 v, d1 u, d2 hv, d3 hu: the
 ; last tested) of the object a0: pushed to the u side when within $50 of it,
 ; else back along v (killed when pushed below v $80, $9906).  Approximates the
 ; flags +$6B / +$66 of $B752 used by $979E and $98D2.  Uses d0-d7.
 solid_push:
+	ifd	OPT_HIT			; (the player moves: hit_union no longer holds this tick)
+	move.w	#-$8000,hu_vmin
+	move.w	#$7FFF,hu_vmax
+	move.w	#-$8000,hu_umin
+	move.w	#$7FFF,hu_umax
+	endc
 	move.w	#VP_BOX_PLAYER_U,d7
 	add.w	d3,d7
 	and.w	#$FFF0,d7		; d7: sum of the u halves

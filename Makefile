@@ -8,7 +8,7 @@ PY     := tools/venv/bin/python
 
 # Main program and test variants (build/tests/)
 GAME  := VP
-TESTS := VPT VPB VMT VPS VPI VPN BANCMEM RASTEST YMT YMH SNDP SNDT
+TESTS := VPT VPB VMT VPS VPI VPN BANCMEM BLITBNCH RUNALL RASTEST YMT YMH SNDP SNDT
 
 all: build/$(GAME).PRG $(TESTS:%=build/tests/%.PRG)
 
@@ -57,6 +57,8 @@ build/data/c2p8.i: tools-py/c2p_gen.py
 	$(PY) tools-py/c2p_gen.py $@
 build/tests/BANCMEM.PRG: src/utils/bancmem.s src/falcon.i build/data/c2p8.i
 build/tests/RASTEST.PRG: src/utils/rastest.s src/falcon.i
+build/tests/BLITBNCH.PRG: src/utils/blitbench.s src/falcon.i
+build/tests/RUNALL.PRG: src/utils/runall.s
 
 # DSP56001 programs (a56) -> binary for Dsp_ExecProg + constants (build/data/<name>_dsp.i)
 build/data/%.dsp: src/%.a56 tools-py/dsp.py

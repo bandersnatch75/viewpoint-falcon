@@ -41,6 +41,8 @@ NEED_PRINT	equ	1
 	ifd	PERF
 NEED_PRINT	equ	1
 PERF_LEN	equ	500		; measure window (ticks from stage tick PERF)
+PROF_BUCKETS	equ	$10000/16	; -DPROFILE: 16-byte buckets of the text (64 KB at most)
+PROF_HEAD	equ	20		; PROF.DAT's header
 	endc
 SCR_SIZE	equ	320*200
 
@@ -285,6 +287,15 @@ id_read:	ds.l	1
 	section	text
 
 main:
+	ifd	CACHES_ON		; (test: the 68030's instruction and data caches on, data
+	cmp.w	#40,cpu_type		;  with write allocation; given back at the end)
+	bhs.s	.cno
+	movec	cacr,d0
+	move.l	d0,cacr_saved
+	or.w	#$2101|$0808,d0
+	movec	d0,cacr
+.cno:
+	endc
 	bsr	install_ikbd
 	bsr	ikbd_resync		; (the joysticks' state from the start: ikbd.i)
 	move.l	#vp_controls,cmd_poll
@@ -428,6 +439,15 @@ main:
 	sf	blackout
 	clr.w	game_state
 	endc
+	ifd	PROFILE			; (the sampling of the real machine: Timer A, ~2 kHz)
+	pea	prof_irq		; Xbtimer(A, /64, 19, vector): 2457600 / 64 / 19 = 2021 Hz
+	move.w	#19,-(sp)
+	move.w	#5,-(sp)
+	clr.w	-(sp)
+	move.w	#31,-(sp)
+	trap	#14
+	lea	12(sp),sp
+	endc
 	endc
 	bsr	clock50
 	move.l	d0,last
@@ -536,32 +556,42 @@ main:
 	move.l	#msg_file,exit_msg
 .fail:	move.w	#1,exit_wait		; (a key, before the desktop redraws the screen)
 .end:
-	ifd	PERF
+	ifd	PROFILE			; the sampling stopped (Jdisint 13), its histogram -> PROF.DAT
+	sf	prof_on
+	move.w	#13,-(sp)
+	move.w	#26,-(sp)
+	trap	#14
+	addq.l	#4,sp
+	bsr	prof_write
+	endc
+	ifd	NEED_PRINT		; measures: shown on the desktop after the exit, then a key
+	ifd	PERF			;  (real machine: time to read them; Hatari: --conout 2)
 	bsr	perf_print
 	endc
 	ifd	SMBENCH
-	pea	drawbench_hdr
-	move.w	#9,-(sp)
-	trap	#1
-	addq.l	#6,sp
-	move.l	bench_ticks,d0
-	bsr	print_dec
-	pea	bench_tail
-	move.w	#9,-(sp)
-	trap	#1
-	addq.l	#6,sp
+	lea	smbench_hdr,a0
+	bsr	out_str
+	move.l	bench_ticks,d0		; 50 drawings: ms per drawing x 10 = ticks of 5 ms
+	bsr	out_fix1
+	lea	ms_img,a0
+	bsr	out_str
 	endc
 	ifd	DRAWBENCH
-	pea	drawbench_hdr
-	move.w	#9,-(sp)
-	trap	#1
-	addq.l	#6,sp
-	move.l	bench_ticks,d0
-	bsr	print_dec
-	pea	bench_tail
-	move.w	#9,-(sp)
-	trap	#1
-	addq.l	#6,sp
+	lea	drawbench_hdr,a0
+	bsr	out_str
+	move.l	bench_ticks,d0		; (the same)
+	bsr	out_fix1
+	lea	ms_img,a0
+	bsr	out_str
+	endc
+	tst.l	msg_end
+	beq.s	.nomsg
+	move.l	#msg_out,exit_msg
+	bsr	res_append		; (also added to RESULTS.TXT)
+	bsr	res_batch		; run by RUNALL.PRG (command line "B"): no key
+	bne.s	.nomsg
+	move.w	#1,exit_wait
+.nomsg:
 	endc
 	ifnd	NOSOUND
 	bsr	snd_exit
@@ -573,6 +603,14 @@ main:
 .pr:	move.l	(a0)+,(a1)+
 	dbra	d0,.pr
 	bsr	remove_ikbd
+	ifd	CACHES_ON
+	cmp.w	#40,cpu_type
+	bhs.s	.cnx
+	move.l	cacr_saved,d0
+	or.w	#$0808,d0
+	movec	d0,cacr
+.cnx:
+	endc
 	rts
 
 ; --------------------------------------------------------------------------
@@ -853,6 +891,9 @@ logic:
 	move.l	(sp)+,d0		; (d0: controls, still needed by the fire button)
 
 	; --- Enemy logic ---
+	ifd	OPT_HIT			; (variant: the colliders' box, for obj_hit)
+	bsr	hit_union
+	endc
 	move.w	ng_frames,d5
 
 	; Run the objects once per original frame: each first part, then its parts
@@ -1447,17 +1488,12 @@ draw:
 
 	ifd	BENCH
 bench_print:
-	pea	bench_hdr
-	move.w	#9,-(sp)
-	trap	#1
-	addq.l	#6,sp
+	lea	bench_hdr,a0
+	bsr	out_str
 	move.l	bench_ticks,d0
 	bsr	print_dec
-	pea	bench_tail
-	move.w	#9,-(sp)
-	trap	#1
-	addq.l	#6,sp
-	rts
+	lea	bench_tail,a0
+	bra	out_str
 	endc
 
 	ifd	NEED_PRINT
@@ -1472,14 +1508,165 @@ print_dec:
 	swap	d0
 	ext.l	d0
 	bne.s	.pd
-	move.l	a0,-(sp)
-	move.w	#9,-(sp)
+	bra	out_str
+
+; res_append: the exit message (msg_out) added at the end of RESULTS.TXT (created if missing),
+; in the current folder.  Uses d0-d2, a0-a1.
+res_append:
+	move.w	#1,-(sp)		; Fopen(name, write)
+	pea	res_name
+	move.w	#$3d,-(sp)
 	trap	#1
-	addq.l	#6,sp
+	addq.l	#8,sp
+	tst.l	d0
+	bpl.s	.o
+	clr.w	-(sp)			; Fcreate
+	pea	res_name
+	move.w	#$3c,-(sp)
+	trap	#1
+	addq.l	#8,sp
+	tst.l	d0
+	bmi.s	.x
+.o:	move.w	d0,d2
+	move.w	#2,-(sp)		; Fseek(0, handle, end)
+	move.w	d2,-(sp)
+	clr.l	-(sp)
+	move.w	#$42,-(sp)
+	trap	#1
+	lea	10(sp),sp
+	lea	msg_out,a0		; its length
+	move.l	a0,a1
+.l:	tst.b	(a1)+
+	bne.s	.l
+	subq.l	#1,a1
+	sub.l	a0,a1
+	pea	msg_out			; Fwrite
+	move.l	a1,-(sp)
+	move.w	d2,-(sp)
+	move.w	#$40,-(sp)
+	trap	#1
+	lea	12(sp),sp
+	pea	res_eol
+	move.l	#2,-(sp)
+	move.w	d2,-(sp)
+	move.w	#$40,-(sp)
+	trap	#1
+	lea	12(sp),sp
+	move.w	d2,-(sp)		; Fclose
+	move.w	#$3e,-(sp)
+	trap	#1
+	addq.l	#4,sp
+.x:	rts
+
+; res_batch: Z clear when the command line starts with "B" (run by RUNALL.PRG).  Uses d0, a0.
+res_batch:
+	moveq	#0,d0
+	move.l	basepage,a0
+	lea	$80(a0),a0
+	tst.b	(a0)+
+	beq.s	.x
+	cmp.b	#"B",(a0)
+	bne.s	.x
+	moveq	#1,d0
+.x:	tst.w	d0
 	rts
+res_name:	dc.b	"RESULTS.TXT",0
+res_eol:	dc.b	13,10
+	even
+
+; out_str: the string a0 added to the exit message (msg_out).  Uses a0-a1.
+out_str:
+	move.l	msg_end,a1
+	tst.l	msg_end
+	bne.s	.c
+	lea	msg_out,a1
+.c:	move.b	(a0)+,(a1)+
+	bne.s	.c
+	subq.l	#1,a1
+	move.l	a1,msg_end
+	rts
+
+; out_fix1: d0.l = a value x 10, added as "n.d".  Uses d0-d1, a0-a1.
+out_fix1:
+	divu	#10,d0
+	move.l	d0,d1
+	and.l	#$FFFF,d0
+	bsr	print_dec
+	lea	dec_buf,a0
+	move.b	#".",(a0)
+	swap	d1
+	add.b	#"0",d1
+	move.b	d1,1(a0)
+	clr.b	2(a0)
+	bra	out_str
 	endc
 
 	ifd	PERF
+	ifd	PROFILE
+; prof_irq (Timer A): the interrupted PC counted in its 16-byte bucket of the program's text
+; (from start); elsewhere (TOS, other memory): prof_other.
+prof_irq:
+	tst.b	prof_on
+	beq.s	.x
+	movem.l	d0/a0,-(sp)
+	move.l	8+2(sp),d0		; (frame: SR, PC)
+	sub.l	#start,d0
+	lsr.l	#4,d0
+	cmp.l	#PROF_BUCKETS,d0
+	bhs.s	.o
+	lea	prof_hist,a0
+	addq.l	#1,(a0,d0.l*4)
+	bra.s	.d
+.o:	addq.l	#1,prof_other
+.d:	movem.l	(sp)+,d0/a0
+.x:	bclr	#5,$fffffa0f.w		; (MFP: software end of interrupt, ISRA bit 5)
+	rte
+
+; prof_write: PROF.DAT: "PROF", the text's address, buckets, bucket bytes, others, then the
+; counts (longs); its sample count in the exit message.
+prof_write:
+	movem.l	d0-d3/a0-a1,-(sp)
+	move.l	#"PROF",prof_head
+	move.l	#start,prof_head+4
+	move.l	#PROF_BUCKETS,prof_head+8
+	move.l	#16,prof_head+12
+	move.l	prof_other,prof_head+16
+	clr.w	-(sp)			; Fcreate("PROF.DAT", 0)
+	pea	prof_name
+	move.w	#$3c,-(sp)
+	trap	#1
+	addq.l	#8,sp
+	tst.l	d0
+	bmi.s	.x
+	move.w	d0,d3
+	pea	prof_head		; Fwrite(handle, all, header)
+	move.l	#PROF_HEAD+4*PROF_BUCKETS,-(sp)
+	move.w	d3,-(sp)
+	move.w	#$40,-(sp)
+	trap	#1
+	lea	12(sp),sp
+	move.w	d3,-(sp)		; Fclose
+	move.w	#$3e,-(sp)
+	trap	#1
+	addq.l	#4,sp
+	lea	prof_s0,a0		; "PROF.DAT: n samples"
+	bsr	out_str
+	move.l	prof_other,d0
+	lea	prof_hist,a0
+	move.w	#PROF_BUCKETS-1,d1
+.s:	add.l	(a0)+,d0
+	dbra	d1,.s
+	bsr	print_dec
+	lea	prof_s1,a0
+	bsr	out_str
+.x:	movem.l	(sp)+,d0-d3/a0-a1
+	rts
+prof_name:	dc.b	"PROF.DAT",0
+prof_s0:	dc.b	13,10,"PROF.DAT: ",0
+prof_s1:	dc.b	" samples",13,10,0
+	even
+	endc
+
 ; perf_add: in the measure window, (a0).l += 200 Hz ticks since perf_mark
 perf_add:
 	move.w	stage_tick,d0
@@ -1499,8 +1686,15 @@ perf_frame:
 	cmp.w	#PERF+PERF_LEN,d0
 	blo.s	.in
 	move.w	#1,quit
+	ifd	PROFILE
+	sf	prof_on
+	endc
 	rts
-.in:	tst.l	perf_frames
+.in:
+	ifd	PROFILE
+	st	prof_on
+	endc
+	tst.l	perf_frames
 	bne.s	.n
 	move.w	d0,perf_tick0
 .n:	addq.l	#1,perf_frames
@@ -1518,10 +1712,8 @@ perf_print:
 	lea	perf_list,a3
 .l:	move.l	(a3)+,d0
 	beq.s	.done
-	move.l	d0,-(sp)
-	move.w	#9,-(sp)
-	trap	#1
-	addq.l	#6,sp
+	move.l	d0,a0
+	bsr	out_str
 	move.l	(a3)+,a0
 	move.l	(a0),d0
 	cmp.l	#perf_tick0,a0
@@ -1532,11 +1724,75 @@ perf_print:
 	bsr	print_dec
 	move.l	(sp)+,a3
 	bra.s	.l
-.done:	pea	perf_eol
-	move.w	#9,-(sp)
-	trap	#1
-	addq.l	#6,sp
-	rts
+.done:	lea	perf_s5,a0		; the same per second, tick, image (PERF_LEN = 10 s)
+	bsr	out_str
+	move.l	perf_frames,d0		; images/s x 10 = images in 10 s
+	bsr	out_fix1
+	lea	perf_s6,a0
+	bsr	out_str
+	move.l	perf_logic,d0		; ms per tick x 10 = 5 ms units x 50 / 500 ticks
+	divu	#10,d0
+	and.l	#$FFFF,d0
+	bsr	out_fix1
+	lea	perf_s7,a0
+	bsr	out_str
+	move.l	perf_frames,d1
+	beq.s	.x
+	move.l	perf_draw,d0		; ms per image x 10
+	mulu.l	#50,d0
+	divu.l	d1,d0
+	bsr	out_fix1
+	lea	perf_s8,a0
+	bsr	out_str
+	move.l	perf_objs,d0		; objects alive per image x 10
+	mulu.l	#10,d0
+	divu.l	perf_frames,d0
+	bsr	out_fix1
+.x:	tst.l	perf_svbl		; the sound per VBL: all, its sending (ms x 10)
+	beq.s	.nos
+	lea	perf_s10,a0
+	bsr	out_str
+	move.l	perf_snd,d0
+	mulu.l	#50,d0
+	divu.l	perf_svbl,d0
+	bsr	out_fix1
+	lea	perf_s13,a0
+	bsr	out_str
+	move.l	perf_sdrv,d0
+	mulu.l	#50,d0
+	divu.l	perf_svbl,d0
+	bsr	out_fix1
+	lea	perf_s11,a0
+	bsr	out_str
+	move.l	perf_send,d0
+	mulu.l	#50,d0
+	divu.l	perf_svbl,d0
+	bsr	out_fix1
+	lea	perf_s12,a0
+	bsr	out_str
+.nos:	lea	perf_s9,a0		; the 68030's caches (CACR: bit 0 instructions, bit 8 data)
+	bsr	out_str
+	moveq	#0,d0
+	cmp.w	#40,cpu_type
+	bhs.s	.nc
+	movec	cacr,d0
+.nc:	bsr	out_hex
+	lea	perf_eol,a0
+	bra	out_str
+
+; out_hex: d0.w in hexadecimal (4 digits) added to the exit message.  Uses d0-d2, a0-a1.
+out_hex:
+	lea	dec_buf,a0
+	moveq	#3,d2
+.h:	rol.w	#4,d0
+	moveq	#15,d1
+	and.w	d0,d1
+	move.b	.dig(pc,d1.w),(a0)+
+	dbra	d2,.h
+	clr.b	(a0)
+	lea	dec_buf,a0
+	bra	out_str
+.dig:	dc.b	"0123456789ABCDEF"
 perf_list:	dc.l	perf_s0,perf_tick0,perf_s1,perf_frames,perf_s2,perf_logic
 		dc.l	perf_s3,perf_draw,perf_s4,perf_objs,0
 perf_s0:	dc.b	"PERF t0 ",0
@@ -1544,6 +1800,15 @@ perf_s1:	dc.b	" images ",0
 perf_s2:	dc.b	" logic ",0
 perf_s3:	dc.b	" draw ",0
 perf_s4:	dc.b	" objects ",0
+perf_s5:	dc.b	13,10,"images/s ",0
+perf_s6:	dc.b	", logic ",0
+perf_s7:	dc.b	" ms/tick",13,10,"draw ",0
+perf_s8:	dc.b	" ms/image, objects ",0
+perf_s9:	dc.b	13,10,"CACR $",0
+perf_s10:	dc.b	13,10,"sound ",0
+perf_s13:	dc.b	" ms/VBL: driver+YM regs ",0
+perf_s11:	dc.b	", sending ",0
+perf_s12:	dc.b	" ms/VBL",0
 perf_eol:	dc.b	13,10,0
 	even
 	endc
@@ -3404,6 +3669,7 @@ draw_floor:
 	movem.l	(sp)+,d0-d7/a0-a6
 	rts
 
+
 ; spawn_wave: spawn the wave entry a1 ($E000 + $E10C, then the parts of a
 ; composite, $E49E).  Preserves all registers.
 spawn_wave:
@@ -4824,7 +5090,9 @@ bench_hdr:	dc.b	"MESURE: ",0
 	endc
 	ifd	NEED_PRINT
 bench_tail:	dc.b	" ticks / 100 images/s",13,10,0
-drawbench_hdr:	dc.b	"DRAWBENCH (x2 for 100 images): ",0
+drawbench_hdr:	dc.b	"DRAWBENCH: draw ",0
+smbench_hdr:	dc.b	"SMBENCH: draw ",0
+ms_img:		dc.b	" ms per image",13,10,0
 	endc
 	even
 
@@ -4994,6 +5262,12 @@ mus_keep:	ds.b	1		; the launch's music goes on into stage 1 ($25 bit 7)
 rs_point:	ds.w	1		; restart point (restart_table)
 fade_level:	ds.w	1		; palette level applied (0..16)
 gf_fade:	ds.w	1		; frames of the scene fade in
+	ifd	OPT_HIT
+hu_vmin:	ds.w	1		; hit_union: the colliders' box
+hu_vmax:	ds.w	1
+hu_umin:	ds.w	1
+hu_umax:	ds.w	1
+	endc
 pal_base:	ds.l	1		; palette faded (game / game over scene)
 gf_arm:		ds.b	1		; button armed (countdown)
 	even
@@ -5008,6 +5282,18 @@ perf_draw:	ds.l	1
 perf_frames:	ds.l	1		; images shown, objects alive (sum per image)
 perf_objs:	ds.l	1
 perf_tick0:	ds.w	1
+	ifd	PROFILE
+prof_head:	ds.b	PROF_HEAD	; (written with the counts: they follow)
+prof_hist:	ds.l	PROF_BUCKETS
+prof_other:	ds.l	1
+prof_on:	ds.b	1
+	even
+	endc
+perf_smark:	ds.l	1		; the sound (VBL): its time, its sending, its VBLs
+perf_snd:	ds.l	1
+perf_send:	ds.l	1
+perf_sdrv:	ds.l	1
+perf_svbl:	ds.l	1
 	endc
 	even
 bomb_count:	ds.w	1		; bomb stock (a6+$D8E) and types (a6+$D8F)
@@ -5048,6 +5334,13 @@ bench_ticks:	ds.l	1
 
 	even
 	endc
+	ifd	CACHES_ON
+cacr_saved:	ds.l	1		; (the TOS's caches, given back)
+	endc
 	ifd	NEED_PRINT
 dec_buf:	ds.b	12
+	ifd	NEED_PRINT
+msg_out:	ds.b	512		; the exit message of the measures (out_str)
+msg_end:	ds.l	1
+	endc
 	endc

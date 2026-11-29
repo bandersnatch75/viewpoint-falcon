@@ -196,7 +196,21 @@ snd_vbl:
 	bne.s	.x
 	move.w	#1,snd_busy
 	movem.l	d0-d7/a0-a6,-(sp)
+	ifd	PERF			; (the sound's time in the measure window)
+	move.l	$4BA.w,perf_smark
+	endc
 	bsr	snd_frame
+	ifd	PERF
+	cmp.w	#PERF,stage_tick
+	blo.s	.np
+	cmp.w	#PERF+PERF_LEN,stage_tick
+	bhs.s	.np
+	move.l	$4BA.w,d0
+	sub.l	perf_smark,d0
+	add.l	d0,perf_snd
+	addq.l	#1,perf_svbl
+.np:
+	endc
 	movem.l	(sp)+,d0-d7/a0-a6
 	clr.w	snd_busy
 .x:	move.l	snd_vbl_old,-(sp)
@@ -263,10 +277,29 @@ snd_frame:
 .qd:	bsr	snd_drv_main
 	bsr	snd_timers
 	endc
+	ifd	PERF			; (the driver and its timers up to here)
+	move.l	$4BA.w,d0
+	sub.l	perf_smark,d0
+	cmp.w	#PERF,stage_tick
+	blo.s	.nd
+	add.l	d0,perf_sdrv
+.nd:
+	endc
 	move.w	snd_nb,d0
 	moveq	#0,d1
 	bsr	ym_frame
+	ifd	PERF
+	move.l	$4BA.w,-(sp)
+	endc
 	bsr	snd_send
+	ifd	PERF
+	move.l	$4BA.w,d0
+	sub.l	(sp)+,d0
+	cmp.w	#PERF,stage_tick
+	blo.s	.np
+	add.l	d0,perf_send
+.np:
+	endc
 	moveq	#0,d0
 	move.w	snd_nb,d0
 	lsl.l	#4,d0

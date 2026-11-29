@@ -88,7 +88,9 @@ TT low (`tt_show`), palette through `palette_addr` (never `$ff9800` directly). C
 ## Limits of Hatari (Falcon) to know
 Videl rendered in one block per frame: no raster effect (palette or address changed during the
 frame has no effect), `$ff820e` ignored, `VWRAP` taken as the displayed width, no bus stealing
-by the video (optimistic measures), speed of a 68060 not representative, joypad not simulated
+by the video (optimistic measures), 68030 instructions run from the caches counted little or
+nothing (a register loop x 28 faster than a real Falcon, BLITBNCH.PRG; profiles underweigh the
+computing), speed of a 68060 not representative, joypad not simulated
 (port A). The engine renders each frame in software; the rest is checked on real hardware
 (`RASTEST.PRG`, `BANCMEM.PRG`, `docs/hardware-tests.md`).
 

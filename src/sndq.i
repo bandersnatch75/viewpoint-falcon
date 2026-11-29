@@ -40,6 +40,13 @@ snd_req:
 	move.b	#$1e,sndq_cool_b
 .e2:	cmp.w	#$ffff,d0
 	beq	.x
+	ifd	NO_MUSIC		; (test: the effects only, no music: what the music costs)
+	cmp.b	#$21,d0
+	blo.s	.nm
+	cmp.b	#$2f,d0
+	bls	.x
+.nm:
+	endc
 	cmp.b	#$21,d0			; music $22-$2f: the current one
 	ble.s	.m
 	cmp.b	#$2f,d0
