@@ -138,8 +138,28 @@ start:
 	bsr	clear_margins
 	bsr	measure_vbl
 
-.main:	move.l	screen,a6
+.main:	move.l	$70.w,old_vbl70		; exit cleanup (all programs, owner 2026-11-29): the VBL vector,
+	tst.w	machine_tt		;  and on a Falcon the crossbar, given back as they were at exit
+	bne.s	.mn
+	bsr	save_crossbar
+.mn:	move.l	screen,a6
 	bsr	main
+
+	move.w	sr,-(sp)		; exit cleanup: the VBL vector back; Falcon: DMA playback stopped,
+	or.w	#$0700,sr		;  the crossbar back, the DSP unlocked (Dsp_Unlock is XBIOS 105)
+	move.l	old_vbl70,$70.w
+	move.w	(sp)+,sr
+	tst.w	machine_tt
+	bne.s	.nosnd
+	clr.w	-(sp)			; Buffoper(0)
+	move.w	#136,-(sp)
+	trap	#14
+	addq.l	#4,sp
+	bsr	restore_crossbar
+	move.w	#105,-(sp)		; Dsp_Unlock
+	trap	#14
+	addq.l	#2,sp
+.nosnd:
 
 	tst.w	machine_tt
 	beq.s	.vrest
@@ -626,6 +646,28 @@ restore_videl:
 	move.w	(a1)+,$c0(a0)		; VCLK
 	rts
 
+; Exit cleanup: the crossbar (sound matrix, clocks, DMA modes) saved at start-up, given back at exit
+save_crossbar:
+	lea	old_crossbar,a0
+	move.w	$ffff8930.w,(a0)+
+	move.w	$ffff8932.w,(a0)+
+	move.w	$ffff8934.w,(a0)+
+	move.w	$ffff8936.w,(a0)+
+	move.w	$ffff8938.w,(a0)+
+	move.w	$ffff893a.w,(a0)+
+	move.w	$ffff8920.w,(a0)+
+	rts
+restore_crossbar:
+	lea	old_crossbar,a0
+	move.w	(a0)+,$ffff8930.w
+	move.w	(a0)+,$ffff8932.w
+	move.w	(a0)+,$ffff8934.w
+	move.w	(a0)+,$ffff8936.w
+	move.w	(a0)+,$ffff8938.w
+	move.w	(a0)+,$ffff893a.w
+	move.w	(a0)+,$ffff8920.w
+	rts
+
 ; Actual VBL rate after the first mode change (Falcon on RGB/TV; in VGA, vbl_60 is already
 ; set): the TOS 4.04 of a real Falcon may give 60 Hz despite the PAL bit (beast-falcon,
 ; 2026-10-23); logic and music would run at 60 ticks per second. 25 VBLs counted on Timer C
@@ -767,6 +809,8 @@ tt_vbl_old:	ds.l	1
 pal_shadow:	ds.l	256		; TT: palette in Videl format (converted by tt_vbl)
 tt_pal_saved:	ds.w	256		; TT: system palette
 cpu_type:	ds.w	1		; 30, 40 or 60 (read_cpu)
+old_vbl70:	ds.l	1		; (exit cleanup)
+old_crossbar:	ds.w	7
 		ds.b	4096
 stack_top:
 
