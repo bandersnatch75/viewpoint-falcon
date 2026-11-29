@@ -286,6 +286,7 @@ id_read:	ds.l	1
 
 main:
 	bsr	install_ikbd
+	bsr	ikbd_resync		; (the joysticks' state from the start: ikbd.i)
 	move.l	#vp_controls,cmd_poll
 	ifd	START_PAL
 	move.w	#START_PAL,cur_pal

@@ -2,7 +2,8 @@
 ; (atari-port-kit, from Shadow of the Beast)
 ;
 ; The bytes of the keyboard processor (IKBD) arrive through the keyboard ACIA ($fffffc00/02). Decoded:
-; - joystick 1 packets ($ff + state: bit 0 up, 1 down, 2 left, 3 right, 7 fire) -> joy1
+; - joystick 1 packets ($ff + state: bit 0 up, 1 down, 2 left, 3 right, 7 fire) -> joy1 (joystick 0, $fe:
+;   joy0); the answer to the joysticks' interrogation ($fd + joy0 + joy1: ikbd_resync) -> joy0, joy1
 ; - key presses/releases (code < $f6, bit 7 = released) -> table `keys`
 ;   (one byte per key code, $ff = held)
 ; - relative mouse packets ($f8-$fb + dx, dy) -> mouse_dx / mouse_dy (accumulated, to be reset
@@ -11,7 +12,9 @@
 ; The other packets (clock, status) are ignored. The TOS no longer receives the keyboard
 ; while the routine is installed: test the keys with `keys`.
 ;
-; install_ikbd / remove_ikbd: to call in supervisor mode.
+; install_ikbd / remove_ikbd: to call in supervisor mode. The joystick events only tell changes: call
+; ikbd_resync after install_ikbd and on entering each menu (a lost event left a direction held); controls_read
+; calls ikbd_check (asks again after an ACIA overrun); a game reading joy1 / joy_all itself calls ikbd_check.
 ;
 ; Game controls: controls_read, at each tick (d0.b in the JOY_* format: joystick, joypad, arrows, Space).
 ; They are also sampled at each VBL (cmd_vbl, in the TOS's VBL queue, $456) and accumulated (cmd_accum): a
@@ -105,6 +108,28 @@ remove_ikbd:
 	addq.l	#8,sp
 .end:	rts
 
+; The joysticks' state asked of the IKBD (interrogation, valid in event mode: $fd, joy0, joy1 back). The
+; events only tell changes: one lost in an overrun (a long masked stretch: loading, mode changes) left a
+; direction held until the next event (testers: the title's mode went back to CHAMPIONSHIP, the arrows did
+; nothing, until a joystick fire). After install_ikbd, at each menu, and after an overrun (ikbd_check).
+; Supervisor mode; keeps the registers (TOS 4.04's XBIOS changes d0-d2/a0-a2).
+ikbd_resync:
+	movem.l	d0-d2/a0-a2,-(sp)
+	sf	ikbd_lost
+	pea	ikbd_cmd_ask		; Ikbdws: $16
+	clr.w	-(sp)
+	move.w	#25,-(sp)
+	trap	#14
+	addq.l	#8,sp
+	movem.l	(sp)+,d0-d2/a0-a2
+	rts
+
+; From the game's code (not an interrupt): the joysticks asked again if an overrun lost a packet
+ikbd_check:
+	tst.b	ikbd_lost
+	bne.s	ikbd_resync
+	rts
+
 ; Relative mouse on top of joystick 1's events (to call after install_ikbd)
 enable_mouse:
 	pea	ikbd_cmd_mouse		; Ikbdws: $08
@@ -117,6 +142,7 @@ enable_mouse:
 ; d0.b = game controls (at each tick): those of the moment and those sampled by the VBL since the last
 ; read, reset
 controls_read:
+	bsr.s	ikbd_check
 	move.l	a0,-(sp)
 	move.l	cmd_poll,a0
 	jsr	(a0)
@@ -172,7 +198,8 @@ ikbd_irq:
 	btst	#5,d0			; overrun: a byte lost; the packet in progress dropped, then
 	beq.s	.b			;  the bytes until a header (>= $f6): a byte of data taken
 	clr.b	ikbd_left		;  as a key would press it (Esc: the mouse moving with the
-	move.b	#2,ikbd_skip		;  MT-32's music, 2026-10-30)
+	move.b	#2,ikbd_skip		;  MT-32's music, 2026-10-30); the joystick's state asked
+	st	ikbd_lost		;  again (ikbd_check): a lost packet left a direction held
 .b:	move.b	ACIA_KBD+2.w,d0
 	bsr.s	ikbd_byte
 	bra.s	.more
@@ -208,7 +235,7 @@ ikbd_byte:
 .k:	tst.b	ikbd_left
 	bne.s	.packet
 	cmp.b	#$f6,d0
-	bcs.s	.key			; < $f6: key press or release
+	bcs	.key			; < $f6: key press or release
 	move.b	d0,ikbd_type		; packet header: length by type
 	moveq	#0,d1
 	move.b	d0,d1
@@ -219,9 +246,21 @@ ikbd_byte:
 .packet:
 	subq.b	#1,ikbd_left
 	cmp.b	#$ff,ikbd_type
-	bne.s	.s
+	bne.s	.j0
 	move.b	d0,joy1
 .end:	rts
+.j0:	cmp.b	#$fe,ikbd_type
+	bne.s	.r
+	move.b	d0,joy0
+	rts
+.r:	cmp.b	#$fd,ikbd_type		; the joysticks' state asked (ikbd_resync): joystick 0, then 1
+	bne.s	.s
+	tst.b	ikbd_left
+	beq.s	.r1
+	move.b	d0,joy0
+	rts
+.r1:	move.b	d0,joy1
+	rts
 .s:	move.b	ikbd_type,d1		; relative mouse: $f8-$fb (bit 0 right, bit 1 left)
 	and.b	#$fc,d1
 	cmp.b	#$f8,d1
@@ -330,6 +369,7 @@ read_pad:
 ikbd_lengths:	dc.b	7,5,2,2,2,2,6,2,1,1
 ikbd_cmd_joy:	dc.b	$14
 ikbd_cmd_mouse: dc.b	$08
+ikbd_cmd_ask:	dc.b	$16
 ; keys of the joypad's rows 1-3 (bits 8, 9, 10, 11 of $ff9202) -> bit number in pad_keys
 pad_keymap:	dc.b	10,7,4,1, 0,8,5,2, 11,9,6,3
 	even
@@ -343,6 +383,7 @@ cmd_accum:	ds.b	1		; controls sampled since the last read by the game
 midi_tx:	ds.l	1		; the MIDI ACIA's transmitter free: routine (d0-d1/a0; 0: none)
 ikbd_old:	ds.l	1
 keys:	ds.b	128
+joy0:		ds.b	1		; joystick 0 (mouse port, IKBD packets $FE)
 joy1:		ds.b	1
 pad:		ds.b	1		; port A's joypad, in joy1's format (read_pad)
 pad_buttons:	ds.b	1
@@ -354,6 +395,7 @@ mouse_buttons:	ds.b	1		; bit 0 left, bit 1 right
 ikbd_left:	ds.b	1
 ikbd_type:	ds.b	1
 ikbd_skip:	ds.b	1		; after an overrun: bytes of data still to drop
+ikbd_lost:	ds.b	1		; an overrun since the joysticks' last state (ikbd_check)
 	even
 
 	section	text

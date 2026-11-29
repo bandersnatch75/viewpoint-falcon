@@ -50,6 +50,7 @@ L_FILL_STEP	equ	6		; per image
 ; "demo sound" setting on ($488A: a6+$23 from the soft DIP; MAME's default); the Sammy intro
 ; first on one cycle in three ($28C0: when $100092 = 0; sammy.i), not with a credit.
 title_begin:
+	bsr	ikbd_resync		; (a joystick's event lost on the way here: ikbd.i)
 	st	snd_enabled
 	tst.w	credits
 	bne.s	title_show

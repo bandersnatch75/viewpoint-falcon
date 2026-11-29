@@ -479,3 +479,25 @@ repeated in `CLAUDE.md` (Architecture decisions).
 
 - The boost trail was drawn at v = its animation frame - $90 (`anim_step` changes d1, the ship's
   v), far down-left of the ship: now ship v - $90 as the original ($92EE), checked against MAME.
+
+## 2026-11-29: the joysticks' state asked of the IKBD (kit fix, from Dangerous Racing)
+
+- The IKBD's joystick events only tell changes; when `ikbd_irq` sees an ACIA overrun it drops the
+  packet in progress, so a lost "back to centre" left a direction in `joy1` until the next joystick
+  event (Dangerous Racing's testers, real Falcon, TOS 4.04: the title's menu moved by itself, the
+  arrows did nothing until a joystick fire). Here a held direction would make the ship drift, and on
+  the name entry it masks the presses (`ne_keys`: a new press only after a release), up / down dead.
+- `src/ikbd.i` is the kit's new one (it was the old template to the byte): `$fd` parsed (the answer
+  to `$16`: joy0, joy1), `ikbd_lost` set by the overrun branch, `ikbd_resync` (Ikbdws `$16`, keeps
+  d0-d2/a0-a2) and `ikbd_check` (called by `controls_read`: every control of the game goes through
+  it, `vp_controls` included; nothing else reads `joy1` / `joy_all`).
+- `ikbd_resync` after `install_ikbd` (vp.s), in `title_begin` (intro.i: at the start, after a game
+  over, after TOP RANKING) and in `name_begin` (ranking.i). Not in the game's loop (`ikbd_check`
+  only).
+- Checked under Hatari: VP.PRG at 400, 900, 1400 (title), 1900 (TOP RANKING) VBLs the same to the
+  pixel as a build with the old `ikbd.i` (RGB; title also VGA, TT, fast RAM); keyhold: a coin then
+  Return (start screen, launch), the name entry (`-DNAMETEST -DSCORETEST=60000`) A -> B -> C by
+  the down arrow. Throwaway build, `joy1` set to right just before `name_begin`'s request: with it the
+  letter follows the presses as in the normal build; without it, it stays on A (Hatari answers `$16`).
+  Keys lost in an overrun are not asked again (the IKBD cannot tell them).
+- Not checked: the real machine (F4).

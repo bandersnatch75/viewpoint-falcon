@@ -61,6 +61,7 @@ rank_init:
 ; the player's score entered in the ranking ($76C6: above one of the 5) and its
 ; name entry started -> Z clear; Z set when the score is not high enough.
 name_begin:
+	bsr	ikbd_resync		; (a joystick's event lost on the way here: ikbd.i)
 	movem.l	d0-d2/a0-a1,-(sp)
 	move.w	d0,ne_after
 	move.l	score,d1

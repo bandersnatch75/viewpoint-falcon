@@ -80,6 +80,7 @@ Prepared by `scripts/kit-test.sh` in `kit-test/` (to copy into one folder of the
 | F1 | Joystick (port 1, IKBD) | directions, diagonals, fire | immediate response | - |
 | F2 | Jaguar/STE joypad (port A) | buttons, directions | **not simulated under Hatari** | - |
 | F3 | Keyboard | game keys, Esc | as in Hatari | - |
+| F4 | **No joystick direction left held** (since 2026-11-29: `ikbd_resync`, `ikbd_check`, ikbd.i) | `VP.PRG` from the desktop, the joystick moved and keys pressed through the start and the loadings; on the title a coin (5), START; a game until a high score: the name entry by the keyboard's arrows only, without touching the joystick | the ship does not drift by itself; the entry's letter changes at each up / down press, from the first one (a direction lost in an ACIA overrun used to stay held until the next joystick event: Dangerous Racing's testers, TOS 4.04; the joysticks' state is now asked of the IKBD after install, on the title, on the name entry and after an overrun). Hatari shows neither the fault nor the fix | - |
 
 ## G. Accelerator card (CT60 / CT63, 68060)
 
