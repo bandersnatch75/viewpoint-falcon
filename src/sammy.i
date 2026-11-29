@@ -27,9 +27,14 @@ SM_Y1		equ	176
 SM_YOFS		equ	12		; Neo Geo visible line -> Falcon line (Y_CROP)
 SMR		equ	-$1400		; sm_rom + SMR + address = the ROM's table
 
-	ifne	VP_NPLANES-6
-	fail	"sammy.i: 6 planes"
+SM_ON		set	0		; (fewer planes: no room for its 45 colours, no intro; the
+	ifeq	VP_NPLANES-6		;  4-plane mode draws it in 6 planes all the same, as the
+SM_ON		set	1		;  game over scene: VP_GO_NPLANES)
 	endc
+	ifd	VP_GO_NPLANES
+SM_ON		set	1
+	endc
+	ifne	SM_ON
 
 ; sm_build: once, after the data: the pre-shifted logo in sm_buf (0: no intro).  All registers.
 sm_build:
@@ -51,14 +56,14 @@ sm_build:
 	lea	sm_glyphs,a2
 .ug:	move.w	(a2)+,d0		; glyph
 	bmi.s	.uf
-	mulu.w	#8*6,d0
+	mulu.w	#8*VP_NPLANES,d0	; (the title's glyphs: the game's planes)
 	move.l	buffer,a0
 	add.l	#VP_TI_GLYPHS,a0
 	add.l	d0,a0
 	moveq	#7,d1			; rows
 .ur:	moveq	#7,d2			; pixels
 .ux:	moveq	#0,d3
-	moveq	#5,d4
+	moveq	#VP_NPLANES-1,d4
 .up:	btst	d2,(a0,d4.w)
 	beq.s	.u1
 	bset	d4,d3
@@ -66,7 +71,7 @@ sm_build:
 	lea	sm_used,a1
 	st	(a1,d3.w)
 	dbra	d2,.ux
-	addq.l	#6,a0
+	addq.l	#VP_NPLANES,a0
 	dbra	d1,.ur
 	bra.s	.ug
 .uf:	lea	sm_used,a0
@@ -87,7 +92,11 @@ sm_build:
 	addq.w	#1,d1
 	cmp.w	#48,d1
 	blo.s	.ui
-	cmp.w	#VP_HUD_BG,d0		; (enough room below the HUD entries: else no intro)
+	ifd	VP_GO_NPLANES		; (enough room below the HUD entries: else no intro;
+	cmp.w	#62,d0			;  4 planes: the band's palette is its own)
+	else
+	cmp.w	#VP_HUD_BG,d0
+	endc
 	bhi	.x
 	; 1. chunky logo (160 x 128, Falcon indices) and the 4 dots (16 x 16 each)
 	lea	sm_rom+SMR+$197E,a5	; tile map: 10 sprites x 8 (tile, attr), then 4 x 1
@@ -352,7 +361,11 @@ sm_begin:
 ; screen), its end gives the title.
 sm_flow:
 	tst.w	credits
+	ifd	VP_GO_NPLANES
+	bne	.end
+	else
 	bne	title_show
+	endc
 	movem.l	d0-d7/a0-a6,-(sp)
 	lea	sm_m,a6
 	moveq	#1,d6			; one original frame per tick (not d7: a double step
@@ -378,6 +391,9 @@ sm_flow:
 	movem.l	(sp)+,d0-d7/a0-a6
 	rts
 .over:	movem.l	(sp)+,d0-d7/a0-a6
+	ifd	VP_GO_NPLANES		; (planes 4 and 5 drawn: cleared, the title draws 4)
+.end:	bsr	go_clear45
+	endc
 	bra	title_show
 	ifd	SMBENCH
 .bench:	move.l	$4BA.w,d5
@@ -1009,6 +1025,14 @@ sm_glyphs:	dc.w	TG_CR0,TG_CR0+1,TG_CR0+2,TG_CR0+3,TG_CR0+4	; CREDIT nn: their co
 		dc.w	TG_C0,TG_C0+1,TG_C0+2,TG_C0+3,TG_C0+4,TG_C0+5,TG_C0+6,TG_C0+7,TG_C0+8,TG_C0+9,-1
 sm_dac:		dc.b	0,8,12,20,28,36,44,52,64,72,76,84,92,100,108,116	; 5 bits -> 8 (the
 		dc.b	136,144,152,160,168,176,180,188,200,208,216,224,232,240,244,252 ;  resistors)
+
+	else
+sm_build:	clr.l	sm_buf		; (sm_buf 0: title_begin never starts the intro)
+	rts
+sm_begin:
+sm_flow:
+sm_draw:	rts
+	endc
 
 	section	bss
 SM_SHOWN	equ	$4E0-$42C	; palettes, shrink, y, x: as sent at the VBL

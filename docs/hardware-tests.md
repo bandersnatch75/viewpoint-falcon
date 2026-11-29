@@ -145,6 +145,24 @@ image, `MAX_TICKS`: 125 images = the cap).
 | P13 | `VPP35A.PRG` (P11 + P12 + P14) | logic 8.5, draw 32.5 ms/image, 17.6 images/s | logic 13.9, draw 68.6: 15.6 s: +0.2 % (variant removed) |
 | P14 | `VPD36U.PRG` (sprites: the shifted rows' 3 plane pairs unrolled) | 30.2 ms per image (VPD36: 26.9; Hatari's i-cache: unrolled loops slower there) | 55.7 ms (VPD36 the same day 54.1): slower here too (variant removed) |
 
+## Q. The 4-plane mode (kit folder `VIEWPT4`, `make p4`, `P4=1 scripts/kit-test.sh`)
+
+The same game in 4 planes: 15 colours per stage (3 fixed for the ship and the shots, CIELAB + OKLab:
+docs/decisions.md), the HUD band in a palette of its own switched at its first line by Timer B
+(`src/hudras.i`, Tempest 2000's way: the line's end awaited, the write in the border). The Sammy
+intro and the game over scene as in the 6-plane version (6 planes, their colours; planes 4 and 5
+cleared after them). Its own data (`DATA\` of the folder): run it from `VIEWPT4`. Hatari draws a
+frame with one palette: there the HUD shows in the play area's colours; on the real Falcon it must
+show its own.
+
+| No. | Test | Expected | Result |
+|---|---|---|---|
+| Q1 | `VP.PRG` of VIEWPT4: title, a game, the launch, stage 1 | the game as in 6 planes but fewer colours (stage 1: blue stripes, green stripes, the ship blue and white); the HUD's texts in their colours (1UP yellow, HIGH SCORE red, digits white, INSERT COIN cyan), no streak at the left of line 184, no flicker of the HUD's colours | - |
+| Q2 | `RUNALL.PRG` of VIEWPT4 (RESULTS.TXT, PROF.DAT) | Hatari: VPP35 26.8 images/s, logic 8.5 ms/tick, draw 21.3 ms/image (6 planes: 18.5, 9.2, 29.0); VPP35NS 32.5 images/s; VPD36 19.7 ms (26.7); SMB as in 6 planes (the same drawing) | - |
+| Q3 | VGA | the HUD band's colours from its first line (counts doubled, the window lower) | - |
+| Q4 | `VP.PRG`: the Sammy intro at the start | as E7 in 6 planes (its 45 colours, the logo smooth); then the title clean (no stray colours where the logo was); the band (CREDIT 00) in the title's colours | - |
+| Q5 | `VPGO.PRG` (the game over scene at once), then a real game over in `VP.PRG` | the sunset, the wreck and the letters as in 6 planes; the HUD in its own colours under it; the title after it clean | - |
+
 ## B. The BLiTTER for the floor copy (`BLITBNCH.PRG`)
 
 Runs by itself (about 10 s), then shows its lines on the desktop (a key). The game's floor copy

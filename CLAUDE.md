@@ -9,6 +9,8 @@ explain the choices to the owner in French.
 - `make`: assembles `src/*.s` -> `build/VP.PRG` (the game) and `build/tests/*.PRG` (test
   variants, tools), data generated in `build/data/`; the programs are copied to `emu/hd/` (= drive
   C: of the Falcon), the data files go into `emu/hd/DATA/` (`DATA\` on the Falcon).
+- `make p4`: the 4-plane mode (study): data in build/data4 and emu/hd4/DATA, build/VP4.PRG
+  (copied to emu/hd4/VP.PRG); `P4=1 scripts/kit-test.sh FOLDER`: its kit. docs/decisions.md.
 - `scripts/release.sh VERSION`: the archive in `build/release/` (VP.PRG, INSTALL.PRG, README.TXT, the PC
   converters), audited against the ROMs. No table of the ROM is assembled into the programs:
   `make_vp.py` puts them in VP.DAT (`tab()`, `vptab.i` in the bss).

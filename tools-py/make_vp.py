@@ -22,8 +22,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lzb as lzb_mod
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
-DATA = os.path.join(ROOT, "build", "data")
-HD = os.path.join(ROOT, "emu", "hd", "DATA")
+DATA = os.environ.get("VP_DATA_DIR", os.path.join(ROOT, "build", "data"))  # (studies: elsewhere)
+HD = os.environ.get("VP_HD_DIR", os.path.join(ROOT, "emu", "hd", "DATA"))
 ROMS = os.path.join(ROOT, "emu", "mame", "roms", "viewpoin")
 C1_ROM = os.path.join(ROMS, "051-c1.c1")
 C2_ROM = os.path.join(ROMS, "051-c2.c2")
@@ -651,7 +651,10 @@ TRIG_BASE, TRIG_END = 0x11026, 0x13494  # atan2 base angles + table, sin/cos tab
 VMT_PLAYERS = [(1296, 1264), (700, 1800), (1800, 700)]  # VM self-test player (v, u)
 VMT_FRAMES = 600                    # original frames per self-test case
 NG_SCREEN_Y0 = 181                  # object anchor y = 181 - (v-u)/32 (measured in MAME)
-HUD_RESERVED = 2                    # palette entries kept for the HUD band
+HUD_RESERVED = int(os.environ.get("VP_HUD_RESERVED", 2))   # palette entries kept for the HUD band
+                                    # (0: the HUD with a palette of its own, a raster at its line)
+HUD_RASTER = HUD_RESERVED == 0         # the HUD band in a palette of its own (the game switches it
+                                        #  at its first line: VP_HUD_RASTER)
 HUD_FG_RGB = (232, 232, 232)
 HUD_BG_RGB = (16, 16, 24)
 WF_MIRROR = 1                       # wave flag: record u bit 2 (mirrored on the player side)
@@ -876,15 +879,45 @@ def box_lists(p_rom, gid, nfr):
     return [one(v)] * nfr
 
 
-def build_gameover(p_rom, c1, c2, s1, n_planes, max_colors, hud_bg, hud_color, hud_rgb):
+def hud_raster(p_rom, s1, n_planes):
+    """HUD_RASTER: the HUD glyphs in the band's own palette (index 0 black: the background; the 15
+    commonest colours of the glyphs, the others as the closest).  -> (glyph bytes, 16 RGB)."""
+    fix_cols = [(16, 0), (16, 4), (24, 0), (24, 4), (0, 0), (0, 4), (8, 0), (8, 4)]
+    fixpal = lambda pal: [struct.unpack_from(">H", p_rom, FIX_PALS + 32 * pal + 2 * i)[0] for i in range(16)]
+    cnt = {}
+    for _, tile, pal in HUD_GLYPHS:
+        b, pw = s1[tile * 32:tile * 32 + 32], fixpal(pal)
+        for y in range(8):
+            for base, sh in fix_cols:
+                c = (b[base + y] >> sh) & 15
+                if c and ng_to_rgb(pw[c]) != (0, 0, 0):
+                    cnt[ng_to_rgb(pw[c])] = cnt.get(ng_to_rgb(pw[c]), 0) + 1
+    keep = sorted(cnt, key=lambda c: (-cnt[c], c))[:15]
+    pal16 = [(0, 0, 0)] + keep + [(0, 0, 0)] * (15 - len(keep))
+    def idx(rgb):
+        if rgb == (0, 0, 0):
+            return 0
+        return min(range(1, len(keep) + 1), key=lambda i: sum((a - b) ** 2 for a, b in zip(pal16[i], rgb)))
+    data = bytearray()
+    for _, tile, pal in HUD_GLYPHS:
+        b, pw = s1[tile * 32:tile * 32 + 32], fixpal(pal)
+        for y in range(8):
+            ix = [idx(ng_to_rgb(pw[c])) if c else 0 for c in ((b[base + y] >> sh) & 15 for base, sh in fix_cols)]
+            data += bytes(sum(((v >> pl) & 1) << (7 - x) for x, v in enumerate(ix)) for pl in range(n_planes))
+    return bytes(data), pal16
+
+
+def build_gameover(p_rom, c1, c2, s1, n_planes, max_colors, hud_bg, hud_color, hud_rgb, hud_planes=None):
     """Game over scene ($448C): its own palette (the sunset needs other colours
     than the stage), the background + wreck (graphic $6D frame 5 at x16 0, y8
     $780) as a raw image of the play area, the letters (graphic $61) as a sprite
     set with its own tile bank, the HUD glyphs in that palette.
+    hud_planes: the HUD glyphs' (the game's planes; the 4-plane mode draws the scene in 6).
     Returns (blob, offsets, letter set frame count)."""
     def pal_of(gid, idx=0):
         return rom_palette(p_rom, gid, idx)
     W = lambda a: struct.unpack_from(">H", p_rom, a)[0]
+    hud_planes = hud_planes or n_planes
     play_h, y0 = 184, 181 - 120 - Y_CROP        # anchor line of the background on the Falcon
     bg = np.zeros((play_h, 320, 3), np.uint8)
     bgm = np.zeros((play_h, 320), bool)
@@ -986,7 +1019,9 @@ def build_gameover(p_rom, c1, c2, s1, n_planes, max_colors, hud_bg, hud_color, h
             idx = [near(ng_to_rgb(pw[c])) if c else hud_bg
                    for c in ((b[base + y] >> sh) & 15 for base, sh in fix_cols)]
             hud += bytes(sum(((v >> pl) & 1) << (7 - x) for x, v in enumerate(idx))
-                         for pl in range(n_planes))
+                         for pl in range(hud_planes))
+    if HUD_RASTER:                      # (the band's own palette)
+        hud = bytearray(hud_raster(p_rom, s1, hud_planes)[0])
     blob, offs = bytearray(), {}
     for name, part in (("PAL", videl_palette(rgb256)), ("BG", bgdata), ("BANK", bank),
                        ("LETTERS", letset), ("HUD", hud)):
@@ -1049,11 +1084,26 @@ def build_title(p_rom, c1, c2, s1, n_planes, max_colors, hud_bg, hud_color, hud_
             code = t if isinstance(t, int) else t[0]
             colors |= {ng_to_rgb(pal[c]) for c in set(decode_tile_mame(c1, c2, code).flatten()) if c}
     colors = sorted(colors)
-    assert len(colors) <= max_colors, len(colors)
-    index = {c: k + 1 for k, c in enumerate(colors)}
-    rgb256 = [(0, 0, 0)] * 256
-    for c, k in index.items():
-        rgb256[k] = c
+    if len(colors) <= max_colors:
+        index = {c: k + 1 for k, c in enumerate(colors)}
+        rgb256 = [(0, 0, 0)] * 256
+        for c, k in index.items():
+            rgb256[k] = c
+    else:                               # (fewer planes: the closest colours merged, as build_gameover)
+        groups = {c: [c] for c in colors}
+        reps = list(colors)
+        while len(reps) > max_colors:
+            arr = np.array(reps, float)
+            d = ((arr[:, None, :] - arr[None, :, :]) ** 2).sum(-1)
+            np.fill_diagonal(d, 1e18)
+            i, j = np.unravel_index(np.argmin(d), d.shape)
+            groups[reps[i]] += groups.pop(reps[j])
+            reps.pop(j)
+        index, rgb256 = {}, [(0, 0, 0)] * 256
+        for k, rep in enumerate(reps):
+            for c in groups[rep]:
+                index[c] = k + 1
+            rgb256[k + 1] = tuple(int(v) for v in np.array(groups[rep], float).mean(0))
     rgb256[hud_color], rgb256[hud_bg] = hud_rgb
     def plane_words(idx16):
         return b"".join(struct.pack(">H", sum(1 << (15 - x) for x in range(16) if (idx16[x] >> pl) & 1))
@@ -1329,6 +1379,79 @@ def area_layers(p_rom, area):
     return out
 
 
+def oklab(rgb):
+    """sRGB (n x 3, 0-255) -> OKLab x 100 (Bjorn Ottosson 2020). Unlike CIELAB, its hues stay apart
+    in the blues: blue and violet 264 and 294 degrees (CIELAB: 306 and 312)."""
+    c = np.asarray(rgb, float) / 255.0
+    c = np.where(c > 0.04045, ((c + 0.055) / 1.055) ** 2.4, c / 12.92)
+    lms = np.cbrt(c @ np.array([[0.4122214708, 0.5363325363, 0.0514459929],
+                                [0.2119034982, 0.6806995451, 0.1073969566],
+                                [0.0883024619, 0.2817188376, 0.6299787005]]).T)
+    return 100 * lms @ np.array([[0.2104542553, 0.7936177850, -0.0040720468],
+                                 [1.9779984951, -2.4285922050, 0.4505937099],
+                                 [0.0259040371, 0.7827717662, -0.8086757660]]).T
+
+
+def lab_reduce(colors, wf, ws, k, k_spr, tries=50):
+    """Weighted k-means in Lab of the colours (wf: their pixels in the layers, ws: in the sprites),
+    the sprites' own k_spr centres, the saturated colours weighed more (PAL_CHROMA, as the stages'
+    palettes in 4 planes).  Returns (reps, groups, rep_rgb): per centre its heaviest colour (the
+    key), the colours it takes, its colour (their weighted mean)."""
+    rgb = np.array(colors, float)
+    c = rgb / 255.0
+    c = np.where(c > 0.04045, ((c + 0.055) / 1.055) ** 2.4, c / 12.92)
+    xyz = c @ np.array([[0.4124, 0.2126, 0.0193], [0.3576, 0.7152, 0.1192], [0.1805, 0.0722, 0.9505]])
+    xyz /= np.array([0.9505, 1.0, 1.089])
+    f = np.where(xyz > 0.008856, np.cbrt(xyz), 7.787 * xyz + 16 / 116)
+    X = np.stack([116 * f[:, 1] - 16, 500 * (f[:, 0] - f[:, 1]), 200 * (f[:, 1] - f[:, 2])], 1)
+    if PAL_OKLAB:
+        X = pal_space(rgb)
+    sal = (1 + (np.hypot(X[:, 1], X[:, 2]) / pal_cref()) ** 2) ** PAL_CHROMA
+    wf, ws = np.array(wf, float), np.array(ws, float)
+    if ws.sum():
+        ws = ws * SPRITE_WEIGHT * max(wf.sum(), 1) / ws.sum()
+    wf, ws = wf * sal, ws * sal
+    wt = np.maximum(wf + ws, 1e-9)
+    rng = np.random.default_rng(1)
+
+    def km(sel, w, n):
+        Xs, w_ = X[sel], np.maximum(w[sel], 1e-3 * w[sel].max())
+        n = min(n, len(sel))
+        cent = [Xs[np.argmax(w_)]]
+        for _ in range(n - 1):
+            d = np.min(((Xs[:, None] - np.array(cent)[None]) ** 2).sum(2), 1) * w_
+            cent.append(Xs[rng.choice(len(Xs), p=d / d.sum())] if d.sum() else Xs[0])
+        cent = np.array(cent)
+        for _ in range(40):
+            lb = np.argmin(((Xs[:, None] - cent[None]) ** 2).sum(2), 1)
+            for q in range(len(cent)):
+                if (lb == q).any():
+                    cent[q] = (Xs[lb == q] * w_[lb == q, None]).sum(0) / w_[lb == q].sum()
+        return cent
+    fsel, ssel = np.nonzero(wf > 0)[0], np.nonzero(ws > 0)[0]
+    best = None
+    for _ in range(tries):
+        cents = [km(fsel, wf, k - min(k_spr, len(ssel)))] if len(fsel) else []
+        if len(ssel):
+            cents.append(km(ssel, ws, k - sum(len(x) for x in cents)))
+        cent = np.concatenate(cents)
+        lb = np.argmin(((X[:, None] - cent[None]) ** 2).sum(2), 1)
+        mean = np.array([np.average(X[lb == q], axis=0, weights=wt[lb == q]) if (lb == q).any()
+                         else cent[q] for q in range(len(cent))])
+        e = (wt * np.sqrt(((X - mean[lb]) ** 2).sum(1))).sum()
+        if best is None or e < best[0]:
+            best = e, lb
+    lb = best[1]
+    reps, groups, rep_rgb = [], {}, {}
+    for q in sorted(set(lb)):
+        m = np.nonzero(lb == q)[0]
+        key = colors[m[np.argmax(wt[m])]]
+        reps.append(key)
+        groups[key] = [colors[i] for i in m]
+        rep_rgb[key] = tuple(int(round(v)) for v in (rgb[m] * wt[m, None]).sum(0) / wt[m].sum())
+    return reps, groups, rep_rgb
+
+
 def build_area0(p_rom, c1, c2, s1, n_planes, max_colors, hud_bg, hud_color, hud_rgb, sprites):
     """Launch area (area 0, before stage 1): its own palette (grey base, blue sky);
     back layer (clouds, half speed) as a floor (map + opaque tiles, as area 1),
@@ -1367,13 +1490,35 @@ def build_area0(p_rom, c1, c2, s1, n_planes, max_colors, hud_bg, hud_color, hud_
                 px = decode_tile_mame(c1, c2, code)
                 colors |= {ng_to_rgb(pal[c]) for c in set(px.flatten()) if c}
     fixpal = lambda pal: [W(FIX_PALS + 32 * pal + 2 * i) for i in range(16)]
-    for name, tile, pal in HUD_GLYPHS:
+    for name, tile, pal in ([] if HUD_RASTER else HUD_GLYPHS):   # (HUD_RASTER: the band's own)
         b = s1[tile * 32:tile * 32 + 32]
         pw = fixpal(pal)
         colors |= {ng_to_rgb(pw[(b[base + y] >> sh) & 15]) for y in range(8)
                    for base, sh in fix_cols if (b[base + y] >> sh) & 15}
     colors = sorted(colors)
-    groups, reps = {c: [c] for c in colors}, list(colors)
+    groups, reps, rep_rgb = {c: [c] for c in colors}, list(colors), {}
+    if max_colors <= 15 and len(colors) > max_colors:
+        # few colours: weighted k-means in Lab as the stages' (their pixels: the layers' cells
+        # as they are on the map, the sprites' frames on average, half the layers' in all)
+        wl, wsp = dict.fromkeys(colors, 0.0), dict.fromkeys(colors, 0.0)
+        for cols in (back, front):
+            for col in cols:
+                for cell in col:
+                    if cell:
+                        px, rgb = cell_px(cell)
+                        for c, n in enumerate(np.bincount(px.ravel(), minlength=16)):
+                            if c and n:
+                                wl[rgb[c]] += n
+        for name, fl in spr_frames:
+            for tiles in fl:
+                for x, y, t, pal in tiles:
+                    code = t if isinstance(t, int) else t[0]
+                    px = decode_tile_mame(c1, c2, code)
+                    for c, n in enumerate(np.bincount(px.ravel(), minlength=16)):
+                        if c and n:
+                            wsp[ng_to_rgb(pal[c])] += n / len(fl)
+        reps, groups, rep_rgb = lab_reduce(colors, [wl[c] for c in colors],
+                                           [wsp[c] for c in colors], max_colors, PAL_A0_SPRITES)
     while len(reps) > max_colors:
         arr = np.array(reps, float)
         d = ((arr[:, None, :] - arr[None, :, :]) ** 2).sum(-1)
@@ -1384,7 +1529,7 @@ def build_area0(p_rom, c1, c2, s1, n_planes, max_colors, hud_bg, hud_color, hud_
     index = {c: k + 1 for k, rep in enumerate(reps) for c in groups[rep]}
     rgb256 = [(0, 0, 0)] * 256
     for k, rep in enumerate(reps):
-        rgb256[k + 1] = tuple(int(v) for v in np.array(groups[rep], float).mean(0))
+        rgb256[k + 1] = rep_rgb.get(rep) or tuple(int(v) for v in np.array(groups[rep], float).mean(0))
     rgb256[hud_color], rgb256[hud_bg] = hud_rgb
     def plane_words(idx16):
         return b"".join(struct.pack(">H", sum(1 << (15 - x) for x in range(16) if (idx16[x] >> pl) & 1))
@@ -1433,12 +1578,12 @@ def build_area0(p_rom, c1, c2, s1, n_planes, max_colors, hud_bg, hud_color, hud_
                 px = decode_tile_mame(c1, c2, code)
                 px = px[:, ::-1] if hf else px
                 px = px[::-1, :] if vf else px
-                lut = [0] + [index[ng_to_rgb(pal[c])] for c in range(1, 16)]
+                lut = [0] + [index.get(ng_to_rgb(pal[c]), 0) for c in range(1, 16)]
                 body += struct.pack(">hhH", x, y, add_masked(px, lut))
             body += struct.pack(">h", 0x7FFF)
         sets[name] = table + body
     hud = bytearray()
-    for name, tile, pal in HUD_GLYPHS:
+    for name, tile, pal in ([] if HUD_RASTER else HUD_GLYPHS):
         b = s1[tile * 32:tile * 32 + 32]
         pw = fixpal(pal)
         for y in range(8):
@@ -1446,6 +1591,8 @@ def build_area0(p_rom, c1, c2, s1, n_planes, max_colors, hud_bg, hud_color, hud_
                    for c in ((b[base + y] >> sh) & 15 for base, sh in fix_cols)]
             hud += bytes(sum(((v >> pl) & 1) << (7 - x) for x, v in enumerate(idx))
                          for pl in range(n_planes))
+    if HUD_RASTER:                      # (the band's own palette)
+        hud = bytearray(hud_raster(p_rom, s1, n_planes)[0])
     # the clouds repeat every 32 columns and 16 rows, the size of the floor rings
     # (launch_fill: a ring built once); in it (c, r) is (c + 16, r + 8)
     assert all(back[c][r] == back[c % 32][r % 16] == back[(c + 16) % 64][(r + 8) % 32]
@@ -1602,7 +1749,7 @@ STG_HDR = ["MAGIC", "FLOOR_TILES", "FLOOR_MAP", "FLOOR_COLS", "FLOOR_LOOP", "FLO
            "NBANK", "STAGE", "AREA", "NRESTARTS", "NWALL_POSTS", "COPY", "RELOC", "NRELOC",
            "COUNTED", "FLOOR_ANIM", "FLOOR_ASTEP", "FLOOR_AMASK", "FLOOR_APM", "DECOR",
            "NDECOR", "SHOTS", "SECW", "NSECW", "FLOOR_HALF", "FRONT", "FLOOR_STATIC",
-           "END_PLANET", "END_SHIP"]
+           "END_PLANET", "END_SHIP", "NSEC", "SECTAB"]
 STG_HDR_SIZE = 4 * 48
 DATA_VERSION = 3                # to change with the contents of the data files: the players' are made again
 LZB_MARGIN = 4096               # decompression in place: bytes after the data (any compressor)
@@ -1614,7 +1761,291 @@ END_STAGE = 8                       # the ending ($3EE2): stage and area 8
 KMEANS_TRIES = {1: 100, 3: 100, 5: 100}     # palette: starts tried per stage (the others: one, seen to be
                                             # better there)
 SPRITE_WEIGHT = 0.5                 # sprite colours against the floor ones (palette k-means)
-STAGES = [1, 2, 3, 4, 5, 6, 8]                   # stages built (the others: not handled yet)
+# 15 colours or fewer (the 4-plane mode). Weighed by their pixels only, the rare bright colours lost
+# their centres (stage 1: the ship's blue went purple, red cores orange; study 2026-11-29): the
+# ship's and the shots' colours (PAL_FIXED_SETS) get PAL_FIXED centres of their own, the same in
+# every stage (their colours weighed x (1 + (C/40)^2), C: chroma in Lab), the other sprites
+# PAL_FEW_SPRITES, the floor the rest, their saturated colours weighed x (1 + (C/40)^2)^PAL_CHROMA
+# (stage 1's green stripes). The launch area (lab_reduce): PAL_A0_SPRITES for its sprites.
+PAL_FIXED_SETS = ("SHIP", "SHOT", "ESHOT")
+PAL_FIXED = int(os.environ.get("VP_PAL_FIXED", 3))         # (VP_PAL_*: study)
+PAL_FEW_SPRITES = int(os.environ.get("VP_PAL_FEW", 2))
+PAL_A0_SPRITES = 5
+PAL_CHROMA = float(os.environ.get("VP_PAL_CHROMA", 0.5))
+# Colour space of the 15-colour palettes: OKLab (x 100). In CIELAB the blues and violets have nearly
+# one hue: their k-means centres went violet (stage 1's blue stripes and robots, stage 3's blue pit and
+# worms; study 2026-11-29). OKLab's chroma is about a quarter of CIELAB's: the chroma weights' scale
+# PAL_OK_CREF instead of 40.
+PAL_OKLAB = int(os.environ.get("VP_PAL_OKLAB", 2))     # 0: CIELAB, 1: OKLab, 2: CIELAB + PAL_OK_MIX x OKLab's a, b
+PAL_OK_CREF = float(os.environ.get("VP_PAL_OK_CREF", 10))
+PAL_OK_MIX = float(os.environ.get("VP_PAL_OK_MIX", 4))
+
+
+def pal_cref():
+    return PAL_OK_CREF if PAL_OKLAB == 1 else 40
+
+
+def pal_space(rgb):
+    """The 15-colour palettes' colour space (PAL_OKLAB); columns 1, 2: the chroma's (pal_cref)."""
+    if PAL_OKLAB == 1:
+        return oklab(rgb)
+    if PAL_OKLAB == 2:
+        return np.hstack([srgb_lab(rgb), PAL_OK_MIX * oklab(rgb)[:, 1:]])
+    return srgb_lab(rgb)
+# Palettes per section of a stage (4 planes, study 2026-11-29). The floor is built cell by cell in
+# the ring buffers as it comes into view, so the palette changes at a scroll position (src/vp.s
+# sec_check) and the floor seen both before and after it (its zone: the view there, with the
+# lateral camera's reach either side) keeps to the entries the two palettes share. Entries:
+# PAL_FIXED (ship, shots), PAL_CONST for the whole stage (the sprites and the tile bank use only
+# these: one bank), the others per section (the floor), PAL_TIES of them kept across each switch.
+PAL_SECTIONS = int(os.environ.get("VP_PAL_SECTIONS", 1))    # at most, per stage (1: one palette; study: 4)
+PAL_CONST = int(os.environ.get("VP_PAL_CONST", 5))
+PAL_TIES = int(os.environ.get("VP_PAL_TIES", 2))
+PAL_SEC_TRIES = 12                  # starts of the joint k-means
+SEC_LAT = 64                        # px: the lateral camera's reach (|a6+$A1C| / 16 < 56)
+SEC_MIN = 24                        # columns: the shortest body of a section (between its zones)
+SEC_STEP = 8                        # columns: the switch points tried
+SEC_GAIN = 0.03                     # one section more: a score at least this much smaller
+SEC_LIFE = 640                      # px of scrolling: how long an object stays (its sets' section)
+SEC_STAGGER = 240                   # px of scrolling between two entries' changes (a column, seen
+                                    # over ~480 px, loses 2 entries at most)
+SEC_VIEW = 352                      # px: column c is seen while the screen's x is in (16c - SEC_VIEW,
+                                    # 16c + 16) (+ the cell built from the next column)
+STAGES = ([int(x) for x in os.environ["VP_STAGES"].split(",")] if os.environ.get("VP_STAGES")  # (study)
+          else [1, 2, 3, 4, 5, 6, 8])          # stages built (the others: not handled yet)
+
+
+def srgb_lab(rgb):
+    """sRGB (n x 3, 0-255) -> CIELAB."""
+    c = np.asarray(rgb, float) / 255.0
+    c = np.where(c > 0.04045, ((c + 0.055) / 1.055) ** 2.4, c / 12.92)
+    xyz = c @ np.array([[0.4124, 0.2126, 0.0193], [0.3576, 0.7152, 0.1192], [0.1805, 0.0722, 0.9505]])
+    xyz /= np.array([0.9505, 1.0, 1.089])
+    f = np.where(xyz > 0.008856, np.cbrt(xyz), 7.787 * xyz + 16 / 116)
+    return np.stack([116 * f[:, 1] - 16, 500 * (f[:, 0] - f[:, 1]), 200 * (f[:, 1] - f[:, 2])], 1)
+
+
+def sec_zone(s, span=0):
+    """The floor columns [lo, hi] seen while palette entries change, from floor x s - span / 2 to
+    s + span / 2 (px at screen column 0, without the lateral camera, SEC_VIEW, SEC_LAT)."""
+    return int(s - span / 2 - 16 - SEC_LAT) // 16, int(s + span / 2 + SEC_VIEW + SEC_LAT) // 16
+
+
+def wkm_err(X, w, k, iters=12):
+    """Total error (Lab distance x weight) of the colours of weight w > 0 with k centres (weighted
+    k-means from the heaviest colour, then the farthest)."""
+    sel = np.nonzero(w > 0)[0]
+    if len(sel) <= k:
+        return 0.0
+    Xs, ws = X[sel], w[sel]
+    cent = [Xs[np.argmax(ws)]]
+    d = ((Xs - cent[0]) ** 2).sum(1)
+    for _ in range(k - 1):
+        cent.append(Xs[np.argmax(d * ws)])
+        d = np.minimum(d, ((Xs - cent[-1]) ** 2).sum(1))
+    cent = np.array(cent)
+    for _ in range(iters):
+        lb = ((Xs[:, None] - cent[None]) ** 2).sum(2).argmin(1)
+        for q in range(k):
+            m = lb == q
+            if m.any():
+                cent[q] = (Xs[m] * ws[m, None]).sum(0) / ws[m].sum()
+    return float((np.sqrt(((Xs[:, None] - cent[None]) ** 2).sum(2).min(1)) * ws).sum())
+
+
+def plan_sections(X, colw, loop_col, nsec, k_body, k_zone, span=0):
+    """Switch points (floor x, px) cutting the floor (colw: weight per column and colour) into nsec
+    sections with the least error (each body with k_body centres, each zone with k_zone; the loop
+    in the last body); None if the floor is too short."""
+    ncols = len(colw)
+    cum = np.vstack([np.zeros(colw.shape[1]), np.cumsum(colw, 0)])
+    cands = []
+    for c in range(0, ncols, SEC_STEP):
+        lo, hi = sec_zone(16 * c, span)
+        if lo >= SEC_MIN and hi < loop_col:
+            cands.append((16 * c, lo, hi))
+    zc = [wkm_err(X, cum[hi + 1] - cum[lo], k_zone) for _, lo, hi in cands]
+    bc = {}
+
+    def body(a, b):                     # columns [a, b)
+        if (a, b) not in bc:
+            bc[a, b] = wkm_err(X, cum[b] - cum[a], k_body) if b - a >= SEC_MIN else None
+        return bc[a, b]
+    inf = float("inf")
+    f = [[inf] * len(cands) for _ in range(nsec)]      # f[n][j]: up to switch j (n switches)
+    back = [[None] * len(cands) for _ in range(nsec)]
+    for j, (_, lo, _) in enumerate(cands):
+        b = body(0, lo)
+        if b is not None:
+            f[1][j] = b + zc[j]
+    for n in range(2, nsec):
+        for j, (_, lo, _) in enumerate(cands):
+            for i in range(j):
+                b = body(cands[i][2] + 1, lo) if f[n - 1][i] < inf else None
+                if b is not None and f[n - 1][i] + b + zc[j] < f[n][j]:
+                    f[n][j], back[n][j] = f[n - 1][i] + b + zc[j], i
+    best = None
+    for j, (_, _, hi) in enumerate(cands):
+        b = body(hi + 1, ncols) if f[nsec - 1][j] < inf else None
+        if b is not None and (best is None or f[nsec - 1][j] + b < best[0]):
+            best = f[nsec - 1][j] + b, j
+    if best is None:
+        return None
+    js, n, j = [], nsec - 1, best[1]
+    while j is not None:
+        js.append(j)
+        j, n = back[n][j], n - 1
+    return [cands[j][0] for j in reversed(js)]
+
+
+def stage_palettes(X, pts, fixed, fix_rgb, spr, colw, plan, K, C, T, tries, rng, init=None):
+    """Palettes along a stage (K entries): the fixed ones (Lab fixed, RGB fix_rgb), C for the whole
+    stage, the others per section (sections between the switch centres plan, floor x px), T of them
+    kept across each switch, the others changed one by one SEC_STAGGER px apart (in an order
+    searched). A floor column (colw: weight per column and colour) or a sprite set (spr: weight,
+    share of the score, the floor x windows where it is seen or None: anywhere) uses the fixed and
+    constant entries and those that keep one colour while it can be seen. Joint weighted k-means
+    (Lab), the first start from init (the stage's one palette, Lab, no fixed entries: the constant
+    ones those the sets seen anywhere use most). -> (score, [(floor x, K RGB)] from the start then
+    at each change, entry (0-based) per colour: per sprite group, per column)."""
+    F, n, ns, ncol = len(fixed), len(plan) + 1, len(spr), len(colw)
+    V = K - F - C
+
+    def sw(vid, order, z, j):           # floor x where slot j changes at switch z
+        o = order[z]
+        return plan[z] + (o.index(j) - (len(o) - 1) / 2) * SEC_STAGGER if j in o else plan[z]
+
+    def var_at(vid, order, j, x):
+        return vid[sum(1 for z in range(n - 1) if sw(vid, order, z, j) <= x)][F + C + j]
+
+    def allowed(vid, order, wins):
+        out = [(e, e) for e in range(F + C)]
+        if wins is None:
+            return out
+        for j in range(V):
+            vs = {var_at(vid, order, j, x) for a, b in wins for x in (a, b)}
+            if len(vs) == 1:
+                out.append((F + C + j, vs.pop()))
+        return out
+
+    def groups(vid, order):
+        cols = {}
+        for c in range(ncol):
+            key = tuple(allowed(vid, order, [(16 * c - SEC_VIEW - SEC_LAT, 16 * c + 16 + SEC_LAT)]))
+            cols.setdefault(key, []).append(c)
+        g = [(w, allowed(vid, order, wins)) for w, _, wins in spr]
+        g += [(colw[cs].sum(0), list(key)) for key, cs in cols.items()]
+        col_g = [0] * ncol
+        for q, cs in enumerate(cols.values()):
+            for c in cs:
+                col_g[c] = ns + q
+        return [(w, np.array([v for _, v in al]), np.array([e for e, _ in al])) for w, al in g], col_g
+
+    def assign(cent, g):
+        return [((X[:, None] - cent[vs][None]) ** 2).sum(2).argmin(1) for _, vs, _ in g]
+
+    def lloyd(cent, g, iters=30):
+        for _ in range(iters):
+            acc, wacc = np.zeros_like(cent), np.zeros(len(cent))
+            for (w, vs, _), a in zip(g, assign(cent, g)):
+                np.add.at(acc, vs[a], X * w[:, None])
+                np.add.at(wacc, vs[a], w)
+            m = wacc > 0
+            m[:F] = False
+            cent[m] = acc[m] / wacc[m, None]
+        return cent
+
+    def score(cent, g, show=False):
+        e = [np.sqrt(((X - cent[vs][a]) ** 2).sum(1)) for (_, vs, _), a in zip(g, assign(cent, g))]
+        wfl = sum(w.sum() for w, _, _ in g[ns:])
+        ef = sum((w * ei).sum() for (w, _, _), ei in zip(g[ns:], e[ns:])) / max(wfl, 1e-9)
+        es = np.array([(p * e[q]).sum() / p.sum() for q, (_, p, _) in enumerate(spr) if p.sum()])
+        worst = np.sort(es)[-max(1, len(es) // 8):].mean()
+        if show:
+            print(f"  floor {ef:.2f} sets {es.mean():.2f} worst {worst:.2f}; column groups {len(g) - ns}")
+        return 2 * ef + es.mean() + worst
+
+    def kmpp(w, k, base):
+        sel = np.nonzero(w > 0)[0]
+        cs = []
+        for _ in range(k):
+            ref = np.array(list(base) + cs)
+            p = ((X[sel][:, None] - ref[None]) ** 2).sum(2).min(1) * w[sel]
+            cs.append(X[sel[rng.choice(len(sel), p=p / p.sum())]] if p.sum() > 0 else X[sel[0]])
+        return cs
+    edges = [0] + [int(x) // 16 for x in plan] + [ncol]
+    bodies = [colw[edges[k]:edges[k + 1]].sum(0) for k in range(n)]
+    wglob = sum(w for w, _, wins in spr if wins is None) + colw.sum(0)
+    best = None
+    for t in range(tries):
+        if t == 0 and init is not None:
+            ini = np.array(init)
+            allc = np.concatenate([np.array(fixed).reshape(-1, 3), ini])
+            near = ((X[:, None] - allc[None]) ** 2).sum(2).argmin(1)
+            wg = sum(w for w, _, wins in spr if wins is None)
+            use = np.array([wg[near == F + i].sum() for i in range(len(ini))])
+            o = list(np.argsort(-use))
+            cent = list(fixed) + [ini[i] for i in o[:C]]
+            vid = []
+            for q in range(n):
+                vid.append(list(range(F + C)) + list(range(len(cent), len(cent) + V)))
+                cent += [ini[i] for i in o[C:C + V]]
+        else:
+            cent = list(fixed) + kmpp(wglob, C, list(fixed))
+            vid = []
+            for w in bodies:
+                vid.append(list(range(F + C)) + list(range(len(cent), len(cent) + V)))
+                cent += kmpp(w, V, cent[:F + C])
+        cent = np.array(cent)
+        order = [list(range(V)) for _ in range(n - 1)]
+        cent = lloyd(cent, groups(vid, order)[0])
+        for z in range(n - 1):          # section z + 1's entries in the order of z's closest
+            a, b = vid[z][F + C:], vid[z + 1][F + C:]
+            D = ((cent[a][:, None] - cent[b][None]) ** 2).sum(2)
+            match, ua, ub = [], set(), set()
+            for d, i, j in sorted((D[i, j], i, j) for i in range(V) for j in range(V)):
+                if i not in ua and j not in ub:
+                    ua.add(i)
+                    ub.add(j)
+                    match.append((d, i, j))
+            for d, i, j in match:
+                vid[z + 1][F + C + i] = b[j]
+            for d, i, j in match[:T]:   # (the closest: one colour for both, no change)
+                cent[a[i]] = (cent[a[i]] + cent[b[j]]) / 2
+                vid[z + 1][F + C + i] = a[i]
+            order[z] = [i for _, i, _ in match[T:]]
+        cent = lloyd(cent, groups(vid, order)[0])
+        sc = score(cent, groups(vid, order)[0])
+        for z in range(n - 1):          # the order of the changes: swaps while better
+            o = order[z]
+            for i in range(len(o)):
+                for i2 in range(i + 1, len(o)):
+                    o[i], o[i2] = o[i2], o[i]
+                    s2 = score(cent, groups(vid, order)[0])
+                    if s2 < sc - 1e-9:
+                        sc = s2
+                    else:
+                        o[i], o[i2] = o[i2], o[i]
+        cent = lloyd(cent, groups(vid, order)[0])
+        sc = score(cent, groups(vid, order)[0])
+        if best is None or sc < best[0]:
+            best = sc, cent.copy(), [list(v) for v in vid], [list(o) for o in order]
+    sc, cent, vid, order = best
+    g, col_g = groups(vid, order)
+    if os.environ.get("VP_SECDBG"):
+        score(cent, g, True)
+    acc, wacc = np.zeros((len(cent), 3)), np.zeros(len(cent))
+    for (w, vs, _), a in zip(g, assign(cent, g)):
+        np.add.at(acc, vs[a], pts * w[:, None])
+        np.add.at(wacc, vs[a], w)
+    rgbv = [fix_rgb[v] if v < F else tuple(int(round(c)) for c in acc[v] / wacc[v]) if wacc[v] > 0
+            else (0, 0, 0) for v in range(len(cent))]
+    labv = srgb_lab(rgbv)               # (each colour to the closest final entry)
+    maps = [es[((X[:, None] - labv[vs][None]) ** 2).sum(2).argmin(1)] for _, vs, es in g]
+    xs = sorted({sw(vid, order, z, j) for z in range(n - 1) for j in order[z]})
+    events = [(x, [rgbv[vid[0][e]] for e in range(F + C)]
+               + [rgbv[var_at(vid, order, j, x)] for j in range(V)]) for x in [-(1 << 26)] + xs]
+    return sc, events, maps[:ns], [maps[q] for q in col_g]
 
 
 def main_render():
@@ -1813,6 +2244,7 @@ def main_render():
         print(f"Palette slots: {n_slots} (from {len(used_pals)} floor palettes + sprite sets)")
 
         # Build Falcon palette and color remapping
+        sec = None                      # palettes per section (4 planes): PAL_SECTIONS
         if n_slots * 15 <= max_colors:
             # Enough room for slot*16 layout (8-plane path)
             rgb256 = [BG_COLOR] * 256
@@ -1851,11 +2283,14 @@ def main_render():
                     return tcache[code]
                 wf, ws = np.zeros((n_slots, 16)), np.zeros((n_slots, 16))
                 wsets = []                        # the pixels per set
-                for col in floor_cols:
+                colw = np.zeros((len(floor_cols), n_slots, 16))     # (per column: the floor tiles')
+                for c_, col in enumerate(floor_cols):
                     for cell in col:
-                        for t in cell:
+                        for q, t in enumerate(cell):
                             if t:
                                 wf[pal_slot[t[1] >> 8]] += counts(t[0])
+                                if not floor_half or q == 0:
+                                    colw[c_, pal_slot[t[1] >> 8]] += counts(t[0])
                 for name, (_, frames, _) in sets.items():
                     w1 = np.zeros((n_slots, 16))
                     for tiles in frames:
@@ -1892,7 +2327,8 @@ def main_render():
                     f = np.where(xyz > 0.008856, np.cbrt(xyz), 7.787 * xyz + 16 / 116)
                     return np.stack([116 * f[:, 1] - 16, 500 * (f[:, 0] - f[:, 1]),
                                      200 * (f[:, 1] - f[:, 2])], 1)
-                X = to_lab(pts)
+                X = pal_space(pts) if max_colors <= 15 and PAL_OKLAB else to_lab(pts)
+                cref = pal_cref() if max_colors <= 15 else 40     # (chroma: weights)
                 rng = np.random.default_rng(1)
 
                 def kmeans(sel, w, k):
@@ -1913,32 +2349,64 @@ def main_render():
                     return cent
                 # the floor's colours and the sprites' each get their own centres (the
                 # floor would take nearly all of them: rare sprite colours went beige)
-                k_spr = max_colors * 2 // 7
+                k_spr = PAL_FEW_SPRITES if max_colors <= 15 else max_colors * 2 // 7
+                fixed, fix_rgb, wfx = np.zeros((0, 3)), [], np.zeros(len(rgbs))
+                if max_colors <= 15:           # the ship's and the shots' own centres (sorted
+                    names = list(sets)         #  colours: the same choice in every stage)
+                    wx = sum(wset[names.index(n)] for n in PAL_FIXED_SETS)
+                    xsel = np.array(sorted(np.nonzero(wx > 0)[0], key=lambda i: rgbs[i]))
+                    X_pal, X = X, to_lab(pts)  # (chosen in CIELAB, as before OKLab: its red stays
+                    wfx = wx * (1 + (np.hypot(X[:, 1], X[:, 2]) / 40) ** 2)   #  a red-orange)
+                    rng = np.random.default_rng(1)
+                    fixed = kmeans(xsel, wfx, PAL_FIXED)
+                    lbx = np.argmin(((X[xsel][:, None] - fixed[None]) ** 2).sum(2), 1)
+                    fixed = np.array([np.average(X[xsel][lbx == q], axis=0, weights=wfx[xsel][lbx == q])
+                                      for q in range(len(fixed))])
+                    fix_rgb = [tuple(int(round(v)) for v in np.average(pts[xsel][lbx == q], axis=0,
+                                                                       weights=wfx[xsel][lbx == q]))
+                               for q in range(len(fixed))]
+                    if X_pal is not X and PAL_OKLAB:
+                        X = X_pal
+                        fixed = pal_space(fix_rgb)
+                        wfx = wx * (1 + (np.hypot(X[:, 1], X[:, 2]) / cref) ** 2)
+                    X = X_pal
+                    wsc = np.maximum(wsc - wx, 0)    # (the other sprites)
+                    wfx = np.where(wx > 0, wfx, 0)
+                    sal = (1 + (np.hypot(X[:, 1], X[:, 2]) / cref) ** 2) ** PAL_CHROMA
+                    wfc, wsc = wfc * sal, wsc * sal
+                nfix = len(fixed)
                 fsel = np.nonzero(wfc > 0)[0]
                 ssel = np.nonzero(wsc > 0)[0]
-                wts = np.maximum(wfc + wsc, 1e-6)
+                wts = np.maximum(wfc + wsc + wfx, 1e-6)
                 # several starts: the one with the smallest errors (perceived), the floor's
                 # and the mean of the sets', the worst sets counted again (no set of graphics
                 # loses its colours for the others)
                 P = [wfc / max(wfc.sum(), 1e-9)] + [w / w.sum() for w in wset if w.sum()]
                 best = None
                 for _ in range(KMEANS_TRIES.get(stage, 1)):
-                    cents = []
+                    cents = [fixed] if nfix else []
                     if len(fsel):
-                        cents.append(kmeans(fsel, wfc, max_colors - min(k_spr, len(ssel))))
+                        cents.append(kmeans(fsel, wfc, max_colors - nfix - min(k_spr, len(ssel))))
                     if len(ssel):
                         cents.append(kmeans(ssel, wsc, max_colors - sum(len(c) for c in cents)))
                     cent = np.concatenate(cents)
                     lb = np.argmin(((X[:, None] - cent[None]) ** 2).sum(2), 1)
-                    mean = np.array([np.average(X[lb == q], axis=0, weights=wts[lb == q]) if (lb == q).any()
-                                     else cent[q] for q in range(len(cent))])
+                    mean = np.array([np.average(X[lb == q], axis=0, weights=wts[lb == q])
+                                     if q >= nfix and (lb == q).any() else cent[q] for q in range(len(cent))])
+                    if nfix:                   # (each colour to its closest final centre)
+                        lb = np.argmin(((X[:, None] - mean[None]) ** 2).sum(2), 1)
                     e = np.sqrt(((X - mean[lb]) ** 2).sum(1))
                     es = np.array([(p * e).sum() for p in P[1:]])
                     score = 2 * (P[0] * e).sum() + es.mean() + np.sort(es)[-max(1, len(es) // 8):].mean()
                     if best is None or score < best[0]:
                         best = score, lb
+                        if os.environ.get("VP_SECDBG"):
+                            print(f"  single: floor {(P[0] * e).sum():.2f} sets {es.mean():.2f} worst "
+                                  f"{np.sort(es)[-max(1, len(es) // 8):].mean():.2f}")
                 lab = best[1]
                 print(f"Palette choice: score {best[0]:.2f}")
+                one_pal = [np.average(X[lab == q], axis=0, weights=wts[lab == q])
+                           for q in sorted(set(lab)) if q >= nfix]   # (Lab: palettes per section)
                 used = sorted(set(lab))
                 newc = {k: i + 1 for i, k in enumerate(used)}
                 # each centre: the mean colour, in integers (weights 1-255 in each centre);
@@ -1953,7 +2421,90 @@ def main_render():
                     tot = int(w8[m].sum())
                     crgb[newc[k]] = tuple((2 * sum(int(w8[i]) * rgbs[i][c] for i in m) + tot) // (2 * tot)
                                           for c in range(3))
+                for k in used:                 # the fixed centres: the ship's and shots' colour
+                    if k < nfix:               #  (study: not in the recipe, conv.c)
+                        crgb[newc[k]] = fix_rgb[k]
                 recipe = [(newc[lab[i]], int(w8[i])) for i in range(len(rgbs))]
+                if os.environ.get("VP_PALSTAT"):  # (study: colours, weights, their centres)
+                    import json
+                    names = list(sets)
+                    json.dump({"rgb": rgbs, "wf": wfc.tolist(), "ws": wsc.tolist(),
+                               "wfix": sum(wset[names.index(n)] for n in ("SHIP", "SHOT", "ESHOT")).tolist(),
+                               "lab": [newc[lab[i]] for i in range(len(rgbs))],
+                               "pal": {k: v for k, v in crgb.items()}},
+                              open(f"{os.environ['VP_PALSTAT']}_{stage}.json", "w"))
+                if max_colors <= 15 and PAL_SECTIONS > 1 and not floor_static and stage != END_STAGE:
+                    M = np.zeros((n_slots * 16, len(rgbs)))
+                    for (slot, ci), idx in color_remap.items():
+                        if ci:
+                            M[slot * 16 + ci, idx_of[idx]] = 1
+                    colrgb = colw.reshape(len(floor_cols), -1) @ M * sal
+                    # the sprite sets: their weights (the fixed ones' as wfx), the camera positions
+                    # where each is seen (kinds: from their spawns for SEC_LIFE; decor objects: around
+                    # their image x; else: anywhere)
+                    names = list(sets)
+                    sscale = SPRITE_WEIGHT * max(wf.sum(), 1) / max(sum(w.sum() for w in wset), 1e-9)
+                    sat = 1 + (np.hypot(X[:, 1], X[:, 2]) / cref) ** 2
+                    seen = {}
+                    if dual is None:
+                        for k, _, _, _, _, pos16 in part_spawns:
+                            seen.setdefault(f"K{k}", []).append((pos16 // 16, pos16 // 16 + SEC_LIFE))
+                        if not any(h == -0x7FFF for _, h, _ in decor):
+                            for pos, h, gf in decor:
+                                seen.setdefault(f"D{gf >> 8}", []).append((pos - 512, pos + 192))
+                    hscale = 2 if floor_half else 1     # (camera x per floor x)
+                    front = np.maximum(wfc - colrgb.sum(0), 0)      # (a front layer: the bank's)
+
+                    def spr_groups(plan):     # (weight, share of the score, floor x windows or None)
+                        out = []
+                        for q, n_ in enumerate(names):
+                            wins = None
+                            if n_ in seen and n_ not in common_sets:
+                                wins = [(a / hscale, b / hscale) for a, b in seen[n_]]
+                            w = wset[q] * sscale * (sat if n_ in PAL_FIXED_SETS else sat ** PAL_CHROMA)
+                            out.append((w, wset[q], wins))
+                        out.append((front, np.zeros(len(rgbs)), None))
+                        return out
+                    print(f"Sections: 1, score {best[0]:.2f}")
+                    if os.environ.get("VP_SECDBG"):     # (the floor alone: one palette, or one per 40 columns)
+                        tot = colrgb.sum(0)
+                        print("  ideal floor, 10/12 centres:", round(wkm_err(X, tot, 10) / tot.sum(), 2),
+                              round(wkm_err(X, tot, 12) / tot.sum(), 2), "per 40 columns, 12:",
+                              [round(wkm_err(X, colrgb[a:a + 40].sum(0), 12) / colrgb[a:a + 40].sum(), 2)
+                               for a in range(0, len(colrgb), 40)])
+                    span = (max_colors - nfix - PAL_CONST - PAL_TIES - 1) * SEC_STAGGER
+                    for n in range(2, PAL_SECTIONS + 1):
+                        plan = plan_sections(X, colrgb, floor_loop, n, max_colors - nfix, max_colors - nfix - 2,
+                                             span)
+                        if plan is None:
+                            break
+                        spr = spr_groups(plan)
+                        r = stage_palettes(X, pts, fixed, fix_rgb, spr, colrgb, plan, max_colors, PAL_CONST,
+                                           PAL_TIES, PAL_SEC_TRIES, np.random.default_rng(1), one_pal)
+                        print(f"Sections: {n}, centres at floor x {plan}, score {r[0]:.2f}, {len(r[1])} "
+                              f"palettes, sets of a part {sum(1 for _, _, w in spr if w is not None)} of {len(names)}")
+                        force = int(os.environ.get("VP_SEC_FORCE", 0))      # (study: n sections)
+                        if (r[0] < (sec[0] if sec else best[0]) * (1 - SEC_GAIN) and not force) or n == force:
+                            sec = (r[0], plan) + r[1:]
+                if sec:                         # the sprite sets' entries (color_remap: the common
+                    _, sec_plan, sec_ev, spr_maps, col_maps = sec   # sets'), the floor columns'
+                    sec_nc = nfix + PAL_CONST
+                    sec_rgb = [p for _, p in sec_ev]
+                    rmap = lambda m: {k: (int(m[idx_of[v]]) + 1 if k[1] else 0) for k, v in color_remap.items()}
+                    sec_remap = rmap(spr_maps[names.index("SHIP")])
+                    reg_remap, reg_ids = [], {}
+
+                    def reg_of(m):              # (one region per distinct mapping)
+                        key = m.tobytes()
+                        if key not in reg_ids:
+                            reg_ids[key] = len(reg_remap)
+                            reg_remap.append(rmap(m))
+                        return reg_ids[key]
+                    col_region = [reg_of(m) for m in col_maps]
+                    set_reg = {n_: reg_of(spr_maps[q]) for q, n_ in enumerate(names)
+                               if n_ not in common_sets and spr[q][2] is not None}
+                    print(f"Sections: palettes at floor x {[x for x, _ in sec_ev[1:]]}, {len(reg_remap)} "
+                          f"mappings, {len(set_reg)} sets of a part")
                 old_to_new = {all_rgb[r]: newc[lab[i]] for i, r in enumerate(rgbs)}
                 for k, v in color_remap.items():
                     if v:
@@ -1961,15 +2512,26 @@ def main_render():
                 n_merged = len(rgbs) - len(used)
                 all_rgb = {rgb: idx for idx, rgb in crgb.items()}
                 next_idx = len(used) + 1
+                if sec:
+                    color_remap.clear()
+                    color_remap.update(sec_remap)
+                    all_rgb = {rgb: i + 1 for i, rgb in enumerate(sec_rgb[0])}
+                    next_idx = max_colors + 1
             rgb256 = [BG_COLOR] * 256
             for rgb, idx in all_rgb.items():
                 rgb256[idx] = rgb
+            if sec:
+                rgb256[1:max_colors + 1] = sec_rgb[0]
             print(f"Palette: {next_idx - 1} colours (max {max_colors} for {n_planes} planes, "
                   f"{n_merged} merged)")
+        if os.environ.get("VP_PALDUMP"):    # (study: the stage's palette, e.g. with fewer planes)
+            import json
+            json.dump(rgb256[1:max_colors + 1], open(f"{os.environ['VP_PALDUMP']}_{stage}.json", "w"))
         # HUD band colours: reserved entries at the top of the palette
         rgb256[hud_color] = HUD_FG_RGB
         rgb256[hud_bg] = HUD_BG_RGB
         videl_pal = videl_palette(rgb256)
+        sec_pals = [videl_palette(rgb256[:1] + list(p) + rgb256[max_colors + 1:]) for p in sec_rgb] if sec else []
 
         # HUD glyphs: fix tiles (S1 ROM, 8 x 8, 4 bits) in the fix palettes of the
         # P-ROM, each colour as the closest game colour (no palette entry of their
@@ -1979,7 +2541,8 @@ def main_render():
 
         def nearest(rgb):
             if rgb not in near_cache:
-                cands = list(range(1, max_colors + 1)) + [hud_color]
+                cands = (list(range(1, (sec_nc if sec else max_colors) + 1))     # (sections: the
+                         + ([] if HUD_RASTER else [hud_color]))                    #  constant ones)
                 near_cache[rgb] = min(cands, key=lambda i: sum((a - b) ** 2
                                                                 for a, b in zip(rgb256[i], rgb)))
             return near_cache[rgb]
@@ -1992,6 +2555,8 @@ def main_render():
                        for c in ((b[base + y] >> sh) & 15 for base, sh in fix_cols)]
                 hud_glyph_data += bytes(sum(((v >> pl) & 1) << (7 - x) for x, v in enumerate(idx))
                                         for pl in range(n_planes))
+        if HUD_RASTER:                  # (the band's own palette)
+            hud_glyph_data = bytearray(hud_raster(p_rom, s1_data, n_planes)[0])
 
         # overlay glyphs: 8 rows of (mask byte, n_planes bytes), transparent pixels kept
         def overlay_glyph(tile, pal):
@@ -2037,9 +2602,9 @@ def main_render():
         tile_bank_map = {}
         tile_bank_data = bytearray()
 
-        def add_tile(tile_code, p_slot, hflip, vflip):
+        def add_tile(tile_code, p_slot, hflip, vflip, reg=None):
             nonlocal tile_bank_data
-            key = (tile_code, p_slot, hflip, vflip)
+            key = (tile_code, p_slot, hflip, vflip) + ((reg,) if reg is not None else ())
             if key in tile_bank_map:
                 return tile_bank_map[key]
             pix = decode_tile_mame(c1_data, c2_data, tile_code)
@@ -2047,7 +2612,8 @@ def main_render():
                 pix = pix[:, ::-1]
             if vflip:
                 pix = pix[::-1, :]
-            remap_lut = np.array([color_remap.get((p_slot, ci), 0)
+            remap = color_remap if reg is None else reg_remap[reg]   # (reg: a set of one section)
+            remap_lut = np.array([remap.get((p_slot, ci), 0)
                                   for ci in range(16)], dtype=np.uint8)
             remapped = remap_lut[pix]
             idx = len(tile_bank_map)
@@ -2073,12 +2639,14 @@ def main_render():
         floor_map = []                  # column-major: tile index per (column, row)
         pix_cache = {}
 
-        def cell_pixels(cell):
+        def cell_pixels(cell, reg=None):
+            """(reg: the floor region's colours, palettes per section)"""
             out = np.zeros((16, 16), dtype=np.uint8)
+            remap = color_remap if reg is None else reg_remap[reg]
             for t in cell:              # layer 0 first, upper layers over it
                 if not t:
                     continue
-                if t not in pix_cache:
+                if (t, reg) not in pix_cache:
                     code, attr = t
                     px = decode_tile_mame(c1_data, c2_data, code)
                     if attr & 1:
@@ -2086,15 +2654,15 @@ def main_render():
                     if attr & 2:
                         px = px[::-1, :]
                     slot = pal_slot[attr >> 8]
-                    lut = np.array([color_remap.get((slot, ci), 0) for ci in range(16)], np.uint8)
-                    pix_cache[t] = (px != 0, lut[px])
-                m, v = pix_cache[t]
+                    lut = np.array([remap.get((slot, ci), 0) for ci in range(16)], np.uint8)
+                    pix_cache[t, reg] = (px != 0, lut[px])
+                m, v = pix_cache[t, reg]
                 out[m] = v[m]
             return out
 
-        def floor_tile(cell):
+        def floor_tile(cell, reg=None):
             nonlocal floor_tile_data
-            px = cell_pixels(cell)
+            px = cell_pixels(cell, reg)
             key = px.tobytes()
             if key not in floor_tile_map:
                 floor_tile_map[key] = len(floor_tile_map)
@@ -2123,18 +2691,19 @@ def main_render():
                     t = ((t[0] & ~m) | (ph & m), t[1])
                 out.append(t)
             return tuple(out)
-        for col in floor_cols:
+        for c_, col in enumerate(floor_cols):
+            reg = col_region[c_] if sec else None
             for cell in col:
                 if floor_half:
                     cell = cell[:1]
                 if anim_speed and any(t and t[1] & 0xC for t in cell):
-                    ids = tuple(floor_tile(phase_cell(cell, ph)) for ph in range(8))
+                    ids = tuple(floor_tile(phase_cell(cell, ph), reg) for ph in range(8))
                     if ids not in anim_ids:
                         anim_ids[ids] = len(anim_tab)
                         anim_tab.append(ids)
                     floor_map.append(0x8000 | anim_ids[ids])
                 else:
-                    floor_map.append(floor_tile(tuple(cell)))
+                    floor_map.append(floor_tile(tuple(cell), reg))
         # per map column: the rows whose ring cell (built from this column and the
         # next one) has an animated tile (bit r)
         ncol = len(floor_cols)
@@ -2157,7 +2726,8 @@ def main_render():
         for name, (label, frames, _) in sets.items():
             lists = [[(x, y, add_tile(t if isinstance(t, int) else t[0], key_to_slot.get(pal, 0),
                                       0 if isinstance(t, int) else t[1],
-                                      0 if isinstance(t, int) else t[2])) for x, y, t, pal in tiles]
+                                      0 if isinstance(t, int) else t[2],
+                                      set_reg.get(name) if sec else None)) for x, y, t, pal in tiles]
                      for tiles in frames]
             set_lists[name] = [(c, getattr(t, "parts", None)) for c, t in zip(lists, frames)]
         front_map = []                  # column-major, bank tile + 1 (0: none)
@@ -2256,6 +2826,13 @@ def main_render():
                                     if h != -0x7FFF else struct.pack(">HhIH", pos, h, gf, 0)
                                     for pos, h, gf in decor) + struct.pack(">H", 0x7FFF), 4)
         hdr["NDECOR"] = len(decor)
+        # palettes per section: (floor x16 of the switch, palette offset) per section
+        hdr["NSEC"], hdr["SECTAB"] = 0, 0
+        if sec:
+            offs = [put(p, 4) for p in sec_pals]
+            hdr["SECTAB"] = put(b"".join(struct.pack(">iI", int(16 * x), o)
+                                         for (x, _), o in zip(sec_ev, offs)), 4)
+            hdr["NSEC"] = len(sec_pals)
         # shot sets per shot type (offsets from the buffer, 0: ESHOT)
         sset = {name: put(set_data[name]) for name in set_data if name.startswith("S")
                 and name[1:].isdigit()}
@@ -2389,9 +2966,14 @@ def main_render():
                                             max_colors, hud_bg, hud_color,
                                             (HUD_FG_RGB, HUD_BG_RGB),
                                             [("LSHIP", 0x01, range(40)), ("LTRAIL", 0x5E, range(17))])
-    go_blob, go_offs, go_nframes = build_gameover(p_rom, c1_data, c2_data, s1_data, n_planes,
-                                                  max_colors, hud_bg, hud_color,
-                                                  (HUD_FG_RGB, HUD_BG_RGB))
+    # the game over scene: 6 planes in the 4-plane mode too (a still picture: no time to save),
+    # its colours as in the 6-plane version (the top two kept for the HUD band's)
+    go_planes = max(n_planes, 6)
+    go_max = (1 << go_planes) - 3 if go_planes != n_planes else max_colors
+    go_blob, go_offs, go_nframes = build_gameover(p_rom, c1_data, c2_data, s1_data, go_planes, go_max,
+                                                  go_max + 1 if go_planes != n_planes else hud_bg,
+                                                  go_max + 2 if go_planes != n_planes else hud_color,
+                                                  (HUD_FG_RGB, HUD_BG_RGB), n_planes)
     # Original object scripts, path bytecode and animations ($020000-$03FFFF,
     # relocated at runtime) and the trigonometric tables ($11026-$13493)
     rom_data = bytes(p_rom[ROM_BASE:ROM_END])
@@ -2528,6 +3110,8 @@ def main_render():
     # player stick table ($95F2: stick bits up/down/left/right -> offset in $9602: dv.w du.w)
     tab("pl_stick_idx", p_rom[0x95F2:0x9602])
     tab("pl_stick", p_rom[0x9602:0x9602 + 36])
+    if HUD_RASTER:                      # (the HUD band's palette, switched at its first line)
+        tab("hud_pal", videl_palette(hud_raster(p_rom, s1_data, n_planes)[1]))
     # the Sammy intro ($28C0, sequence $11FE, line interrupt $1D1E; docs/intro.md): its tables
     # ($1400-$1C7F: colours, ramps, sprite set up, tile map $197E, sine $1B7C) and its tiles
     # 1-$24 (C1 then C2 bytes of each), decoded and pre-shifted by the program (sammy.i)
@@ -2568,13 +3152,16 @@ def main_render():
         f.write(f"VP_DATA_VERSION\tequ\t{DATA_VERSION}\t\t; contents of the data files (part of VP_ID)\n")
         f.write("; stage file header (longs, offsets from the buffer)\n")
         for i, name in enumerate(STG_HDR):
-            f.write(f"SH_{name}\tequ\t{4 * i}\n")
+            if name not in ("NSEC", "SECTAB") or (max_colors <= 15 and PAL_SECTIONS > 1):
+                f.write(f"SH_{name}\tequ\t{4 * i}\n")
         f.write(f"VP_PAL\t\tequ\t{fixed['PAL']}\t\t; Videl palette (1024 bytes)\n")
         f.write(f"VP_BANK\t\tequ\t{fixed['BANK']}\t\t; tile bank\n")
         f.write(f"VP_TILE_BYTES\tequ\t{tile_bytes}\t\t; bytes per tile "
                 f"({n_planes}p + mask, 16 rows)\n")
         f.write(f"VP_ROW_BYTES\tequ\t{tile_row_bytes}\t\t; bytes per tile row\n")
         f.write(f"VP_NPLANES\tequ\t{n_planes}\n")
+        if max_colors <= 15 and PAL_SECTIONS > 1:
+            f.write("VP_SECTIONS\tequ\t1\t\t; palettes per section (SH_NSEC, SH_SECTAB)\n")
         f.write(f"VP_FLOOR_ROWS\tequ\t{FLOOR_ROWS}\t\t; rows of 16 px (the image wraps)\n")
         f.write(f"VP_FLOOR_Y0\tequ\t{NG_FLOOR_Y0 + Y_CROP}\t\t; image row on line 0 = Y0 - pos/2\n")
         pl_ox = (SCR_W - 32) // 2
@@ -2609,6 +3196,8 @@ def main_render():
         for nm, o in go_offs.items():
             f.write(f"VP_GO_{nm}\tequ\t{go_offset + o}\t\t; game over scene\n")
         f.write(f"VP_GO_NFRAMES\tequ\t{go_nframes}\n")
+        if go_planes != n_planes:
+            f.write(f"VP_GO_NPLANES\tequ\t{go_planes}\t\t; game over scene (background, letters)\n")
         for nm, o in ti_offs.items():
             f.write(f"VP_TI_{nm}\tequ\t{ti_offset + o}\t\t; title screens\n")
         for nm, o in a0_offs.items():
@@ -2620,6 +3209,8 @@ def main_render():
                 f"VP_A0_OPAQUE\tequ\t{a0_info['opaque']}\t\t; positions: the base hides all up to, gone from\n"
                 f"VP_A0_BEND\tequ\t{a0_info['base_end']}\n")
         f.write(f"VP_HUD_COLOR\tequ\t{hud_color}\t\t; HUD band: text colour (reserved entry)\n")
+        if HUD_RASTER:
+            f.write("VP_HUD_RASTER\tequ\t1\t\t; the HUD band in a palette of its own (hud_pal)\n")
         f.write(f"VP_HUD_BG\tequ\t{hud_bg}\t\t; HUD band: background colour (reserved entry)\n")
         f.write(f"SET_PARTS\tequ\t{SET_PARTS}\t\t; first word of a compound frame: count.w, then\n"
                 "\t\t\t\t; dy.w (1/16 px, up), list.w (from itself) per part\n")

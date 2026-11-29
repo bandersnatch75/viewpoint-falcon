@@ -501,3 +501,42 @@ repeated in `CLAUDE.md` (Architecture decisions).
   letter follows the presses as in the normal build; without it, it stays on A (Hatari answers `$16`).
   Keys lost in an overrun are not asked again (the IKBD cannot tell them).
 - Not checked: the real machine (F4).
+
+## 2026-11-29: a 4-plane mode (study)
+
+- To see the worst case of fewer planes on a stock Falcon. `make p4`: the data with 4 planes
+  (`VP_HUD_RESERVED=0`: 15 colours per stage, `VP_DATA_DIR`/`VP_HD_DIR`: build/data4, emu/hd4/DATA),
+  the program build/VP4.PRG (`-I build/data4 -I build/data`). The C converter does not make them.
+- The engine follows VP_NPLANES (4 or 6): floor and front layer groups (VP_NPLANES*2 bytes),
+  `GROUP_CLR` / `GROUP_CPY`, the floor copy (4 groups a movem in 4 planes), the launch's base, the
+  HUD and overlay glyphs, the title and game over backgrounds. The 6-plane program is the same to
+  the byte (checked after each step).
+- The HUD band: its own palette (`hud_pal`, the 15 commonest colours of the HUD's glyphs) written
+  by Timer B at its first line (`src/hudras.i`), the play area's 16 entries given back after its last
+  line and at each VBL (from `pal_q`); not on the title, start and ranking screens (their band has
+  the title's glyphs), not on the TT. Hatari counts both events but draws with one palette.
+- The Sammy intro as in the 6-plane version (its own 6-plane drawing, the same speed; its 45
+  colours in the title palette's entries up to 62; no HUD raster during it, planes 4 and 5 cleared at
+  its end). The title and the launch merge their colours down to 15 (as the stages). The game over
+  scene keeps its 6-plane picture (a still picture: no time to
+  save; `VP_GO_NPLANES`, `draw_tiles6`, the DRAW_TILES macro assembled for 6 planes too); planes 4
+  and 5 of the three screens cleared at its end (`go_clear45`). `-DSCENETEST`: the scene at once.
+- Hatari (tick 3500): draw 21.3 ms per image instead of 29.0, 26.8 images/s instead of 18.5.
+- The 15 colours of a stage (`make_vp.py`, frozen captures against the 6-plane version):
+  - 3 fixed entries for the ship and the shots (PAL_FIXED, the same in every stage), 2 for the
+    other sprites, the floor the rest, the saturated colours weighed more (PAL_CHROMA): the ship's
+    blue had gone violet, red cores orange. The launch area: its own weighted k-means (lab_reduce),
+    the HUD's colours out of it (HUD raster).
+  - The k-means in CIELAB + 4 x OKLab's a, b (`pal_space`, PAL_OKLAB = 2, PAL_OK_MIX): in CIELAB
+    blue and violet have nearly one hue (306 and 312 degrees), their centres went violet (stage 1's
+    stripes and robots, stage 3's worms). OKLab alone (264 and 294 degrees) kept the blues but made
+    the browns pink and lost stage 1's greens; a weight of 2 lost the greens, 6 flattened stage 3's
+    grass, 8 brought the violet back. Left: stage 3's blue pit stays violet. The fixed entries are
+    still chosen in CIELAB (in OKLab their red went dark).
+- Palettes per section of a stage, tried (`VP_PAL_SECTIONS=4`, `VP_SEC_FORCE=n`; off by default,
+  `sec_check` in vp.s only with VP_SECTIONS): the floor is built cell by cell as it comes into view,
+  so an entry may change only where no cell seen before and after uses it; a copy of the tile bank
+  per section did not fit (1.4 to 2.3 MB each), so the sets seen anywhere keep to the fixed and
+  constant entries, a kind seen in one part only gets that part's entries too; the entries change
+  one by one 240 px apart. Measured: no gain over one palette (stage 3: 1 %, stage 1: worse), seams
+  where the cells' mappings change. Kept as a study.

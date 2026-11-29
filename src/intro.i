@@ -440,17 +440,11 @@ draw_title:
 	add.l	#VP_TI_BG,a0
 	move.l	a6,a1
 	move.w	#PLAY_H*20-1,d7
-.g:	move.l	(a0)+,(a1)+
-	move.l	(a0)+,(a1)+
-	move.l	(a0)+,(a1)+
-	addq.l	#4,a1
+.g:	GROUP_CPY	a0,a1
 	dbra	d7,.g
 	moveq	#0,d1			; band black
 	move.w	#(SCR_H-PLAY_H)*20-1,d7
-.b:	move.l	d1,(a1)+
-	move.l	d1,(a1)+
-	move.l	d1,(a1)+
-	addq.l	#4,a1
+.b:	GROUP_CLR	d1,a1
 	dbra	d7,.b
 	move.l	buffer,a5		; the ship
 	add.l	#VP_TI_BANK,a5
@@ -793,10 +787,10 @@ draw_base:
 	add.w	d0,a2
 	move.w	d3,d4			; d3: offset in an opaque cell, d4: masked
 	mulu.w	#VP_ROW_BYTES,d4
-	mulu.w	#12,d3
-	moveq	#16,d0			; a5: into the unrolled copy
+	mulu.w	#VP_NPLANES*2,d3
+	moveq	#16,d0			; a5: into the unrolled copy (VP_NPLANES + 4 bytes a row)
 	sub.w	d2,d0
-	mulu.w	#10,d0
+	mulu.w	#VP_NPLANES+4,d0
 	lea	.copy(pc),a5
 	add.w	d0,a5
 	move.w	bd_cols,d7
@@ -804,16 +798,16 @@ draw_base:
 	beq	.next
 	bmi	.mask
 	subq.w	#1,d0
-	mulu.w	#192,d0
+	mulu.w	#16*VP_NPLANES*2,d0
 	lea	(a3,d0.l),a0
 	add.w	d3,a0
 	move.l	a6,a1
 	jmp	(a5)
 .copy:	rept	16
+	rept	VP_NPLANES/2
 	move.l	(a0)+,(a1)+
-	move.l	(a0)+,(a1)+
-	move.l	(a0)+,(a1)+
-	lea	LINE_BYTES-12(a1),a1
+	endr
+	lea	LINE_BYTES-VP_NPLANES*2(a1),a1
 	endr
 .next:	lea	64(a2),a2
 	lea	16(a6),a6
@@ -841,14 +835,14 @@ draw_base:
 	move.w	d0,d1
 	swap	d0
 	move.w	d1,d0
-	rept	3
+	rept	VP_NPLANES/2
 	move.l	(a1),d3
 	and.l	d0,d3
 	or.l	(a0)+,d3
 	move.l	d3,(a1)+
 	endr
 	addq.l	#2,a0
-	lea	LINE_BYTES-12(a1),a1
+	lea	LINE_BYTES-VP_NPLANES*2(a1),a1
 	dbra	d2,.ml
 	bra.s	.mend
 .mskip:	lea	VP_ROW_BYTES(a0),a0

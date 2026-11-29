@@ -475,6 +475,9 @@ new_game:
 	else
 	bsr	restart_begin
 	endc
+	ifd	SCENETEST		; (test: the game over scene at once)
+	bsr	scene_start
+	endc
 	ifd	NAMETEST		; (test: the name entry at once, over stage 1)
 	moveq	#1,d0
 	bsr	name_begin
@@ -555,6 +558,9 @@ scene_letters:
 
 ; scene_end: back to the title (credits and high score kept)
 scene_end:
+	ifd	VP_GO_NPLANES		; (the scene in 6 planes: planes 4 and 5 of the screens
+	bsr	go_clear45		;  cleared, the game draws 4)
+	endc
 	bsr	stage_first		; (a new game: stage 1, the title shows its floor)
 	ifd	SKIP_TITLE
 	bra	new_game
@@ -569,10 +575,14 @@ draw_scene:
 	add.l	#VP_GO_BG,a0
 	move.l	a6,a1
 	move.w	#PLAY_H*20-1,d7
+	ifd	VP_GO_NPLANES		; (6 planes in the 4-plane mode)
 .g:	move.l	(a0)+,(a1)+
 	move.l	(a0)+,(a1)+
 	move.l	(a0)+,(a1)+
 	addq.l	#4,a1
+	else
+.g:	GROUP_CPY	a0,a1
+	endc
 	dbra	d7,.g
 	move.l	buffer,a5		; letters: their own tile bank
 	add.l	#VP_GO_BANK,a5
@@ -592,13 +602,39 @@ draw_scene:
 	move.l	buffer,a3
 	add.l	#VP_GO_LETTERS,a3
 	movem.l	a2/a4/d6,-(sp)
+	ifd	VP_GO_NPLANES
+	add.w	d2,d2			; (the letters' frames: tile lists, no compound)
+	add.w	(a3,d2.w),a3
+	move.l	a3,a4
+	bsr	draw_tiles6
+	else
 	bsr	draw_set
+	endc
 	movem.l	(sp)+,a2/a4/d6
 .nx:	lea	GO_LETTER_ENTRY(a4),a4
 	addq.l	#6,a2
 	dbra	d6,.l
 	movem.l	(sp)+,d0-d7/a0-a5
 	rts
+
+	ifd	VP_GO_NPLANES
+; go_clear45: planes 4 and 5 of the three screens cleared (after the game over scene in 6
+; planes: the game and the title draw 4).  Preserves all registers.
+go_clear45:
+	movem.l	d0-d2/a0-a1,-(sp)
+	lea	screen_front,a1
+	moveq	#2,d2
+.s:	move.l	(a1)+,a0
+	addq.l	#8,a0
+	move.w	#SCR_SIZE/16-1,d1
+	moveq	#0,d0
+.g:	move.l	d0,(a0)
+	lea	16(a0),a0
+	dbra	d1,.g
+	dbra	d2,.s
+	movem.l	(sp)+,d0-d2/a0-a1
+	rts
+	endc
 
 ; draw_continue: "CONTINUE? n" (big font) and "INSERT COIN" / "PUSH START"
 ; over the frozen game, screen a6

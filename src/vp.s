@@ -153,14 +153,31 @@ INVULN_ENTRY	equ	54		; after fly-in (orig 64 at 59Hz)
 SCORE_INC	equ	100		; basic enemy (orig 10 BCD; kept 100 for prototype)
 EXTRA_LIFE_1	equ	50000		; first extra life threshold (orig default)
 EXTRA_LIFE_N	equ	30000		; then every N (orig default)
-FLOOR_GROUP	equ	12		; ring group: planes 0-5 only (6 and 7 always 0)
+FLOOR_GROUP	equ	VP_NPLANES*2	; ring group: planes 0-5 only (6 and 7 always 0; 4 planes: 0-3)
 FLOOR_LINE	equ	52*FLOOR_GROUP	; ring line: 32 groups + 20 repeated (copies stay contiguous)
 FLOOR_SHIFT	equ	FLOOR_LINE*256	; one pre-shifted ring buffer (256 lines)
 FLOOR_TILE	equ	16*VP_NPLANES*2	; bytes per floor tile (planes only)
+	ifne	(VP_NPLANES-4)*(VP_NPLANES-6)
+	fail	"4 or 6 planes"
+	endc
+; GROUP_CLR reg, An: the planes of a 16-pixel group = reg (long), An to the next group
+GROUP_CLR	macro
+	rept	VP_NPLANES/2
+	move.l	\1,(\2)+
+	endr
+	addq.l	#16-2*VP_NPLANES,\2
+	endm
+; GROUP_CPY As, Ad: the planes of a group copied (As: VP_NPLANES words), Ad to the next group
+GROUP_CPY	macro
+	rept	VP_NPLANES/2
+	move.l	(\1)+,(\2)+
+	endr
+	addq.l	#16-2*VP_NPLANES,\2
+	endm
 FLOOR_BUDGET	equ	3		; floor cells built per tick while scrolling
 FLOOR_ABUDGET	equ	32		; animated cells built again per image
 SCROLL_START16	equ	160*16		; a6+$A12 at a stage start (x16): fixed floors
-FRONT_GROUP	equ	14		; front layer ring group: planes 0-5, mask
+FRONT_GROUP	equ	VP_NPLANES*2+2	; front layer ring group: planes 0-5, mask
 FRONT_LINE	equ	32*FRONT_GROUP	; (no repeated groups: draw_front wraps)
 FRONT_SHIFT	equ	FRONT_LINE*256
 FRONT_BUDGET	equ	3		; front cells built per tick
@@ -195,6 +212,9 @@ KEY_COIN	equ	$06		; key "5" (as MAME): a coin
 	include	"ranking.i"		; the ranking, the name entry
 	include	"intro.i"		; title screens, launch level
 	include	"sammy.i"		; the Sammy intro (attract)
+	ifd	VP_HUD_RASTER
+	include	"hudras.i"		; the HUD band's own palette (4 planes)
+	endc
 	include	"snd.i"			; sound: Z80 driver (snddrv.i), YM2610 on the DSP, requests
 
 ; pre_video (falcon.i, before any video change, in text mode): the data files are there,
@@ -415,6 +435,9 @@ main:
 	ifnd	NOSOUND
 	bsr	snd_init		; (the original's sound: DSP, driver; Falcon only)
 	endc
+	ifd	VP_HUD_RASTER
+	bsr	hr_init			; (the HUD band's palette: Timer B; its VBL routine first)
+	endc
 	bsr	rank_init		; (the ranking at power on: its first score)
 	ifnd	SKIP_TITLE
 	ifnd	LAUNCHTEST
@@ -592,6 +615,9 @@ main:
 	bne.s	.nomsg
 	move.w	#1,exit_wait
 .nomsg:
+	endc
+	ifd	VP_HUD_RASTER
+	bsr	hr_exit			; (the VBL routines given back in the reverse order)
 	endc
 	ifnd	NOSOUND
 	bsr	snd_exit
@@ -1177,6 +1203,52 @@ set_palette:
 	movem.l	(sp)+,d0/a0-a1
 	rts
 
+	ifd	VP_SECTIONS
+; sec_check: palettes per section of the stage (4 planes, tools-py/make_vp.py PAL_SECTIONS): the
+; section of the camera (the last whose floor x16 threshold, SH_SECTAB, is reached; the floor at half
+; speed: half the camera) has its palette copied into the game palette (VP_PAL), faded again at the
+; level applied when it is the one faded (pal_base).  Preserves all registers.
+sec_check:
+	movem.l	d0-d2/a0-a1,-(sp)
+	move.l	buffer,a0
+	move.l	SH_NSEC(a0),d1
+	subq.l	#2,d1
+	bmi.s	.x			; (one palette)
+	move.l	cam16,d0
+	tst.w	floor_half
+	beq.s	.f
+	asr.l	#1,d0
+.f:	move.l	SH_SECTAB(a0),a1
+	add.l	a0,a1
+	moveq	#0,d2
+.n:	addq.l	#8,a1
+	cmp.l	(a1),d0
+	blt.s	.got
+	addq.w	#1,d2
+	dbra	d1,.n
+.got:	cmp.w	sec_cur,d2
+	beq.s	.x
+	move.w	d2,sec_cur
+	move.l	SH_SECTAB(a0),a1
+	add.l	a0,a1
+	lsl.w	#3,d2
+	move.l	4(a1,d2.w),a1
+	add.l	a0,a1
+	add.l	#VP_PAL,a0
+	move.w	#256-1,d0
+.c:	move.l	(a1)+,(a0)+
+	dbra	d0,.c
+	sub.l	#1024,a0
+	cmp.l	pal_base,a0
+	bne.s	.x
+	move.w	fade_level,d0
+	bmi.s	.x
+	move.w	#-1,fade_level		; (made again)
+	bsr	fade_to
+.x:	movem.l	(sp)+,d0-d2/a0-a1
+	rts
+	endc
+
 ; --------------------------------------------------------------------------
 ; Rendering: a0 = screen.
 ; --------------------------------------------------------------------------
@@ -1211,7 +1283,11 @@ draw:
 	bsr	draw_launch
 	bsr	draw_hud
 	bra	.rdone
-.nolch:	tst.b	blackout		; black play area (death, restart)
+.nolch:
+	ifd	VP_SECTIONS		; (the floor section's palette)
+	bsr	sec_check
+	endc
+	tst.b	blackout		; black play area (death, restart)
 	beq.s	.noblk
 	bsr	draw_black
 	cmp.w	#GS_RESTART,game_state
@@ -1822,7 +1898,9 @@ perf_eol:	dc.b	13,10,0
 	ifne	VP_NPLANES&1
 	fail	"draw_tiles: planes handled two by two"
 	endc
-draw_tiles:
+; DRAW_TILES n: the body of draw_tiles for tiles of n planes (+ mask); the 4-plane mode has a
+; 6-plane copy for the game over scene (draw_tiles6)
+DRAW_TILES	macro
 .cmd:	move.w	(a4)+,d0
 	cmp.w	#$7FFF,d0
 	beq	.done
@@ -1843,7 +1921,7 @@ draw_tiles:
 
 	move.w	d2,d3
 	ext.l	d3
-	mulu.w	#VP_TILE_BYTES,d3
+	mulu.w	#16*(\1+1)*2,d3
 	lea	(a5,d3.l),a0
 
 	moveq	#16,d7
@@ -1853,7 +1931,7 @@ draw_tiles:
 	ble.s	.cmd
 	move.w	d1,d2
 	neg.w	d2
-	mulu.w	#VP_ROW_BYTES,d2
+	mulu.w	#(\1+1)*2,d2
 	add.l	d2,a0
 	moveq	#0,d1
 .yt:	move.w	d1,d2
@@ -1901,7 +1979,7 @@ draw_tiles:
 	swap	d6
 	move.w	d0,d6			; d6: M
 	move.l	a4,-(sp)		; (a4: end of the row's pairs)
-.srow:	move.w	VP_NPLANES*2(a0),d4	; mask -> d4 left, d5 right (inverted)
+.srow:	move.w	\1*2(a0),d4	; mask -> d4 left, d5 right (inverted)
 	beq.s	.sskip
 	move.w	d4,d0
 	swap	d4
@@ -1915,7 +1993,7 @@ draw_tiles:
 	eor.l	d6,d5
 	not.l	d5
 	move.l	a3,a1			; (small loop: it stays in the i-cache)
-	lea	VP_NPLANES*2(a3),a4
+	lea	\1*2(a3),a4
 .spr:	move.l	(a0)+,d0		; planes 2k, 2k+1
 	move.l	d0,d1
 	lsr.l	d3,d0
@@ -1941,7 +2019,7 @@ draw_tiles:
 	bne.s	.srow
 	move.l	(sp)+,a4
 	bra	.cmd
-.sskip:	lea	VP_ROW_BYTES(a0),a0
+.sskip:	lea	(\1+1)*2(a0),a0
 	lea	LINE_BYTES(a3),a3
 	subq.l	#1,a2
 	tst.l	a2
@@ -1953,12 +2031,12 @@ draw_tiles:
 	tst.w	d3
 	beq.s	.align
 	subq.w	#1,d7
-.nrs:	move.w	VP_NPLANES*2(a0),d4
+.nrs:	move.w	\1*2(a0),d4
 	beq.s	.nrsk
 	lsr.w	d3,d4
 	not.w	d4
 	move.l	a3,a1
-	moveq	#VP_NPLANES-1,d6
+	moveq	#\1-1,d6
 .nrp:	move.w	(a0)+,d0
 	lsr.w	d3,d0
 	move.w	(a1),d2
@@ -1970,17 +2048,17 @@ draw_tiles:
 	lea	LINE_BYTES(a3),a3
 	dbra	d7,.nrs
 	bra	.cmd
-.nrsk:	lea	VP_ROW_BYTES(a0),a0
+.nrsk:	lea	(\1+1)*2(a0),a0
 	lea	LINE_BYTES(a3),a3
 	dbra	d7,.nrs
 	bra	.cmd
 
 .align:	; --- Aligned: one group, two planes per long; opaque rows written ---
 	subq.w	#1,d7
-.arow:	move.w	VP_NPLANES*2(a0),d4
+.arow:	move.w	\1*2(a0),d4
 	beq.s	.ask
 	move.l	a3,a1
-	moveq	#VP_NPLANES/2-1,d6
+	moveq	#\1/2-1,d6
 	not.w	d4
 	beq.s	.aop
 	move.w	d4,d0
@@ -2002,7 +2080,7 @@ draw_tiles:
 	lea	LINE_BYTES(a3),a3
 	dbra	d7,.arow
 	bra	.cmd
-.ask:	lea	VP_ROW_BYTES(a0),a0
+.ask:	lea	(\1+1)*2(a0),a0
 	lea	LINE_BYTES(a3),a3
 	dbra	d7,.arow
 	bra	.cmd
@@ -2014,12 +2092,12 @@ draw_tiles:
 	mulu.w	#LINE_BYTES,d2
 	lea	(a6,d2.l),a3	; screen at (0, y)
 	subq.w	#1,d7
-.lrow:	move.w	VP_NPLANES*2(a0),d4
+.lrow:	move.w	\1*2(a0),d4
 	lsl.w	d3,d4		; shift mask left: clipped bits become 0
 	beq.s	.lsk
 	not.w	d4
 	move.l	a3,a1
-	moveq	#VP_NPLANES-1,d6
+	moveq	#\1-1,d6
 .lp:	move.w	(a0)+,d0
 	lsl.w	d3,d0
 	move.w	(a1),d2
@@ -2031,12 +2109,20 @@ draw_tiles:
 	lea	LINE_BYTES(a3),a3
 	dbra	d7,.lrow
 	bra	.cmd
-.lsk:	lea	VP_ROW_BYTES(a0),a0
+.lsk:	lea	(\1+1)*2(a0),a0
 	lea	LINE_BYTES(a3),a3
 	dbra	d7,.lrow
 	bra	.cmd
 
 .done:	rts
+	endm
+
+draw_tiles:
+	DRAW_TILES	VP_NPLANES
+	ifd	VP_GO_NPLANES
+draw_tiles6:
+	DRAW_TILES	VP_GO_NPLANES
+	endc
 
 ; draw_black: play area in black (planes 0-5), screen a6
 draw_black:
@@ -2044,10 +2130,7 @@ draw_black:
 	move.l	a6,a0
 	moveq	#0,d1
 	move.w	#PLAY_H*20-1,d0
-.g:	move.l	d1,(a0)+
-	move.l	d1,(a0)+
-	move.l	d1,(a0)+
-	addq.l	#4,a0
+.g:	GROUP_CLR	d1,a0
 	dbra	d0,.g
 	movem.l	(sp)+,d0-d1/a0
 	rts
@@ -2200,15 +2283,12 @@ hud_glyph:
 	add.l	d1,a0
 	moveq	#7,d1
 .r:
-	ifne	VP_NPLANES-6
-	fail	"hud_glyph: 6 planes"
-	endc
 	move.b	(a0)+,(a1)
-	move.b	(a0)+,2(a1)
-	move.b	(a0)+,4(a1)
-	move.b	(a0)+,6(a1)
-	move.b	(a0)+,8(a1)
-	move.b	(a0)+,10(a1)
+FO	set	2
+	rept	VP_NPLANES-1
+	move.b	(a0)+,FO(a1)
+FO	set	FO+2
+	endr
 	lea	LINE_BYTES(a1),a1
 	dbra	d1,.r
 	movem.l	(sp)+,d0-d1
@@ -2503,6 +2583,9 @@ stage_load:
 	move.l	SH_SHOTS(a1),d0
 	add.l	d3,d0
 	move.l	d0,shot_tab
+	ifd	VP_SECTIONS
+	clr.w	sec_cur			; (VP_PAL: section 0's palette)
+	endc
 	moveq	#0,d0			; (N clear)
 .x:	movem.l	(sp)+,d0-d3/a0-a3
 	rts
@@ -2798,7 +2881,7 @@ draw_front:
 	bpl.s	.gin
 	lea	-32*FRONT_GROUP(a0),a0
 	moveq	#127,d3
-.gin:	move.w	12(a0),d0		; mask
+.gin:	move.w	VP_NPLANES*2(a0),d0	; mask
 	beq.s	.skip
 	cmp.w	#-1,d0
 	beq.s	.copy
@@ -2807,30 +2890,21 @@ draw_front:
 	and.w	d0,d1
 	or.w	(a0),d1
 	move.w	d1,(a1)
-	move.w	2(a1),d1
+FO	set	2
+	rept	VP_NPLANES-1
+	move.w	FO(a1),d1
 	and.w	d0,d1
-	or.w	2(a0),d1
-	move.w	d1,2(a1)
-	move.w	4(a1),d1
-	and.w	d0,d1
-	or.w	4(a0),d1
-	move.w	d1,4(a1)
-	move.w	6(a1),d1
-	and.w	d0,d1
-	or.w	6(a0),d1
-	move.w	d1,6(a1)
-	move.w	8(a1),d1
-	and.w	d0,d1
-	or.w	8(a0),d1
-	move.w	d1,8(a1)
-	move.w	10(a1),d1
-	and.w	d0,d1
-	or.w	10(a0),d1
-	move.w	d1,10(a1)
+	or.w	FO(a0),d1
+	move.w	d1,FO(a1)
+FO	set	FO+2
+	endr
 	bra.s	.skip
 .copy:	move.l	(a0),(a1)
-	move.l	4(a0),4(a1)
-	move.l	8(a0),8(a1)
+FO	set	4
+	rept	VP_NPLANES/2-1
+	move.l	FO(a0),FO(a1)
+FO	set	FO+4
+	endr
 .skip:	lea	FRONT_GROUP(a0),a0
 	lea	16(a1),a1
 	dbra	d5,.grp
@@ -3362,88 +3436,31 @@ floor_cell1:
 	cmp.w	#20,d6
 	bhs	.sgl
 .rrow:
+FO	set	0
+	rept	VP_NPLANES
 	move.w	(a1)+,d0
 	swap	d0
 	move.w	(a2)+,d0
 	lsl.l	d7,d0
 	swap	d0
-	move.w	d0,0(a0)
-	move.w	d0,32*FLOOR_GROUP+0(a0)
-	move.w	(a1)+,d0
-	swap	d0
-	move.w	(a2)+,d0
-	lsl.l	d7,d0
-	swap	d0
-	move.w	d0,2(a0)
-	move.w	d0,32*FLOOR_GROUP+2(a0)
-	move.w	(a1)+,d0
-	swap	d0
-	move.w	(a2)+,d0
-	lsl.l	d7,d0
-	swap	d0
-	move.w	d0,4(a0)
-	move.w	d0,32*FLOOR_GROUP+4(a0)
-	move.w	(a1)+,d0
-	swap	d0
-	move.w	(a2)+,d0
-	lsl.l	d7,d0
-	swap	d0
-	move.w	d0,6(a0)
-	move.w	d0,32*FLOOR_GROUP+6(a0)
-	move.w	(a1)+,d0
-	swap	d0
-	move.w	(a2)+,d0
-	lsl.l	d7,d0
-	swap	d0
-	move.w	d0,8(a0)
-	move.w	d0,32*FLOOR_GROUP+8(a0)
-	move.w	(a1)+,d0
-	swap	d0
-	move.w	(a2)+,d0
-	lsl.l	d7,d0
-	swap	d0
-	move.w	d0,10(a0)
-	move.w	d0,32*FLOOR_GROUP+10(a0)
+	move.w	d0,FO(a0)
+	move.w	d0,32*FLOOR_GROUP+FO(a0)
+FO	set	FO+2
+	endr
 	add.l	a3,a0
 	dbra	d3,.rrow
 	bra	.done
 .sgl:
+FO	set	0
+	rept	VP_NPLANES
 	move.w	(a1)+,d0
 	swap	d0
 	move.w	(a2)+,d0
 	lsl.l	d7,d0
 	swap	d0
-	move.w	d0,0(a0)
-	move.w	(a1)+,d0
-	swap	d0
-	move.w	(a2)+,d0
-	lsl.l	d7,d0
-	swap	d0
-	move.w	d0,2(a0)
-	move.w	(a1)+,d0
-	swap	d0
-	move.w	(a2)+,d0
-	lsl.l	d7,d0
-	swap	d0
-	move.w	d0,4(a0)
-	move.w	(a1)+,d0
-	swap	d0
-	move.w	(a2)+,d0
-	lsl.l	d7,d0
-	swap	d0
-	move.w	d0,6(a0)
-	move.w	(a1)+,d0
-	swap	d0
-	move.w	(a2)+,d0
-	lsl.l	d7,d0
-	swap	d0
-	move.w	d0,8(a0)
-	move.w	(a1)+,d0
-	swap	d0
-	move.w	(a2)+,d0
-	lsl.l	d7,d0
-	swap	d0
-	move.w	d0,10(a0)
+	move.w	d0,FO(a0)
+FO	set	FO+2
+	endr
 	add.l	a3,a0
 	dbra	d3,.sgl
 .done:
@@ -3653,6 +3670,7 @@ draw_floor:
 	and.w	#255,d0			; of the screens stay 0)
 	mulu.w	#FLOOR_LINE,d0
 	lea	(a2,d0.l),a0
+	ifeq	VP_NPLANES-6
 	rept	6
 	movem.l	(a0)+,d0-d5/a3-a5
 	movem.l	d0-d2,(a1)
@@ -3664,6 +3682,16 @@ draw_floor:
 	movem.l	d0-d2,(a1)
 	movem.l	d3-d5,16(a1)
 	lea	32(a1),a1
+	else				; (4 planes: 4 groups of 8 bytes a movem)
+	rept	5
+	movem.l	(a0)+,d0-d5/a3-a4
+	movem.l	d0-d1,(a1)
+	movem.l	d2-d3,16(a1)
+	movem.l	d4-d5,32(a1)
+	movem.l	a3-a4,48(a1)
+	lea	64(a1),a1
+	endr
+	endc
 	addq.w	#1,d6
 	dbra	d7,.line
 	movem.l	(sp)+,d0-d7/a0-a6
@@ -5261,6 +5289,9 @@ mus_keep:	ds.b	1		; the launch's music goes on into stage 1 ($25 bit 7)
 	even
 rs_point:	ds.w	1		; restart point (restart_table)
 fade_level:	ds.w	1		; palette level applied (0..16)
+	ifd	VP_SECTIONS
+sec_cur:	ds.w	1		; the palette's section (sec_check)
+	endc
 gf_fade:	ds.w	1		; frames of the scene fade in
 	ifd	OPT_HIT
 hu_vmin:	ds.w	1		; hit_union: the colliders' box

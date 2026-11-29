@@ -6,10 +6,15 @@
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="${1:-$ROOT/kit-test}"
 GAME="${GAME:-VP}"; MAIN_SRC="${MAIN_SRC:-vp.s}"   # (was the template's DEMO: the kit of 2026-11-28 lacked VP.PRG)
-VASM="$ROOT/tools/bin/vasmm68k_mot -m68030 -Ftos -nosym -quiet -I $ROOT/src -I $ROOT/build/data"
+# P4=1: the 4-plane mode (`make p4`): its program as VP.PRG, its data (emu/hd4/DATA), its variants
+if [ -n "$P4" ]; then DATAI="-I $ROOT/build/data4 -I $ROOT/build/data"; HDD="$ROOT/emu/hd4"
+else DATAI="-I $ROOT/build/data"; HDD="$ROOT/emu/hd"; fi
+VASM="$ROOT/tools/bin/vasmm68k_mot -m68030 -Ftos -nosym -quiet -I $ROOT/src $DATAI"
 make -C "$ROOT" -s || exit 1
+[ -n "$P4" ] && { make -C "$ROOT" -s p4 || exit 1; }
 rm -rf "$OUT"; mkdir -p "$OUT"
-cp "$ROOT/build/$GAME.PRG" "$ROOT/build/tests/BANCMEM.PRG" "$ROOT/build/tests/RASTEST.PRG" "$ROOT/build/tests/BLITBNCH.PRG" "$ROOT/build/tests/RUNALL.PRG" "$OUT/"
+cp "$ROOT/build/tests/BANCMEM.PRG" "$ROOT/build/tests/RASTEST.PRG" "$ROOT/build/tests/BLITBNCH.PRG" "$ROOT/build/tests/RUNALL.PRG" "$OUT/"
+if [ -n "$P4" ]; then cp "$ROOT/build/VP4.PRG" "$OUT/VP.PRG"; else cp "$ROOT/build/$GAME.PRG" "$OUT/"; fi
 # name: options (variants of the main program for the real machine, e.g. a measuring bar)
 VARIANTS=(
   "VPP20:-DSTICKTEST=1 -DINVULN=1 -DPERF=2000"			# scripted game, 10 s measured from tick 2000
@@ -24,11 +29,12 @@ VARIANTS=(
   "VPD36:-DSTICKTEST=1 -DINVULN=1 -DFREEZE=3600 -DDRAWBENCH=1"
   "SMB:-DSMFREEZE=420 -DSMBENCH=1"				# a busy image of the Sammy intro
 )
+[ -n "$P4" ] && VARIANTS+=("VPGO:-DSCENETEST=1")		# (4 planes: the game over scene in 6 at once)
 for v in "${VARIANTS[@]}"; do
   # shellcheck disable=SC2086
   $VASM ${v#*:} -o "$OUT/${v%%:*}.PRG" "$ROOT/src/$MAIN_SRC" || exit 1
 done
-cp -r "$ROOT"/emu/hd/DATA "$OUT/" 2>/dev/null
+cp -r "$HDD"/DATA "$OUT/" 2>/dev/null
 sed 's/$/\r/' "$ROOT/docs/hardware-tests.md" > "$OUT/TESTS.TXT"
 [ -f "$ROOT/readme.txt" ] && sed 's/$/\r/' "$ROOT/readme.txt" > "$OUT/README.TXT"
 ( cd "$OUT" && md5 -r *.PRG > VERSION.TXT; git -C "$ROOT" describe --tags --always --dirty >> VERSION.TXT )
