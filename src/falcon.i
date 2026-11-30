@@ -104,6 +104,15 @@ start:
 	addq.l	#4,sp
 	move.w	d0,old_mode
 	bsr	save_videl		; Videl timing registers (SVGA: Screenblaster/Blowup)
+	lea	$ffff9800.w,a0		; the desktop's palettes (Videl, ST), before any video change:
+	lea	desk_pal,a1		;  given back last at the exit (desk_pal_restore)
+	move.w	#255,d0
+.dsk1:	move.l	(a0)+,(a1)+
+	dbra	d0,.dsk1
+	lea	$ffff8240.w,a0
+	moveq	#15,d0
+.dsk2:	move.w	(a0)+,(a1)+
+	dbra	d0,.dsk2
 	move.w	#89,-(sp)		; mon_type: 2 = VGA
 	trap	#14
 	addq.l	#2,sp
@@ -175,6 +184,7 @@ start:
 	tst.w	machine_tt
 	bne.s	.tt_pr
 	bsr	restore_videl		; Falcon: Videl timing (SVGA modes)
+	bsr	desk_pal_restore	; the desktop's colours once its mode is back
 	bra.s	.pr
 .tt_pr:	bsr	tt_palette_restore
 .pr:
@@ -646,6 +656,21 @@ restore_videl:
 	move.w	(a1)+,$c0(a0)		; VCLK
 	rts
 
+; The desktop's palettes saved at startup (Falcon), written back last at the exit, once its mode
+; is back (a palette saved by the game in its own mode is not the desktop's: in true colour,
+; colour 0 is the border). Changes d0, a0-a1.
+desk_pal_restore:
+	lea	desk_pal,a0
+	lea	$ffff9800.w,a1
+	move.w	#255,d0
+.c:	move.l	(a0)+,(a1)+
+	dbra	d0,.c
+	lea	$ffff8240.w,a1
+	moveq	#15,d0
+.c2:	move.w	(a0)+,(a1)+
+	dbra	d0,.c2
+	rts
+
 ; Exit cleanup: the crossbar (sound matrix, clocks, DMA modes) saved at start-up, given back at exit
 save_crossbar:
 	lea	old_crossbar,a0
@@ -786,6 +811,7 @@ vsync_tick:	ds.l	1		; (vsync in VGA) clock50 at the previous return
 vga_margin:	ds.l	1		; bytes shown before the screen (VGA: centred picture), else 0
 old_mode:	ds.w	1
 videl_saved:	ds.w	VIDEL_REGS	; Videl timing registers saved at startup (save_videl)
+desk_pal:	ds.l	256+8		; (Falcon) the desktop's Videl palette, then its ST palette
 videl_mode:	ds.w	1		; mode of the program (VSETMODE_MODE adapted to the monitor)
 vga_monitor:	ds.w	1		; 1: VGA monitor (mon_type = 2)
 vbl_measured:	ds.l	1		; Timer C (200 Hz) during 25 VBLs at startup (measure_vbl; 0 in VGA)
