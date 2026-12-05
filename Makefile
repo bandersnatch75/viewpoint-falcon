@@ -106,6 +106,6 @@ p4: build/VP4.PRG
 build/data4/vp.i: tools-py/make_vp.py tools-py/lzb.py tools-py/vp_waves.py tools-py/vp_paths.py tools-py/vp_camera.py build/lzb build/data/vp.i
 	@mkdir -p build/data4 emu/hd/DATA/P4
 	VP_DATA_DIR=build/data4 VP_HD_DIR=emu/hd/DATA/P4 VP_HUD_RESERVED=0 $(PY) tools-py/make_vp.py --render --planes=4
-build/VP4.PRG: $(VP_DEPS) src/hudras.i build/data4/vp.i
+build/VP4.PRG: $(VP_DEPS) build/data4/vp.i
 	$(VASM) -m68030 -Ftos -nosym -quiet -I src -I build/data4 -I build/data -o $@ src/vp.s
 	cp $@ emu/hd/

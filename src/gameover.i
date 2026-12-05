@@ -243,7 +243,17 @@ fade_to:
 	move.l	pal_base,a0
 	lea	pal_work,a1
 	move.w	#256-1,d2
-.p:	move.l	(a0)+,d1		; RRGG00BB
+	bsr.s	.f
+	ifd	VP_HUD_RASTER		; (4 planes: the HUD band's entries, hud_pal, faded too)
+	lea	hud_pal,a0
+	lea	pal_work+HR_BASE*4,a1
+	moveq	#16-1,d2
+	bsr.s	.f
+	endc
+	st	pal_new
+	movem.l	(sp)+,d0-d4/a0-a1
+.same:	rts
+.f:	move.l	(a0)+,d1		; RRGG00BB
 	moveq	#4-1,d3
 .b:	rol.l	#8,d1			; each byte in turn in the low byte
 	moveq	#0,d4
@@ -254,10 +264,8 @@ fade_to:
 	move.b	d4,d1
 	dbra	d3,.b			; (4 x 8 bits: back in place)
 	move.l	d1,(a1)+
-	dbra	d2,.p
-	st	pal_new
-	movem.l	(sp)+,d0-d4/a0-a1
-.same:	rts
+	dbra	d2,.f
+	rts
 
 ; pal_queue: after show_screen: a palette made since the last picture goes with
 ; this one (pal_vbl: at the VBL after the screen change, the one where it

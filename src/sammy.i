@@ -910,7 +910,11 @@ sm_draw:
 .b:	move.l	d1,(a1)+
 	move.l	d1,(a1)+
 	move.l	d1,(a1)+
+	ifd	VP_HUD_RASTER		; (4 planes: plane 6 too, the game's band set it)
+	move.l	d1,(a1)+
+	else
 	addq.l	#4,a1
+	endc
 	dbra	d7,.b
 	move.l	hud_glyph_tab,-(sp)	; (the title's glyphs)
 	move.l	buffer,a0

@@ -444,7 +444,14 @@ draw_title:
 	dbra	d7,.g
 	moveq	#0,d1			; band black
 	move.w	#(SCR_H-PLAY_H)*20-1,d7
+	ifd	VP_HUD_RASTER		; (4 planes: plane 6 too, the game's band set it)
+.b:	move.l	d1,(a1)+
+	move.l	d1,(a1)+
+	move.l	d1,(a1)+
+	move.l	d1,(a1)+
+	else
 .b:	GROUP_CLR	d1,a1
+	endc
 	dbra	d7,.b
 	move.l	buffer,a5		; the ship
 	add.l	#VP_TI_BANK,a5

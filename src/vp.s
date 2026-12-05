@@ -226,9 +226,6 @@ KEY_COIN	equ	$06		; key "5" (as MAME): a coin
 	include	"ranking.i"		; the ranking, the name entry
 	include	"intro.i"		; title screens, launch level
 	include	"sammy.i"		; the Sammy intro (attract)
-	ifd	VP_HUD_RASTER
-	include	"hudras.i"		; the HUD band's own palette (4 planes)
-	endc
 	include	"snd.i"			; sound: Z80 driver (snddrv.i), YM2610 on the DSP, requests
 
 ; pre_video (falcon.i, before any video change, in text mode): the data files are there,
@@ -455,9 +452,6 @@ main:
 	ifnd	NOSOUND
 	bsr	snd_init		; (the original's sound: DSP, driver; Falcon only)
 	endc
-	ifd	VP_HUD_RASTER
-	bsr	hr_init			; (the HUD band's palette: Timer B; its VBL routine first)
-	endc
 	bsr	rank_init		; (the ranking at power on: its first score)
 	ifnd	SKIP_TITLE
 	ifnd	LAUNCHTEST
@@ -635,9 +629,6 @@ main:
 	bne.s	.nomsg
 	move.w	#1,exit_wait
 .nomsg:
-	endc
-	ifd	VP_HUD_RASTER
-	bsr	hr_exit			; (the VBL routines given back in the reverse order)
 	endc
 	ifnd	NOSOUND
 	bsr	snd_exit
@@ -1258,6 +1249,14 @@ set_palette:
 	move.w	#255,d0
 .cp:	move.l	(a0)+,(a1)+
 	dbra	d0,.cp
+	ifd	VP_HUD_RASTER		; (the HUD band's entries)
+	lea	hud_pal,a0
+	move.l	palette_addr,a1
+	lea	HR_BASE*4(a1),a1
+	moveq	#15,d0
+.hp:	move.l	(a0)+,(a1)+
+	dbra	d0,.hp
+	endc
 	movem.l	(sp)+,d0/a0-a1
 	rts
 
@@ -5399,11 +5398,15 @@ db_sets:	dc.w	$4E
 		dc.l	VP_EXPL4D
 		dc.w	-1
 	endc
-; the HUD band's background, one group of planes. 4 planes (VP_HUD_RASTER): entry 0 of hud_pal,
-; black (VP_HUD_BG set a plane above the glyphs' 4: their pixels 16 + n, outside the band's
-; palette: labels dark on the real Falcon, 2026-12-05)
+; the HUD band's background, one group of planes. 4 planes (VP_HUD_RASTER): entry HR_BASE (plane 6
+; set), the glyphs' 4 planes over it: the band in entries HR_BASE + 0..15, hud_pal (fade_to,
+; set_palette); no other screen of the 4-plane game uses them (the game over scene and the Sammy
+; intro: 0-63).  No palette written during the frame (2026-12-05: the Timer B raster, right,
+; made noise on the band's first and last lines on the real Falcon: the Videl's palette written
+; while it shows).
 	ifd	VP_HUD_RASTER
-hud_bg_group:	dcb.w	8,0
+HR_BASE		equ	64
+hud_bg_group:	dc.w	0,0,0,0,0,0,-1,0
 	else
 hud_bg_group:	dc.w	-(VP_HUD_BG&1),-((VP_HUD_BG>>1)&1),-((VP_HUD_BG>>2)&1)
 		dc.w	-((VP_HUD_BG>>3)&1),-((VP_HUD_BG>>4)&1),-((VP_HUD_BG>>5)&1)

@@ -607,3 +607,15 @@ repeated in `CLAUDE.md` (Architecture decisions).
   palettes): plane 4 set under glyphs drawn in 4 planes, their pixels 16 + n, outside the 16 entries of
   hud_pal (17, the HUD's white, by chance white). Now the background is entry 0 of hud_pal (black).
   Check under Hatari: hud_pal written to the whole frame (a test build) shows the band in its colours.
+- Then (real Falcon, 0.9.2): the colours right, but noise on the band's first and last lines: the
+  Videl's palette written while it shows. Our handler's fault, not a limit of the Falcon: after the
+  end of the line it read 16 longs from memory and wrote them one by one, too long for the line's
+  blanking (Tempest 2000's rasters, clean in RGB on the real Falcon: at most 8 entries a line, read
+  into registers before the wait, written by movem; VGA, 32 us a line, a far shorter blanking: its
+  rasters still show dashes there); and the play area's palette went back at once after the band's
+  last line, on a line still shown (it belonged in the VBL). Not needed here anyway, so no raster
+  any more: the screen is in 8 bits, 256 entries, the 4-plane game uses 0-15 (the game over scene
+  and the Sammy intro up to 63), so the band has entries of its own, 64-79 (HR_BASE): its background
+  sets plane 6, the glyphs' 4 planes over it; `fade_to` adds hud_pal (faded) at 64, `set_palette`
+  too; the title and Sammy bands clear plane 6. `src/hudras.i` (Timer B) removed. No palette is
+  written during the frame, and Hatari shows the band in its colours too.

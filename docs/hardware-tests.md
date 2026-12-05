@@ -163,16 +163,14 @@ Falcon's): to test on an accelerated Falcon (CT60) first; D2 says what they cost
 ## Q. The 4-plane mode (kit folder `VIEWPT4`, `make p4`, `P4=1 scripts/kit-test.sh`)
 
 The same game in 4 planes: 15 colours per stage (3 fixed for the ship and the shots, CIELAB + OKLab:
-docs/decisions.md), the HUD band in a palette of its own switched at its first line by Timer B
-(`src/hudras.i`, Tempest 2000's way: the line's end awaited, the write in the border). The Sammy
+docs/decisions.md), the HUD band in palette entries of its own (64-79, plane 6 set under it; until 2026-12-05 a Timer B
+raster at its first line). The Sammy
 intro and the game over scene as in the 6-plane version (6 planes, their colours; planes 4 and 5
-cleared after them). Its own data (`DATA\` of the folder): run it from `VIEWPT4`. Hatari draws a
-frame with one palette: there the HUD shows in the play area's colours; on the real Falcon it must
-show its own.
+cleared after them). Its own data (`DATA\` of the folder): run it from `VIEWPT4`. Hatari shows the band in its colours too.
 
 | No. | Test | Expected | Result |
 |---|---|---|---|
-| Q1 | `VP.PRG` of VIEWPT4: title, a game, the launch, stage 1 | the game as in 6 planes but fewer colours (stage 1: blue stripes, green stripes, the ship blue and white); the HUD's texts in their colours (1UP yellow, HIGH SCORE red, digits white, INSERT COIN cyan), no streak at the left of line 184, no flicker of the HUD's colours | KO (2026-12-05, video): the game right, but the HUD's labels dark grey, the digits white (as under Hatari). Not the raster: the band's background (VP_HUD_BG = 16) set plane 4 under the glyphs' 4 planes, their pixels 16 + n, outside hud_pal (only the white, 17, in colour). Now background 0 (`hud_bg_group`); Hatari with hud_pal on the whole frame: 1UP yellow, HIGH SCORE red, INSERT COIN cyan. To redo |
+| Q1 | `VP.PRG` of VIEWPT4: title, a game, the launch, stage 1 | the game as in 6 planes but fewer colours (stage 1: blue stripes, green stripes, the ship blue and white); the HUD's texts in their colours (1UP yellow, HIGH SCORE red, digits white, INSERT COIN cyan), no streak at the left of line 184, no flicker of the HUD's colours | KO (2026-12-05, video): the game right, but the HUD's labels dark grey, the digits white (as under Hatari). Not the raster: the band's background (VP_HUD_BG = 16) set plane 4 under the glyphs' 4 planes, their pixels 16 + n, outside hud_pal (only the white, 17, in colour). Now background 0 (`hud_bg_group`). OK (2026-12-05, 0.9.2, video): the colours right, but noise on the band's first and last lines (palette written while shown). Now no raster: the band in entries 64-79 of its own (docs/decisions.md 2026-12-05); Hatari shows it right too. To redo |
 | Q2 | `RUNALL.PRG` of VIEWPT4 (RESULTS.TXT, PROF.DAT) | Hatari: VPP35 26.8 images/s, logic 8.5 ms/tick, draw 21.3 ms/image (6 planes: 18.5, 9.2, 29.0); VPP35NS 32.5 images/s; VPD36 19.7 ms (26.7); SMB as in 6 planes (the same drawing) | - |
 | Q3 | VGA | the HUD band's colours from its first line (counts doubled, the window lower) | - |
 | Q4 | `VP.PRG`: the Sammy intro at the start | as E7 in 6 planes (its 45 colours, the logo smooth); then the title clean (no stray colours where the logo was); the band (CREDIT 00) in the title's colours | - |
