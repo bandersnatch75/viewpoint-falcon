@@ -212,7 +212,8 @@ game_flow:
 .out:	movem.l	(sp)+,d0-d7/a0-a3
 	rts
 
-; expl_tick: the explosion timers, one tick (frozen game).  Uses d1/a0.
+; expl_tick: the explosion timers, one tick (frozen game; the debris: their
+; animations, the floor still).  Uses d1/a0.
 expl_tick:
 	lea	expl_data,a0
 	moveq	#EXPL_MAX-1,d1
@@ -221,6 +222,12 @@ expl_tick:
 	subq.w	#1,4(a0)
 .n:	addq.l	#EXPL_ENTRY,a0
 	dbra	d1,.x
+	ifd	VP_DEBRIS
+	move.l	d0,-(sp)
+	moveq	#0,d0
+	bsr	debris_frame
+	move.l	(sp)+,d0
+	endc
 	rts
 
 ; fade_to: palette pal_base at level d0.w (0 black .. 16), for the next picture

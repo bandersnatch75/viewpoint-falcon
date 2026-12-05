@@ -891,8 +891,30 @@ The frame field of objects (+$3, and the low byte of "tile code" words such as
 
 Small air enemies explode with graphic `$4E` (12 frames: fireball, ring, sparks),
 about 2 frames each at 59 Hz (matched on MAME snapshots of a saucer kill). The
-explosion is not an object of the $80 pool (the dead slot is just freed); where it
-lives is **to be found**. Graphic `$21` holds big explosions of several sizes.
+explosion is not an object of the $80 pool (the dead slot is just freed): the kill
+(`$CDC6` -> `$E860`, also path opcode $35) starts the debris of the graphic.
+
+- Debris table `$20008.l` (`$3E73A`), one relative word per gid (signed index, 0 none)
+  to `kind.w`: 1 (`$E8BA`) one explosion: `sound.w, rel.w (-> its animation), dv.w,
+  du.w`; 2 (`$E890`) a sequence: such entries, each followed by `delay.w` (0: the next
+  one at once, $FFFF: the end).
+- Explosion objects: a pool of 32 x $2A at a6+$54FE (free list a6+$1CF6, `$E938`),
+  updated by `$E976`. State 4 (`$E99E`): v/u += a6+$A0A/$A0C (they move with the floor,
+  even those of flying enemies), the `$5AC0` animation (timer +$20 = 1 at the spawn, so
+  the first frame at the next update; `$F000` frees it); graphic = high byte of its
+  first frame word, palette `$1FA6`. State 8 (`$E9E0`): the sequence, at a fixed v/u
+  (not moved), +$1B frames to the next entry.
+- Graphics used: `$4E` (saucers), `$37` (discs, the debris of small ground objects),
+  `$21` (big explosions, frames 1-46), `$4D` (frames 7-13). Sequences: gid $01 (ship),
+  $0E (cog ring), $1C (tower), $3C (hangar), ... share one of 5 explosions; $0F and $31
+  about 45 explosions over 60 frames (bosses); $22/$25 ten in a row.
+- Death path (path opcode $30, `$F6DC`: a long to +$4E): at the kill (`$CE74`) the
+  object takes it as its path instead of being removed: score, +$57 |= $20 (no more
+  hits, `$CDEA`), +$1 |= 2; the path makes the debris (op $35) and usually removes the
+  object (op $31: counted then, `$CF62`). Examples: the dome turret ($24: debris, record
+  of type $3F = its crater, removal); the hangar ($2C/$2D: debris, animation 1 = the
+  ruin, held); the saucer ($0A: a formation flag counted, the last one spawns an item,
+  type $01); the crab ($41) leaves $42; the boss parts (types $06, $0E, $5B...).
 
 ### Object graphics
 

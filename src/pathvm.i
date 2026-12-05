@@ -70,10 +70,12 @@ E_ANIMW		equ	124		; animation frame word kept (+$26: behaviours 3, 8, 9)
 E_TGTV		equ	126		; motion 7: the target v, u (+$32, +$34)
 E_TGTU		equ	128
 E_SERIAL	equ	130		; spawn serial (+$74, a6+$5AAC): attached shots
-ENEMY_ENTRY	equ	132
+E_DEATH		equ	132		; .l death path (+$4E, op $30: run at the kill, $CE74)
+ENEMY_ENTRY	equ	136
 
 VM_DIFFICULTY	equ	1		; a6+$A during stage 1 (measured in MAME)
 
+VF_DYING	equ	0		; E_VFLAGS: on its death path, no more hits (+$57 bit 5)
 VF_DIR		equ	1		; E_VFLAGS: directional frame (E_DIR) shown
 VF_CHILD	equ	2		; part of a composite (placed by its first part)
 VF_KILL		equ	3		; removed at its next hit test (op $31: +$57 bit 6)
@@ -706,7 +708,16 @@ vm_tick:
 	bne	.next
 	addq.l	#2,a1
 	bra	.next
-.op30:	addq.l	#6,a1			; event script pointer (ignored)
+.op30:	move.b	2(a1),d0		; death path ($F6DC: +$4E), run at the kill
+	lsl.w	#8,d0			;  ($CE74, destroy_part)
+	move.b	3(a1),d0
+	swap	d0
+	move.b	4(a1),d0
+	lsl.w	#8,d0
+	move.b	5(a1),d0
+	add.l	vm_rombias,d0
+	move.l	d0,E_DEATH(a0)
+	addq.l	#6,a1
 	bra	.next
 .op31:	addq.l	#2,a1			; remove ($F6E8: +$57 bit 6, the next hit
 	move.l	a1,E_PC(a0)		;  test, $CECE, removes the object), yield

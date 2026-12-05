@@ -1,9 +1,11 @@
 /* test_main.c - the converter on the Mac, against the files of make_vp.py (scripts/conv_test.sh):
- * test_main ROM_FOLDER OUT_FOLDER: the raw contents, uncompressed. */
+ * test_main ROM_FOLDER OUT_FOLDER: the raw contents, uncompressed (the 4-plane files in OUT_FOLDER/P4). */
 #include <stdio.h>
 #include <stdlib.h>
 #include "conv.h"
 static const char *out;
+static int sub;
+void p_folder(int p4) { sub = p4; }
 static unsigned total;
 void *p_alloc(u32 n) { total += n; return malloc(n); }
 void p_free(void *p) { free(p); }
@@ -13,7 +15,7 @@ void p_emit_raw(const char *name, const u8 *d, u32 n)
 {
 	char b[512];
 	FILE *f;
-	snprintf(b, sizeof b, "%s/%s", out, name);
+	snprintf(b, sizeof b, "%s/%s%s", out, sub ? "P4/" : "", name);
 	f = fopen(b, "wb");
 	fwrite(d, 1, n, f);
 	fclose(f);
@@ -46,7 +48,8 @@ int main(int c, char **v)
 	rom_s = load(v[1], "051-s1.s1", 131072);
 	rom_c1 = load(v[1], "051-c1.c1", 2097152);
 	rom_c2 = load(v[1], "051-c2.c2", 2097152);
-	conv_all();
+	conv_all(6);
+	conv_all(4);
 	printf("memory: %u KB\n", total / 1024);
 	return 0;
 }

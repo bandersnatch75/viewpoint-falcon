@@ -1,9 +1,11 @@
 /* conv.c - the data files of the port from the player's ROMs: the C twin of tools-py/make_vp.py (the
  * reference: same files to the byte, scripts/conv_test.sh).  Nothing of the ROMs here: addresses, layouts
- * and our choices (recipe.h: the palettes).  The comments of make_vp.py say where each format comes from.
- * 6 planes only.  Integers only. */
+ * and our choices (recipe.h, recipe4.h: the palettes).  The comments of make_vp.py say where each format comes
+ * from.  6 planes (DATA\), or 4 (DATA\P4\: `make p4`, the HUD band in a palette of its own, no debris).
+ * Integers only. */
 #include "conv.h"
 #include "recipe.h"
+#include "recipe4.h"
 
 /* SNDV.DAT (tools-py/make_sndv.py): the 1 KB pages of the V ROMs that hold a sample of the driver's two
  * tables (M1: ADPCM-A 1-$75 at $90E5, 11 bytes; ADPCM-B 1-$37 at $963D, 26 bytes; start, end at +1, +3 in
@@ -29,16 +31,22 @@ u32 sndv_map(const u8 *m1, u32 *delta)
 	return k * 1024;
 }
 
-/* buffers (checked; the sizes of this set: 3.87 MB, 367 KB with the check's room, 1958, 2205, 384...) */
-#define CONV_BLOB 3880000u		/* the largest file */
+/* buffers (checked; the sizes of this set: 3.90 MB, 367 KB with the check's room, 1958, 2205, 384...) */
+#define CONV_BLOB 3960000u		/* the largest file */
 #define CONV_LISTS 400000u
 #define CONV_FTILES 2100u
 
-#define NPLANES 6
-#define TILE_BYTES 224			/* 16 rows of 6 plane words + mask */
-#define MAX_COLORS 61			/* palette entries of the game: 1-61, then the HUD's two */
-#define HUD_BG_I 62
-#define HUD_COL_I 63
+/* the planes of what is made (set_planes): 6, or 4 (the game over scene in 6 then too) */
+static u32 planes, tile_bytes, max_colors, hud_bg_i, hud_col_i;	/* (tile: 16 rows of the plane words + mask) */
+static int p4;				/* the 4-plane mode: the HUD band's own palette (hud_raster), no debris */
+static void set_planes(u32 np)		/* palette entries of the game: 1-max_colors, then the HUD's two */
+{
+	planes = np;
+	tile_bytes = 32 * (np + 1);
+	max_colors = np == 6 ? 61 : 15;
+	hud_bg_i = max_colors + 1;
+	hud_col_i = max_colors + 2;
+}
 #define FLOOR_ROWS 32
 #define NG_SCREEN_Y0 181
 #define Y_CROP 12
@@ -121,7 +129,7 @@ static void out_palette(void)		/* Videl palette */
 		o8(rgb256[i] & 0xFC);
 	}
 }
-static void hud_entries(void) { rgb256[HUD_COL_I] = 0xE8E8E8; rgb256[HUD_BG_I] = 0x101018; }
+static void hud_entries(void) { rgb256[hud_col_i] = 0xE8E8E8; rgb256[hud_bg_i] = 0x101018; }
 
 /* ---- tiles ------------------------------------------------------------------------------------ */
 static u32 spread_l[256], spread_r[256];	/* bit x of a byte -> nibble 7 - x, or x */
@@ -188,29 +196,39 @@ static void pairs_make(Pairs *t, const u8 *lut)
 		}
 }
 
+/* the lanes a (planes 0-3), b (planes 4, 5, mask) at q, a byte apart from the next: planes, then the mask */
+static void lanes_out(u8 *q, u32 a, u32 b, int mask)
+{
+	q[0] = (u8)(a >> 24);
+	q[2] = (u8)(a >> 16);
+	q[4] = (u8)(a >> 8);
+	q[6] = (u8)a;
+	q += 8;
+	if (planes == 6) {
+		q[0] = (u8)(b >> 24);
+		q[2] = (u8)(b >> 16);
+		q += 4;
+	}
+	if (mask)
+		q[0] = (u8)(b >> 8);
+}
+
 /* a masked tile (bank format) at d */
 static void tile_out(u8 *d, const u32 *nib, const Pairs *t)
 {
 	int i;
 	for (i = 0; i < 32; i++) {
 		u32 n = nib[i], a, b;
-		u8 *q = d + (i & 1);
 		a = t->a[n >> 24] << 6 | t->a[n >> 16 & 255] << 4 | t->a[n >> 8 & 255] << 2 | t->a[n & 255];
 		b = t->b[n >> 24] << 6 | t->b[n >> 16 & 255] << 4 | t->b[n >> 8 & 255] << 2 | t->b[n & 255];
-		q[0] = (u8)(a >> 24);
-		q[2] = (u8)(a >> 16);
-		q[4] = (u8)(a >> 8);
-		q[6] = (u8)a;
-		q[8] = (u8)(b >> 24);
-		q[10] = (u8)(b >> 16);
-		q[12] = (u8)(b >> 8);
+		lanes_out(d + (i & 1), a, b, 1);
 		if (i & 1)
-			d += 14;
+			d += 2 * (planes + 1);
 	}
 }
 
-/* 16 chunky pixels -> 6 plane words */
-static void words6(u8 *d, const u8 *px)
+/* 16 chunky pixels -> the plane words */
+static void words_out(u8 *d, const u8 *px)
 {
 	u32 a = 0, b = 0;
 	int i, k;
@@ -220,13 +238,7 @@ static void words6(u8 *d, const u8 *px)
 			a = a << 1 | pa[*px];
 			b = b << 1 | pb[*px++];
 		}
-		d[0] = (u8)(a >> 24);
-		d[2] = (u8)(a >> 16);
-		d[4] = (u8)(a >> 8);
-		d[6] = (u8)a;
-		d[8] = (u8)(b >> 24);
-		d[10] = (u8)(b >> 16);
-		d++;
+		lanes_out(d++, a, b, 0);
 	}
 }
 
@@ -425,7 +437,7 @@ static void fix_row(u32 tile, u32 y, u8 *px)	/* 8 pixels */
 	}
 }
 static u32 fix_color(u32 pal, u32 c) { return ng_rgb(W(FIX_PALS + 32 * pal + 2 * c)); }
-static void out_planes8(const u8 *v)	/* 8 pixels -> 6 bytes */
+static void out_planes8(const u8 *v)	/* 8 pixels -> a byte per plane */
 {
 	u32 a = 0, b = 0;
 	int i;
@@ -437,8 +449,10 @@ static void out_planes8(const u8 *v)	/* 8 pixels -> 6 bytes */
 	o8(a >> 16 & 255);
 	o8(a >> 8 & 255);
 	o8(a & 255);
-	o8(b >> 24);
-	o8(b >> 16 & 255);
+	if (planes == 6) {
+		o8(b >> 24);
+		o8(b >> 16 & 255);
+	}
 }
 
 typedef struct { u16 tile; u8 pal; } Glyph;
@@ -464,11 +478,11 @@ static void hud_init(void)
 static u32 nearest(u32 rgb)		/* closest game colour, the HUD's white included */
 {
 	u32 i, best = 1, d = dist(rgb256[1], rgb);
-	for (i = 2; i <= MAX_COLORS; i++)
+	for (i = 2; i <= max_colors; i++)
 		if (dist(rgb256[i], rgb) < d)
 			d = dist(rgb256[i], rgb), best = i;
-	if (dist(rgb256[HUD_COL_I], rgb) < d)
-		best = HUD_COL_I;
+	if (!p4 && dist(rgb256[hud_col_i], rgb) < d)	/* (4 planes: the HUD band has its own palette) */
+		best = hud_col_i;
 	return best;
 }
 /* glyph colours: per fix palette, the palette entry of each colour */
@@ -482,10 +496,66 @@ static void glyph_luts(u32 (*f)(u32), u32 bg)
 			glyph_lut[p][c] = (u8)f(fix_color(p, c));
 	}
 }
-static void out_hud(void)		/* 8 rows of 6 bytes per glyph, background HUD_BG_I */
+/* 4 planes: the HUD glyphs in the band's own palette (hud_raster of make_vp.py: index 0 black, the 15
+ * commonest colours of the glyphs, the others as the closest) */
+static u8 hr_glyphs[NHUD * 8 * 4];
+static u32 hr_pal[16];
+static void hud_raster(void)
+{
+	static u32 rgb[256], cnt[256];
+	u32 n = 0, g, y, x, i, k, keep;
+	u8 px[8];
+	for (g = 0; g < NHUD; g++)
+		for (y = 0; y < 8; y++) {
+			fix_row(hud_glyphs[g].tile, y, px);
+			for (x = 0; x < 8; x++) {
+				u32 c = px[x] ? fix_color(hud_glyphs[g].pal, px[x]) : 0;
+				if (!c)
+					continue;
+				for (i = 0; i < n && rgb[i] != c; i++)
+					;
+				if (i == n) {
+					check(n < 256, "HUD colours");
+					rgb[n] = c, cnt[n++] = 0;
+				}
+				cnt[i]++;
+			}
+		}
+	for (i = 1; i < n; i++)			/* by count down, then colour */
+		for (k = i; k > 0 && (cnt[k - 1] < cnt[k] || (cnt[k - 1] == cnt[k] && rgb[k - 1] > rgb[k])); k--) {
+			u32 t = rgb[k]; rgb[k] = rgb[k - 1]; rgb[k - 1] = t;
+			t = cnt[k]; cnt[k] = cnt[k - 1]; cnt[k - 1] = t;
+		}
+	keep = n < 15 ? n : 15;
+	memset(hr_pal, 0, sizeof hr_pal);
+	for (i = 0; i < keep; i++)
+		hr_pal[i + 1] = rgb[i];
+	for (g = 0, k = 0; g < NHUD; g++)
+		for (y = 0; y < 8; y++) {
+			u32 a = 0;
+			fix_row(hud_glyphs[g].tile, y, px);
+			for (x = 0; x < 8; x++) {
+				u32 c = px[x] ? fix_color(hud_glyphs[g].pal, px[x]) : 0, best = 0, d = 0xFFFFFFFFu;
+				if (c)
+					for (i = 1; i <= keep; i++)
+						if (dist(hr_pal[i], c) < d)
+							d = dist(hr_pal[i], c), best = i;
+				a = a << 1 | pa[best];
+			}
+			hr_glyphs[k++] = (u8)(a >> 24);
+			hr_glyphs[k++] = (u8)(a >> 16);
+			hr_glyphs[k++] = (u8)(a >> 8);
+			hr_glyphs[k++] = (u8)a;
+		}
+}
+static void out_hud(void)		/* 8 rows of a byte per plane per glyph, background hud_bg_i */
 {
 	u32 g, y, x;
 	u8 px[8];
+	if (p4) {
+		obytes(hr_glyphs, sizeof hr_glyphs);
+		return;
+	}
 	for (g = 0; g < NHUD; g++)
 		for (y = 0; y < 8; y++) {
 			fix_row(hud_glyphs[g].tile, y, px);
@@ -523,7 +593,7 @@ static u32 overlay_size(void)
 	n = ((n + 3) & ~3u) + 40;
 	for (i = 0; i < sizeof font_codes; i++)
 		n += 3 * B(font_char(font_codes[i])) * B(font_char(font_codes[i]) + 1);
-	return n * 8 * (NPLANES + 1);
+	return n * 8 * (planes + 1);
 }
 static void out_overlay(void)
 {
@@ -540,7 +610,7 @@ static void out_overlay(void)
 	overlay_glyph(0x491, 1);
 	n++;
 	for (; n % 4; n++)
-		ozero(8 * (NPLANES + 1));
+		ozero(8 * (planes + 1));
 	for (i = 0; i < 10; i++, n += 4)
 		for (k = 0; k < 4; k++)
 			overlay_glyph(W(font_char('0' + i) + 2 + 2 * k), 1);
@@ -652,11 +722,12 @@ static u32 ntypes;
 
 static const u8 kind_types1[] = {
 	0x03, 0x0A, 0x11, 0x13, 0x24, 0x0B, 0x04, 0x08, 0x2C, 0x2D, 0x2E, 0x36, 0x37, 0x4E, 0x4F, 0x52,
-	0x0C, 0x0F, 0x06, 0x16, 0x05, 0x2B, 0x33, 0x21, 0x23, 0x01, 0x02, 0x3E
+	0x0C, 0x0F, 0x06, 0x16, 0x05, 0x2B, 0x33, 0x21, 0x23, 0x01, 0x02, 0x3E,
+	0x3F					/* (DEATH_DECOR of make_vp.py) */
 };
-static const u8 spawned[7][14] = {	/* (0 ends) */
-	{ 0 }, { 0 }, { 0x62, 0x63, 0x3C, 0x6D, 0 }, { 0x1A, 0x3F, 0x47, 0x45, 0 }, { 0x4A, 0x10, 0 },
-	{ 0x05, 0x3C, 0x6D, 0x1A, 0x47, 0x45, 0 },
+static const u8 spawned[7][14] = {	/* (0 ends; + DEATH_TYPES, DEATH_DECOR of make_vp.py) */
+	{ 0 }, { 0 }, { 0x62, 0x63, 0x3C, 0x6D, 0x42, 0x25, 0 }, { 0x1A, 0x3F, 0x47, 0x45, 0 }, { 0x4A, 0x10, 0x3F, 0 },
+	{ 0x05, 0x3C, 0x6D, 0x1A, 0x47, 0x45, 0x42, 0 },
 	{ 0x3F, 0x10, 0x71, 0x5C, 0x45, 0x6F, 0x70, 0x2A, 0x65, 0x06, 0x05, 0x69, 0x1D, 0 }
 };
 static const u8 shot_types[7][6] = {	/* (0 ends) */
@@ -734,7 +805,7 @@ static void stage_types(u32 stage)
 	u32 i, k;
 	ntypes = 0;
 	if (stage == 1) {
-		for (i = 0; i < sizeof kind_types1; i++)
+		for (i = 0; i < sizeof kind_types1 - (u32)p4; i++)	/* (4 planes: no crater, DEATH_DECOR) */
 			types[ntypes++] = kind_types1[i];
 		return;
 	}
@@ -760,7 +831,8 @@ static void stage_types(u32 stage)
 	add_type(0x3E);
 	if (stage <= 6)
 		for (i = 0; spawned[stage][i]; i++)
-			add_type(spawned[stage][i]);
+			if (!(p4 && stage == 4 && spawned[stage][i] == 0x3F))	/* (DEATH_DECOR) */
+				add_type(spawned[stage][i]);
 }
 
 static void kind_parts(void)
@@ -994,12 +1066,12 @@ static u32 distinct_of(u32 rgb)		/* index in the order met */
 }
 
 /* the palette and the tables per slot, from the recipe when the colours are too many */
-static void make_palette(const u8 *recipe, u32 recipe_n)
+static void make_palette(const u8 *recipe, u32 recipe_n, const u8 *fixrec, u32 fixrec_n)
 {
 	u32 s, c, i, k;
 	ndistinct = 0;
 	memset(rgb256, 0, sizeof rgb256);
-	check(nslots * 15 > MAX_COLORS, "palette layout");
+	check(nslots * 15 > max_colors, "palette layout");
 	for (s = 0; s < nslots; s++) {
 		slot_lut[s][0] = 0;
 		for (c = 1; c < 16; c++) {
@@ -1008,13 +1080,13 @@ static void make_palette(const u8 *recipe, u32 recipe_n)
 			slot_lut[s][c] = recipe_n ? (i < recipe_n ? recipe[2 * i] : 0) : (u8)(i + 1);
 		}
 	}
-	if (ndistinct <= MAX_COLORS) {
+	if (ndistinct <= max_colors) {
 		check(!recipe_n, "palette recipe");
 		for (i = 0; i < ndistinct; i++)
 			rgb256[i + 1] = distinct[i];
 	} else {
 		check(recipe_n == ndistinct, "palette recipe");
-		for (k = 1; k <= MAX_COLORS; k++) {
+		for (k = 1; k <= max_colors; k++) {
 			u32 r = 0, g = 0, b = 0, t = 0;
 			for (i = 0; i < ndistinct; i++)
 				if (recipe[2 * i] == k) {
@@ -1022,6 +1094,21 @@ static void make_palette(const u8 *recipe, u32 recipe_n)
 					r += w * (distinct[i] >> 16);
 					g += w * (distinct[i] >> 8 & 255);
 					b += w * (distinct[i] & 255);
+					t += w;
+				}
+			if (t)
+				rgb256[k] = (2 * r + t) / (2 * t) << 16 | (2 * g + t) / (2 * t) << 8
+					| (2 * b + t) / (2 * t);
+		}
+		for (k = 1; fixrec_n && k <= max_colors; k++) {	/* 4 planes: the ship's and shots' centres */
+			u32 r = 0, g = 0, b = 0, t = 0;
+			for (i = 0; i < fixrec_n; i++)
+				if (fixrec[4 * i + 2] == k) {
+					u32 w = fixrec[4 * i + 3], c = (u32)fixrec[4 * i] << 8 | fixrec[4 * i + 1];
+					check(c < ndistinct, "palette recipe");
+					r += w * (distinct[c] >> 16);
+					g += w * (distinct[c] >> 8 & 255);
+					b += w * (distinct[c] & 255);
 					t += w;
 				}
 			if (t)
@@ -1060,7 +1147,7 @@ static u32 add_tile(u32 code, u32 slot, u32 hf, u32 vf)
 	hk[h] = key + 1;
 	hv[h] = (u16)nbank;
 	tile_nibbles(code, (int)hf, (int)vf, nib);
-	tile_out(bank + nbank * TILE_BYTES, nib, pairs_of(slot));
+	tile_out(bank + nbank * tile_bytes, nib, pairs_of(slot));
 	return nbank++;
 }
 
@@ -1129,7 +1216,7 @@ static u32 out_set(u32 si)
 }
 
 /* ---- stage: floor ---------------------------------------------------------------------------------- */
-static u8 *ftiles;			/* 192 bytes each */
+static u8 *ftiles;			/* 32 bytes per plane each */
 static u32 nftiles, ftiles_max;
 static u32 *fhash;			/* per tile: hash of its pixels; chains */
 static s32 *fnext, fhead[4096];
@@ -1139,7 +1226,8 @@ static u32 floor_tile(const Cell *c, u32 nl)
 {
 	static u8 px[256], src[256];
 	u32 l, i, h = 0, nib[32];
-	u8 *d = ftiles + 192 * nftiles;
+	u32 fb = 32 * planes;
+	u8 *d = ftiles + fb * nftiles;
 	s32 t;
 	check(nftiles < ftiles_max, "floor tiles");
 	memset(px, 0, 256);
@@ -1155,12 +1243,12 @@ static u32 floor_tile(const Cell *c, u32 nl)
 				px[i] = lut[src[i]];
 	}
 	for (i = 0; i < 16; i++)
-		words6(d + 12 * i, px + 16 * i);
-	for (i = 0; i < 192; i += 4)
+		words_out(d + 2 * planes * i, px + 16 * i);
+	for (i = 0; i < fb; i += 4)
 		h = h * 33 + ((u32)d[i] << 24 | (u32)d[i + 1] << 16 | (u32)d[i + 2] << 8 | d[i + 3]);
 	h ^= h >> 13;
 	for (t = fhead[h & 4095]; t >= 0; t = fnext[t])
-		if (fhash[t] == h && !memcmp(ftiles + 192 * t, d, 192))
+		if (fhash[t] == h && !memcmp(ftiles + fb * t, d, fb))
 			return (u32)t;
 	fhash[nftiles] = h;
 	fnext[nftiles] = fhead[h & 4095];
@@ -1300,11 +1388,12 @@ static void read_decor(u32 area)
 
 static u32 blob_hdr[H_N];
 
-static void make_stage(u32 stage, const u8 *recipe, u32 recipe_n)
+static void make_stage(u32 stage, const u8 *recipe, u32 recipe_n, const u8 *fixrec, u32 fixrec_n)
 {
-	static const struct { u8 gid, flipped; s16 n; } common[11] = {
+	static const struct { u8 gid, flipped; s16 n; } common[14] = {	/* (the last 3: the debris) */
 		{ 0x01, 0, 15 }, { 0x05, 0, 46 }, { 0x4E, 0, 12 }, { ESHOT_GID, 0, -1 }, { 0x58, 0, -1 }, { 0x59, 0, 16 },
-		{ 0x43, 1, 51 }, { 0x07, 0, 11 }, { 0x41, 0, 12 }, { 0x5E, 0, -1 }, { 0x40, 0, 8 }
+		{ 0x43, 1, 51 }, { 0x07, 0, 11 }, { 0x41, 0, 12 }, { 0x5E, 0, -1 }, { 0x40, 0, 8 },
+		{ 0x37, 0, -1 }, { 0x21, 0, -1 }, { 0x4D, 0, -1 }
 	};
 	u32 *hdr = blob_hdr, area = stage, i, k, c, r, l, o, half, fstatic, dual, nset_common, first_k, first_d, first_s;
 	u32 ngm, wn, starts[64], nstarts, points[64], npoints, npost = 0, kboxs, sec_off[16], cps[64], ncps, a, speed;
@@ -1334,7 +1423,7 @@ static void make_stage(u32 stage, const u8 *recipe, u32 recipe_n)
 	stage_types(stage);
 	kind_parts();
 	nsets = 0;
-	for (i = 0; i < 11; i++)
+	for (i = 0; i < sizeof common / sizeof common[0] - (p4 ? 3 : 0); i++)	/* (4 planes: no debris) */
 		add_set('C', common[i].gid, common[i].n < 0 ? frame_count(common[i].gid) : (u32)common[i].n,
 			common[i].flipped);
 	nset_common = nsets;
@@ -1389,8 +1478,8 @@ static void make_stage(u32 stage, const u8 *recipe, u32 recipe_n)
 				if (ft[c].pal)
 					slot_of_pal(ft[c].pal, 1);
 		}
-	make_palette(recipe, recipe_n);
-	glyph_luts(nearest, HUD_BG_I);
+	make_palette(recipe, recipe_n, fixrec, fixrec_n);
+	glyph_luts(nearest, hud_bg_i);
 
 	/* floor */
 	memset(fhead, 0xFF, sizeof fhead);
@@ -1436,10 +1525,10 @@ static void make_stage(u32 stage, const u8 *recipe, u32 recipe_n)
 	o = 4 * 48 + 1024;			/* the bank at its place in the file, after the common sets */
 	for (i = 0; i < nset_common; i++)
 		o += set_size(i);
-	o += 48 * NHUD + overlay_size();
+	o += 8 * planes * NHUD + overlay_size();
 	o = (o + 3) & ~3u;
 	bank = blob + o;
-	bank_max = (blob_max - o) / TILE_BYTES;
+	bank_max = (blob_max - o) / tile_bytes;
 	for (i = 0; i < nsets; i++)
 		set_lists(i);
 	if (half)
@@ -1474,9 +1563,9 @@ static void make_stage(u32 stage, const u8 *recipe, u32 recipe_n)
 	out_overlay();
 	align(4);
 	check(blob + blob_n == bank, "bank");
-	blob_n += nbank * TILE_BYTES;
+	blob_n += nbank * tile_bytes;
 	hdr[H_FLOOR_TILES] = align(4);
-	obytes(ftiles, 192 * nftiles);
+	obytes(ftiles, 32 * planes * nftiles);
 	hdr[H_FLOOR_MAP] = align(2);
 	for (i = 0; i < fcols * FLOOR_ROWS; i++)
 		o16(fmap[i]);
@@ -1770,7 +1859,7 @@ static void col_hud(void)
 	for (i = 0; i < NHUD; i++)
 		col_fix(hud_glyphs[i].tile, hud_glyphs[i].pal);
 }
-/* colours merged (the closest first) down to MAX_COLORS: entry per colour, rgb256 */
+/* colours merged (the closest first) down to max_colors: entry per colour, rgb256 */
 static u8 col_entry[1024];
 static u32 ncolreps;
 static void col_merge(void)
@@ -1780,7 +1869,7 @@ static void col_merge(void)
 	col_sort();
 	for (i = 0; i < n; i++)
 		rep[i] = i, grp[i] = (u16)i;
-	while (n > MAX_COLORS) {
+	while (n > max_colors) {
 		u32 bi = 0, bj = 0, bd = 0xFFFFFFFFu;
 		for (i = 0; i < n; i++)
 			for (j = i + 1; j < n; j++) {
@@ -1808,6 +1897,33 @@ static void col_merge(void)
 				col_entry[j] = (u8)(i + 1);
 			}
 		rgb256[i + 1] = r / k << 16 | g / k << 8 | b / k;
+	}
+	hud_entries();
+}
+static void col_recipe(const u8 *rec, u32 n)	/* the same from a recipe (lab_reduce of make_vp.py) */
+{
+	u32 i, k;
+	col_sort();
+	check(n == ncolset, "palette recipe");
+	memset(rgb256, 0, sizeof rgb256);
+	for (ncolreps = 0, i = 0; i < n; i++) {
+		col_entry[i] = rec[2 * i];
+		if (rec[2 * i] > ncolreps)
+			ncolreps = rec[2 * i];
+	}
+	check(ncolreps <= max_colors, "palette recipe");
+	for (k = 1; k <= ncolreps; k++) {
+		u32 r = 0, g = 0, b = 0, t = 0;
+		for (i = 0; i < n; i++)
+			if (rec[2 * i] == k) {
+				u32 w = rec[2 * i + 1];
+				r += w * (colset[i] >> 16);
+				g += w * (colset[i] >> 8 & 255);
+				b += w * (colset[i] & 255);
+				t += w;
+			}
+		if (t)
+			rgb256[k] = (2 * r + t) / (2 * t) << 16 | (2 * g + t) / (2 * t) << 8 | (2 * b + t) / (2 * t);
 	}
 	hud_entries();
 }
@@ -1865,7 +1981,7 @@ static u32 add_masked(u32 code, u32 hf, u32 vf, const u8 *lut)
 	memcpy(mkeys + 144 * nmask, key, 144);
 	mhash[nmask] = h;
 	pairs_make(t, lut);
-	tile_out(bank + TILE_BYTES * nmask, nib, t);
+	tile_out(bank + tile_bytes * nmask, nib, t);
 	return nmask++;
 }
 /* a set of a scene (flat: no parts) into lists */
@@ -1931,9 +2047,9 @@ static void out_image(void)
 	u32 y, g;
 	for (y = 0; y < 184; y++)
 		for (g = 0; g < 20; g++) {
-			room(12);
-			words6(blob + blob_n, image + 320 * y + 16 * g);
-			blob_n += 12;
+			room(2 * planes);
+			words_out(blob + blob_n, image + 320 * y + 16 * g);
+			blob_n += 2 * planes;
 		}
 }
 static u32 align_from(u32 base, u32 a) { while ((blob_n - base) % a) o8(0); return blob_n - base; }
@@ -1953,8 +2069,7 @@ static void make_title(void)
 		for (i = 0; i < ft_n; i++)
 			col_tile(ft[i].code, ft[i].pal, 0);
 	}
-	check(ncolset <= MAX_COLORS, "title colours");
-	col_merge();
+	col_merge();				/* (6 planes: all kept) */
 	memset(image, 0, 320 * 184);
 	for (i = 0; i < cols * rows; i++)
 		for (y = 0; y < 8; y++) {
@@ -1970,7 +2085,7 @@ static void make_title(void)
 	align_from(base, 4);
 	out_image();
 	align_from(base, 4);
-	obytes(bank, nmask * TILE_BYTES);
+	obytes(bank, nmask * tile_bytes);
 	align_from(base, 4);
 	obytes(lists, lists_n);
 	align_from(base, 4);
@@ -1983,11 +2098,12 @@ static void make_title(void)
 		}
 }
 
-static void make_gameover(void)
+static void make_gameover(void)		/* (6 planes in the 4-plane mode too: a still picture) */
 {
-	u32 base = blob_n, i, x, y, f, nf = frame_count(0x61), nib[32];
+	u32 base = blob_n, i, x, y, f, nf = frame_count(0x61), nib[32], np = planes;
 	u32 *rgb = p_alloc(320 * 184 * sizeof(u32));	/* colour + 1 << 24 */
 	static u8 src[256];
+	set_planes(6);
 	memset(rgb, 0, 320 * 184 * sizeof(u32));
 	frame_tiles(0x6D, 4);
 	for (i = 0; i < ft_n; i++) {
@@ -2046,7 +2162,7 @@ static void make_gameover(void)
 					pal_lut(rom_p + p, lut, col_near);
 					pairs_make(pt, lut);
 					tile_nibbles(ft[t].code, ft[t].hf, ft[t].vf, nib);
-					tile_out(bank + TILE_BYTES * n, nib, pt);
+					tile_out(bank + tile_bytes * n, nib, pt);
 					n++;
 				}
 				l16((u16)ft[t].x);
@@ -2057,21 +2173,22 @@ static void make_gameover(void)
 		}
 		nmask = n;
 	}
-	glyph_luts(col_near, HUD_BG_I);
+	glyph_luts(col_near, hud_bg_i);
 	out_palette();
 	align_from(base, 4);
 	out_image();
 	align_from(base, 4);
-	obytes(bank, nmask * TILE_BYTES);
+	obytes(bank, nmask * tile_bytes);
 	align_from(base, 4);
 	obytes(lists, lists_n);
 	align_from(base, 4);
-	out_hud();
+	out_hud();				/* (4 planes: the band's own palette) */
+	set_planes(np);
 }
 
 static u32 in_index(u32 rgb) { return col_index(rgb); }
 
-static void make_area0(void)
+static void make_area0(const u8 *a0rec, u32 a0rec_n)	/* (a0rec: 4 planes, the palette's recipe) */
 {
 	u32 base = blob_n, c, r, i, f, bcols, npix = 0, ls0, ls1, t;
 	u32 *tkind, np[2] = { 0, 0 };
@@ -2112,8 +2229,11 @@ static void make_area0(void)
 		for (i = 0; i < ft_n; i++)
 			col_tile(ft[i].code, ft[i].pal, 0);
 	}
-	col_hud();
-	col_merge();
+	if (!p4) {
+		col_hud();
+		col_merge();
+	} else				/* the launch area's 15 colours: its recipe (sorted colours: entry, weight) */
+		col_recipe(a0rec, a0rec_n);
 	/* the clouds: floor tiles (the palettes' slots: the palette numbers) */
 	for (i = 0; i < MAX_SLOTS; i++) {
 		pal_lut(pals[i], slot_lut[i], in_index);
@@ -2149,7 +2269,7 @@ static void make_area0(void)
 	for (t = 0; t < nmask; t++) {
 		u32 m0 = 1, m1 = 1, y;
 		for (y = 0; y < 16; y++) {
-			const u8 *q = bank + TILE_BYTES * t + 14 * y + 12;
+			const u8 *q = bank + tile_bytes * t + 2 * (planes + 1) * y + 2 * planes;
 			if (q[0] | q[1])
 				m0 = 0;
 			if (q[0] != 255 || q[1] != 255)
@@ -2181,13 +2301,13 @@ static void make_area0(void)
 			}
 			ofs[c * FLOOR_ROWS + r] = (u16)w;
 		}
-	glyph_luts(col_index, HUD_BG_I);
+	glyph_luts(col_index, hud_bg_i);
 	out_palette();
 	align_from(base, 4);
 	for (i = 0; i < fcols * FLOOR_ROWS; i++)
 		o16(fmap[i]);
 	align_from(base, 4);
-	obytes(ftiles, 192 * nftiles);
+	obytes(ftiles, 32 * planes * nftiles);
 	align_from(base, 4);
 	for (i = 0; i < bcols * FLOOR_ROWS; i++)
 		o16(ofs[i]);
@@ -2196,7 +2316,7 @@ static void make_area0(void)
 		for (i = 0; i < np[f]; i++)
 			o32(pk[f][i]);
 	align_from(base, 4);
-	obytes(bank, nmask * TILE_BYTES);
+	obytes(bank, nmask * tile_bytes);
 	align_from(base, 4);
 	out_hud();
 	align_from(base, 4);
@@ -2294,7 +2414,7 @@ static void make_tables(void)
 		0xB124, 0xB254, 0xB30E, 0xB3D4, 0xB478, 0xB416, 0xB1EC };
 	u32 i, g, k;
 	u16 fm[256];
-	o32(VP_LAYOUT);
+	o32(p4 ? VP_LAYOUT_P4 : VP_LAYOUT);
 	for (i = 0; i < 8; i++) {
 		o16(W(0x45E4 + 6 * i) & 0xFF);
 		o16((u16)((s16)W(0x45E4 + 6 * i + 4) >> 4));
@@ -2341,6 +2461,13 @@ static void make_tables(void)
 		o32(bcd(L(0x812C + 4 * i)));
 	obytes(rom_p + 0x95F2, 16);
 	obytes(rom_p + 0x9602, 36);
+	if (p4)					/* hud_pal: the HUD band's palette (Videl, 16 entries) */
+		for (i = 0; i < 16; i++) {
+			o8(hr_pal[i] >> 16 & 0xFC);
+			o8(hr_pal[i] >> 8 & 0xFC);
+			o8(0);
+			o8(hr_pal[i] & 0xFC);
+		}
 	obytes(rom_p + SM_ROM, SM_ROM_END - SM_ROM);	/* the Sammy intro: tables, tiles 1-$24 */
 	for (i = 1; i <= SM_TILES; i++) {
 		s32 o = tile_offset(i);
@@ -2350,7 +2477,7 @@ static void make_tables(void)
 	}
 }
 
-static void make_common(void)
+static void make_common(const u8 *a0rec, u32 a0rec_n)
 {
 	blob_n = 0;
 	obytes(rom_p + ROM_BASE, ROM_END - ROM_BASE);
@@ -2361,22 +2488,31 @@ static void make_common(void)
 	align(4);
 	make_title();
 	align(4);
-	make_area0();
+	make_area0(a0rec, a0rec_n);
 	align(4);
 	make_tables();
 }
 
-void conv_all(void)
+void conv_all(u32 np)
 {
-	static const struct { u32 stage; const u8 *recipe; u32 n; } st[] = {
-		{ 1, recipe1, RECIPE1_N }, { 2, recipe2, RECIPE2_N }, { 3, recipe3, RECIPE3_N }, { 4, recipe4, RECIPE4_N },
-		{ 5, recipe5, RECIPE5_N }, { 6, recipe6, RECIPE6_N }, { 8, recipe8, RECIPE8_N }
-	};
+	static const struct { u32 stage; const u8 *recipe; u32 n; const u8 *fix; u32 nfix; } st[2][7] = { {
+		{ 1, recipe1, RECIPE1_N, 0, 0 }, { 2, recipe2, RECIPE2_N, 0, 0 }, { 3, recipe3, RECIPE3_N, 0, 0 },
+		{ 4, recipe4, RECIPE4_N, 0, 0 }, { 5, recipe5, RECIPE5_N, 0, 0 }, { 6, recipe6, RECIPE6_N, 0, 0 },
+		{ 8, recipe8, RECIPE8_N, 0, 0 } }, {
+		{ 1, recipe1_p4, RECIPE1_P4_N, fixrec1_p4, FIXREC1_P4_N }, { 2, recipe2_p4, RECIPE2_P4_N, fixrec2_p4, FIXREC2_P4_N },
+		{ 3, recipe3_p4, RECIPE3_P4_N, fixrec3_p4, FIXREC3_P4_N }, { 4, recipe4_p4, RECIPE4_P4_N, fixrec4_p4, FIXREC4_P4_N },
+		{ 5, recipe5_p4, RECIPE5_P4_N, fixrec5_p4, FIXREC5_P4_N }, { 6, recipe6_p4, RECIPE6_P4_N, fixrec6_p4, FIXREC6_P4_N },
+		{ 8, recipe8_p4, RECIPE8_P4_N, fixrec8_p4, FIXREC8_P4_N } } };
 	char name[] = "STG1.DAT";
-	u32 i;
+	u32 i, layout = np == 4 ? VP_LAYOUT_P4 : VP_LAYOUT;
+	check(np == 4 || np == 6, "planes");
+	p4 = np == 4;
+	set_planes(np);
+	if (blob)				/* (a second run: the same buffers) */
+		goto run;
 	blob_max = CONV_BLOB;
 	blob = p_alloc(blob_max);
-	scene_bank = p_alloc(MASK_MAX * TILE_BYTES);
+	scene_bank = p_alloc(MASK_MAX * 224);
 	lists = p_alloc(LISTS_MAX);
 	ft = p_alloc(MAX_TILES * sizeof(Tile));
 	hk = p_alloc(HASH_N * sizeof(u32));
@@ -2386,7 +2522,7 @@ void conv_all(void)
 	waves = p_alloc(MAX_WAVES * sizeof(Wave));
 	pairs_pool = p_alloc(16 * sizeof(Pairs));
 	ftiles_max = CONV_FTILES;
-	ftiles = p_alloc(ftiles_max * 192);
+	ftiles = p_alloc(ftiles_max * 192);	/* (6 planes) */
 	fhash = p_alloc(ftiles_max * sizeof(u32));
 	fnext = p_alloc(ftiles_max * sizeof(s32));
 	ckeys = p_alloc(CK_N * sizeof(CellKey));
@@ -2398,20 +2534,24 @@ void conv_all(void)
 	mkeys = p_alloc(MASK_MAX * 144);
 	mhash = p_alloc(MASK_MAX * sizeof(u32));
 	image = p_alloc(320 * 184);
+run:
+	p_folder(0);				/* (the sounds: DATA\, both modes) */
+	p_emit_raw("SNDQ.DAT", rom_p + 0x129D4, 0x129F8 + 512 - 0x129D4);
+	p_folder(p4);				/* DATA\ or DATA\P4\ */
 	tables_init();
 	hud_init();
-	for (i = 0; i < sizeof st / sizeof st[0]; i++) {
-		name[3] = (char)('0' + st[i].stage);
+	hud_raster();
+	for (i = 0; i < 7; i++) {
+		name[3] = (char)('0' + st[p4][i].stage);
 		p_say(name);
-		make_stage(st[i].stage, st[i].recipe, st[i].n);
+		make_stage(st[p4][i].stage, st[p4][i].recipe, st[p4][i].n, st[p4][i].fix, st[p4][i].nfix);
 		p_emit(name, blob, blob_n);
 	}
 	p_say("VP.DAT");
 	bank = scene_bank;
-	make_common();
+	make_common(p4 ? a0rec_p4 : 0, p4 ? A0REC_P4_N : 0);
 	p_emit("VP.DAT", blob, blob_n);
-	p_emit_raw("SNDQ.DAT", rom_p + 0x129D4, 0x129F8 + 512 - 0x129D4);
 	blob_n = 0;				/* last: the files are all there, and for which program */
-	o32(VP_LAYOUT);
+	o32(layout);
 	p_emit_raw("VPID.DAT", blob, 4);
 }

@@ -6,18 +6,26 @@ the method is in `/Users/laurent/Projets/atari-port-kit/FRAMEWORK.md`. Code, com
 explain the choices to the owner in French.
 
 ## Commands
-- `make`: assembles `src/*.s` -> `build/VP.PRG` (the game) and `build/tests/*.PRG` (test
-  variants, tools), data generated in `build/data/`; the programs are copied to `emu/hd/` (= drive
-  C: of the Falcon), the data files go into `emu/hd/DATA/` (`DATA\` on the Falcon).
-- `make p4`: the 4-plane mode (study): data in build/data4 and emu/hd4/DATA, build/VP4.PRG
-  (copied to emu/hd4/VP.PRG); `P4=1 scripts/kit-test.sh FOLDER`: its kit. docs/decisions.md.
-- `scripts/release.sh VERSION`: the archive in `build/release/` (VP.PRG, INSTALL.PRG, README.TXT, the PC
-  converters), audited against the ROMs. No table of the ROM is assembled into the programs:
+- `make`: assembles `src/*.s` -> `build/VP.PRG` (the launcher, src/vpboot.s: the screen of the machine first,
+  src/hardware.i, 3 s, with the version: `release.sh` checks it; then VP4.PRG on a stock Falcon, VP6.PRG
+  with a 68040/060, a TT or fast RAM), `build/VP6.PRG` (the 6-plane game, data
+  in `build/data/`, `emu/hd/DATA/` = `DATA\` on the Falcon), `build/VP4.PRG` (the 4-plane game, data in
+  `build/data4/`, `emu/hd/DATA/P4/`) and `build/tests/*.PRG` (test variants of the 6-plane game, tools);
+  the programs are copied to `emu/hd/` (= drive C: of the Falcon). **To see the 6-plane game run
+  VP6.PRG** (VP.PRG under the default Hatari, 16 MHz: VP4.PRG). `P4=1 scripts/kit-test.sh FOLDER`:
+  the kit with the 4-plane variants. docs/decisions.md (2026-11-29, 2026-11-30).
+- `scripts/release.sh VERSION`: the archive in `build/release/` (VP.PRG, VP4.PRG, VP6.PRG, INSTALL.PRG,
+  README.TXT, the PC converters), audited against the ROMs. No table of the ROM is assembled into the programs:
   `make_vp.py` puts them in VP.DAT (`tab()`, `vptab.i` in the bss).
+- `scripts/release-check.sh RELEASE_FOLDER`: before / after each release, the published VP.PRG under
+  Hatari in the 4 key configurations (16 MHz: VP4.PRG, 32 MHz + fast RAM: VP6.PRG; RGB / VGA), keys
+  pressed by the debugger, contact sheets in `shots/rcheck/` (look at them all). `LOCAL=1`: before the
+  tag, against this tree's build.
 - The player's converter: `src/conv` in C, the twin of `make_vp.py` (**any change of `make_vp.py`'s output
-  goes into `conv.c` too**): `scripts/conv_test.sh` (same files to the byte, on the Mac), `scripts/conv-build.sh`
-  (INSTALL.PRG, vpconv for Mac / Windows / Linux), `scripts/conv_fat.sh` (first start of VP.PRG on a FAT16
-  image). VP.PRG runs INSTALL.PRG by itself when `DATA\VPID.DAT` is missing or of another version.
+  goes into `conv.c` too**, both modes: 6 and 4 planes): `scripts/conv_test.sh` (same files to the byte, on the
+  Mac), `scripts/conv-build.sh` (INSTALL.PRG, vpconv for Mac / Windows / Linux), `scripts/conv_fat.sh` (first
+  start of VP.PRG on a FAT16 image; `ACCEL=1`: an accelerated Falcon). Each game runs INSTALL.PRG by itself
+  when its `VPID.DAT` (DATA\, DATA\P4\) is missing or of another version.
 - `scripts/run.sh [PROG.PRG]`: Hatari in a window (interactive use); `JOYPAD=1`: joypad A
   emulated on the keyboard.
 - `scripts/shot.sh [PROG.PRG] [VBL] [out.png]`: capture without a window after N VBLs (50/s), in

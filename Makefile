@@ -6,11 +6,12 @@ VASM   := tools/bin/vasmm68k_mot
 VFLAGS := -m68030 -Ftos -nosym -quiet -I src -I build/data
 PY     := tools/venv/bin/python
 
-# Main program and test variants (build/tests/)
-GAME  := VP
-TESTS := VPT VPB VMT VPS VPI VPN BANCMEM BLITBNCH RUNALL RASTEST YMT YMH SNDP SNDT
+# The game: VP.PRG (src/vpboot.s) starts VP6.PRG (6 planes, accelerated machines) or VP4.PRG (4 planes,
+# the stock Falcon; its data in DATA\P4\: emu/hd/DATA/P4); test variants (build/tests/: 6 planes)
+GAME  := VP6
+TESTS := VPT VPB VMT VPS VPI VPK VPN BANCMEM BLITBNCH RUNALL RASTEST YMT YMH SNDP SNDT
 
-all: build/$(GAME).PRG $(TESTS:%=build/tests/%.PRG)
+all: build/VP.PRG build/VP6.PRG build/VP4.PRG $(TESTS:%=build/tests/%.PRG)
 
 build/%.PRG:
 	@mkdir -p $(@D) emu/hd
@@ -20,7 +21,8 @@ build/%.PRG:
 # Viewpoint tile viewer and its AUTOTEST variant
 VP_DEPS := src/vp.s src/pathvm.i src/weapons.i src/gameover.i src/stageclr.i src/ending.i src/ranking.i src/intro.i src/sammy.i src/falcon.i src/ikbd.i src/lzb.i build/data/vp.i \
 	src/snd.i src/sndq.i src/snddrv.i src/ymhost.i build/data/ym_host.i build/data/YMTAB.BIN build/data/ym.dsp build/data/loader.boot build/data/sndm1.i emu/hd/DATA/SNDV.DAT
-build/VP.PRG: $(VP_DEPS)
+build/VP.PRG: src/vpboot.s src/hardware.i
+build/VP6.PRG: $(VP_DEPS)
 build/tests/VPT.PRG: OPTS := -DAUTOTEST=1
 build/tests/VPT.PRG: $(VP_DEPS)
 build/tests/VPB.PRG: OPTS := -DBENCH=1
@@ -32,6 +34,8 @@ build/tests/VMT.PRG: $(VP_DEPS)
 
 build/tests/VPI.PRG: OPTS := -DSTICKTEST=1 -DINVULN=1 -DITEMTEST=1
 build/tests/VPI.PRG: $(VP_DEPS)
+build/tests/VPK.PRG: OPTS := -DSTICKTEST=1 -DINVULN=1 -DKILLTEST=260
+build/tests/VPK.PRG: $(VP_DEPS)
 build/tests/VPN.PRG: OPTS := -DINTROTEST=1
 build/tests/VPN.PRG: $(VP_DEPS)
 
@@ -95,14 +99,13 @@ clean:
 
 .PHONY: all clean
 
-# The 4-plane mode (study, 2026-11-29): 15 colours per stage, the HUD band in a palette of its own
-# switched at its first line (VP_HUD_RASTER). Data in build/data4 and emu/hd4/DATA (with the
-# sound files of emu/hd/DATA), the program emu/hd4/VP.PRG. `make p4`.
+# The 4-plane game (2026-11-29, the stock Falcon's since 2026-11-30): 15 colours per stage, the HUD band
+# in a palette of its own switched at its first line (VP_HUD_RASTER). Data in build/data4 and
+# emu/hd/DATA/P4 (the sound files: emu/hd/DATA), the program VP4.PRG. (`make p4`: the same.)
 p4: build/VP4.PRG
 build/data4/vp.i: tools-py/make_vp.py tools-py/lzb.py tools-py/vp_waves.py tools-py/vp_paths.py tools-py/vp_camera.py build/lzb build/data/vp.i
-	@mkdir -p build/data4 emu/hd4/DATA
-	VP_DATA_DIR=build/data4 VP_HD_DIR=emu/hd4/DATA VP_HUD_RESERVED=0 $(PY) tools-py/make_vp.py --render --planes=4
-	cp emu/hd/DATA/SNDV.DAT emu/hd/DATA/SNDM1.DAT emu/hd/DATA/SNDQ.DAT emu/hd4/DATA/
+	@mkdir -p build/data4 emu/hd/DATA/P4
+	VP_DATA_DIR=build/data4 VP_HD_DIR=emu/hd/DATA/P4 VP_HUD_RESERVED=0 $(PY) tools-py/make_vp.py --render --planes=4
 build/VP4.PRG: $(VP_DEPS) src/hudras.i build/data4/vp.i
 	$(VASM) -m68030 -Ftos -nosym -quiet -I src -I build/data4 -I build/data -o $@ src/vp.s
-	cp $@ emu/hd4/VP.PRG
+	cp $@ emu/hd/

@@ -1442,14 +1442,21 @@ def lab_reduce(colors, wf, ws, k, k_spr, tries=50):
         if best is None or e < best[0]:
             best = e, lb
     lb = best[1]
-    reps, groups, rep_rgb = [], {}, {}
-    for q in sorted(set(lb)):
+    # each centre: the mean colour, in integers (weights 1-255 in each centre, as the stages'):
+    # recipe (per colour: its entry, its weight), for the converter in C (src/conv/conv.c)
+    reps, groups, rep_rgb, recipe = [], {}, {}, {}
+    for e, q in enumerate(sorted(set(lb))):
         m = np.nonzero(lb == q)[0]
         key = colors[m[np.argmax(wt[m])]]
         reps.append(key)
         groups[key] = [colors[i] for i in m]
-        rep_rgb[key] = tuple(int(round(v)) for v in (rgb[m] * wt[m, None]).sum(0) / wt[m].sum())
-    return reps, groups, rep_rgb
+        top = wt[m].max()
+        w8 = {i: max(1, int(round(255 * wt[i] / top))) for i in m}
+        tot = sum(w8.values())
+        rep_rgb[key] = tuple((2 * sum(w8[i] * colors[i][c] for i in m) + tot) // (2 * tot) for c in range(3))
+        for i in m:
+            recipe[colors[i]] = (e + 1, w8[i])
+    return reps, groups, rep_rgb, recipe
 
 
 def build_area0(p_rom, c1, c2, s1, n_planes, max_colors, hud_bg, hud_color, hud_rgb, sprites):
@@ -1496,7 +1503,7 @@ def build_area0(p_rom, c1, c2, s1, n_planes, max_colors, hud_bg, hud_color, hud_
         colors |= {ng_to_rgb(pw[(b[base + y] >> sh) & 15]) for y in range(8)
                    for base, sh in fix_cols if (b[base + y] >> sh) & 15}
     colors = sorted(colors)
-    groups, reps, rep_rgb = {c: [c] for c in colors}, list(colors), {}
+    groups, reps, rep_rgb, a0_recipe = {c: [c] for c in colors}, list(colors), {}, {}
     if max_colors <= 15 and len(colors) > max_colors:
         # few colours: weighted k-means in Lab as the stages' (their pixels: the layers' cells
         # as they are on the map, the sprites' frames on average, half the layers' in all)
@@ -1517,8 +1524,8 @@ def build_area0(p_rom, c1, c2, s1, n_planes, max_colors, hud_bg, hud_color, hud_
                     for c, n in enumerate(np.bincount(px.ravel(), minlength=16)):
                         if c and n:
                             wsp[ng_to_rgb(pal[c])] += n / len(fl)
-        reps, groups, rep_rgb = lab_reduce(colors, [wl[c] for c in colors],
-                                           [wsp[c] for c in colors], max_colors, PAL_A0_SPRITES)
+        reps, groups, rep_rgb, a0_recipe = lab_reduce(colors, [wl[c] for c in colors],
+                                                      [wsp[c] for c in colors], max_colors, PAL_A0_SPRITES)
     while len(reps) > max_colors:
         arr = np.array(reps, float)
         d = ((arr[:, None, :] - arr[None, :, :]) ** 2).sum(-1)
@@ -1632,7 +1639,8 @@ def build_area0(p_rom, c1, c2, s1, n_planes, max_colors, hud_bg, hud_color, hud_
             blob.append(0)
         offs[name] = len(blob)
         blob += part
-    info = dict(cols=len(back), loop=bloop, loopw=bloopw, bcols=len(front), npairs=len(pairs[0]),
+    info = dict(recipe=[a0_recipe[c] for c in colors] if a0_recipe else [],
+                cols=len(back), loop=bloop, loopw=bloopw, bcols=len(front), npairs=len(pairs[0]),
                 nmasked=len(pairs[1]), opaque=opaque, base_end=base_end,
                 frames={n: len(fl) for n, fl in spr_frames})
     print(f"Launch area: {len(colors)} colours -> {len(reps)}, back {len(back)} columns "
@@ -1647,6 +1655,13 @@ def build_area0(p_rom, c1, c2, s1, n_planes, max_colors, hud_bg, hud_color, hud_
 SPAWNED_TYPES = {2: (0x62, 0x63, 0x3C, 0x6D), 3: (0x1A, 0x3F, 0x47, 0x45), 4: (0x4A, 0x10),
                  5: (0x05, 0x3C, 0x6D, 0x1A, 0x47, 0x45),
                  6: (0x3F, 0x10, 0x71, 0x5C, 0x45, 0x6F, 0x70, 0x2A, 0x65, 0x06, 0x05, 0x69, 0x1D)}     # ($63: see docs/analysis.md, path holds)
+# the types spawned by the death paths (opcode $30: the path run at the kill, $CE74),
+# not in the lists above (a walk of those paths): the crab ($41) leaves $42, which
+# leaves $25; with 6 planes and more (DEATH_DECOR), the crater of the turret ($24 ->
+# $3F), a decor left out of the 4-plane mode (its palette, its drawing time)
+DEATH_TYPES = {2: (0x42, 0x25), 5: (0x42,)}
+DEATH_DECOR = {1: (0x3F,), 4: (0x3F,)}
+DEATH_DECOR_ON = False              # (main_render: 6 planes and more)
 
 
 # Enemy shot types of each stage (definition table $2000C, opcode 6 and animation
@@ -1670,7 +1685,7 @@ def stage_types(p_rom, stage):
     (ring members, gate wall and fan, capsule and item), the items, then the
     types their parts spawn by records ($2F), found by running their paths."""
     if stage == 1:
-        return list(KIND_TYPES)
+        return list(KIND_TYPES) + list(DEATH_DECOR[1] if DEATH_DECOR_ON else ())
     import vp_waves
     W = lambda a: struct.unpack_from(">H", p_rom, a)[0]
     _, _, recs = vp_waves.stage_records(p_rom, stage)
@@ -1702,6 +1717,8 @@ def stage_types(p_rom, stage):
     # pointer set from outside, and finds branches never taken (stage 2: the crab
     # leads to $42 then $25, the boss of stage 3): it is only printed as a hint
     for t in SPAWNED_TYPES.get(stage, ()):
+        add(t)
+    for t in DEATH_TYPES.get(stage, ()) + (DEATH_DECOR.get(stage, ()) if DEATH_DECOR_ON else ()):
         add(t)
     import vp_paths
     todo = [(r["type"], r["param"]) for r in recs if r["type"] != 0xFF]
@@ -2093,6 +2110,12 @@ def main_render():
         ("FLYIN", 0x5E, range(rom_frame_count(p_rom, 0x5E))),   # fly-in shadow ($8BCA)
         ("SHIELD", 0x40, range(8)),     # shield
     ]
+    global DEATH_DECOR_ON
+    DEATH_DECOR_ON = DEBRIS = n_planes >= 6     # the debris of the objects ($E860, src/vp.s)
+    if DEBRIS:                      # the graphics of their animations (table $20008)
+        SPRITE_SETS += [("EXPL37", 0x37, range(rom_frame_count(p_rom, 0x37))),
+                        ("EXPL21", 0x21, range(rom_frame_count(p_rom, 0x21))),
+                        ("EXPL4D", 0x4D, range(rom_frame_count(p_rom, 0x4D)))]
     FLIPPED = {"MISSILE"}           # sets followed by their frames flipped horizontally
     pal_cache = {}
 
@@ -2228,6 +2251,7 @@ def main_render():
         slot_rgb = []
         pal_slot = {}
         recipe = []                     # per distinct colour: its centre, its weight
+        fix_recipe = []                 # 4 planes: (distinct colour, entry, weight) of the fixed centres
         for p in used_pals:
             key = tuple(floor_pals[p])
             if key not in key_to_slot:
@@ -2351,6 +2375,7 @@ def main_render():
                 # floor would take nearly all of them: rare sprite colours went beige)
                 k_spr = PAL_FEW_SPRITES if max_colors <= 15 else max_colors * 2 // 7
                 fixed, fix_rgb, wfx = np.zeros((0, 3)), [], np.zeros(len(rgbs))
+                fix_out, fix_w8 = [], []        # (the fixed centres' colours and recipes, integers)
                 if max_colors <= 15:           # the ship's and the shots' own centres (sorted
                     names = list(sets)         #  colours: the same choice in every stage)
                     wx = sum(wset[names.index(n)] for n in PAL_FIXED_SETS)
@@ -2365,6 +2390,16 @@ def main_render():
                     fix_rgb = [tuple(int(round(v)) for v in np.average(pts[xsel][lbx == q], axis=0,
                                                                        weights=wfx[xsel][lbx == q]))
                                for q in range(len(fixed))]
+                    # (the same in integers, for the palette: weights 1-255 per centre, fix_recipe:
+                    # the converter in C makes it so; fix_rgb steers the k-means, as before)
+                    for q in range(len(fixed)):
+                        m = xsel[lbx == q]
+                        top = wfx[m].max()
+                        w8 = [max(1, int(round(255 * wfx[i] / top))) for i in m]
+                        tot = sum(w8)
+                        fix_out.append(tuple((2 * sum(w * rgbs[i][c] for w, i in zip(w8, m)) + tot) // (2 * tot)
+                                             for c in range(3)))
+                        fix_w8.append(list(zip(m.tolist(), w8)))
                     if X_pal is not X and PAL_OKLAB:
                         X = X_pal
                         fixed = pal_space(fix_rgb)
@@ -2422,8 +2457,9 @@ def main_render():
                     crgb[newc[k]] = tuple((2 * sum(int(w8[i]) * rgbs[i][c] for i in m) + tot) // (2 * tot)
                                           for c in range(3))
                 for k in used:                 # the fixed centres: the ship's and shots' colour
-                    if k < nfix:               #  (study: not in the recipe, conv.c)
-                        crgb[newc[k]] = fix_rgb[k]
+                    if k < nfix:               #  (their own recipe: fix_recipe)
+                        crgb[newc[k]] = fix_out[k]
+                        fix_recipe += [(i, newc[k], w) for i, w in fix_w8[k]]
                 recipe = [(newc[lab[i]], int(w8[i])) for i in range(len(rgbs))]
                 if os.environ.get("VP_PALSTAT"):  # (study: colours, weights, their centres)
                     import json
@@ -2947,7 +2983,7 @@ def main_render():
                 vmt_cases.append(dict(kind=k, type=parts[k]["type"], script=parts[k]["script"],
                                       param=param, angle=ang, u=u, v=v, pv=pv[0], pu=pv[1],
                                       pos16=pos16, frames=VMT_FRAMES, area=area))
-        info = dict(recipe=recipe, sets=sets, tabs={n: len(t) for n, t in tabs.items()}, vmt=vmt_cases,
+        info = dict(recipe=recipe, fix_recipe=fix_recipe, sets=sets, tabs={n: len(t) for n, t in tabs.items()}, vmt=vmt_cases,
                     parts=parts, first=first_part, set_lists=set_lists)
         print(f"Stage {stage}: {len(blob)} bytes")
         return bytes(blob), hdr, fixed, info
@@ -3162,6 +3198,8 @@ def main_render():
         f.write(f"VP_NPLANES\tequ\t{n_planes}\n")
         if max_colors <= 15 and PAL_SECTIONS > 1:
             f.write("VP_SECTIONS\tequ\t1\t\t; palettes per section (SH_NSEC, SH_SECTAB)\n")
+        if DEBRIS:
+            f.write("VP_DEBRIS\tequ\t1\t\t; the debris of the objects (table $20008)\n")
         f.write(f"VP_FLOOR_ROWS\tequ\t{FLOOR_ROWS}\t\t; rows of 16 px (the image wraps)\n")
         f.write(f"VP_FLOOR_Y0\tequ\t{NG_FLOOR_Y0 + Y_CROP}\t\t; image row on line 0 = Y0 - pos/2\n")
         pl_ox = (SCR_W - 32) // 2
@@ -3240,16 +3278,27 @@ def main_render():
         f.write(struct.pack(">L", vp_id))
 
     # for the converter in C: the palettes' recipes, the layout
-    with open(os.path.join(DATA, "recipe.h"), "w") as f:
+    # (6 planes: recipe.h; 4 planes: recipe4.h, its names ending in 4; both in the converter)
+    sfx = "" if n_planes == 6 else f"_p{n_planes}"
+    with open(os.path.join(DATA, f"recipe{sfx.replace('_p', '')}.h"), "w") as f:
         f.write("/* generated by tools-py/make_vp.py: do not edit.  Our choices of colours: per stage, per\n"
-                " * distinct colour (in the order the converter meets them), its palette entry, its weight */\n")
-        f.write(f"#define VP_LAYOUT 0x{vp_id:08X}ul\n")
+                " * distinct colour (in the order the converter meets them), its palette entry, its weight;\n"
+                " * 4 planes: the fixed centres (distinct colour.w, entry, weight), the launch area (per colour\n"
+                " * sorted: entry, weight) */\n")
+        f.write(f"#define VP_LAYOUT{sfx.upper()} 0x{vp_id:08X}ul\n")
+        def carray(name, vals, n, per=24):
+            f.write(f"#define {name.upper()}_N {n}\nstatic const unsigned char {name}[] = {{\n")
+            for i in range(0, len(vals), per):
+                f.write("\t" + " ".join(f"{v}," for v in vals[i:i + per]) + "\n")
+            f.write("\t0\n};\n")
         for s in STAGES:
             r = built[s][3]["recipe"]
-            f.write(f"#define RECIPE{s}_N {len(r)}\nstatic const unsigned char recipe{s}[] = {{\n")
-            for i in range(0, len(r), 12):
-                f.write("\t" + " ".join(f"{c},{w}," for c, w in r[i:i + 12]) + "\n")
-            f.write("};\n")
+            carray(f"recipe{s}{sfx}", [v for cw in r for v in cw], len(r))
+            if sfx:
+                fr = built[s][3]["fix_recipe"]
+                carray(f"fixrec{s}{sfx}", [v for i, e, w in fr for v in (i >> 8, i & 255, e, w)], len(fr))
+        if sfx:
+            carray(f"a0rec{sfx}", [v for cw in a0_info["recipe"] for v in cw], len(a0_info["recipe"]))
 
     # VM self-test cases (VMT.PRG, stage 1) and the same list for tools-py/vmt_compare.py
     vmt_stage = next((int(a.split("=")[1]) for a in sys.argv if a.startswith("--vmt-stage=")), 1)

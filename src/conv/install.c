@@ -1,5 +1,6 @@
 /* install.c - the converter's run, the same on every machine: the ROMs (zip or files), the sounds, then
- * the files of conv.c.  VPID.DAT last (the game asks for it): after an interrupted run, VP.PRG starts again. */
+ * the files of conv.c (the 6-plane game's, the 4-plane game's, or both).  VPID.DAT last (the game asks for
+ * it): after an interrupted run, the game starts it again. */
 #include "zip.h"
 #include "install.h"
 
@@ -43,7 +44,7 @@ static void sndv_write(u8 *t)
 }
 
 /* the ROMs found? (files: the sizes and CRC are checked when they are loaded) */
-void install(const char *zip)
+void install(const char *zip, int modes)
 {
 	u32 i;
 	u8 *t;
@@ -69,7 +70,7 @@ void install(const char *zip)
 		if (miss)
 			p_fail("Nothing converted.");
 	}
-	p_begin();
+	p_begin(modes);
 	p_say("Sounds");
 	t = p_alloc(roms[R_V1].size);
 	load(R_M, t);
@@ -92,7 +93,10 @@ void install(const char *zip)
 	load(R_C2, rom_c2);
 	if (from_zip)
 		f_close();
-	conv_all();
+	if (modes & M_6)
+		conv_all(6);
+	if (modes & M_4)
+		conv_all(4);
 }
 
 void p_emit_raw(const char *name, const u8 *d, u32 n)

@@ -975,6 +975,17 @@ obj_boxes:
 ; damage is summed; gate fans spin, capsules break, the others lose hit points
 ; (every other test).  Preserves all registers.
 obj_hit:
+	btst	#VF_KILL,E_VFLAGS(a0)	; removed by its script ($CECE): a part
+	beq.s	.nkill			;  leaves the chain (a first part: the
+	tst.l	E_PARENT(a0)		;  object loop removes it)
+	beq.s	.quick
+	move.l	a1,-(sp)
+	move.l	a0,a1
+	bsr	remove_part
+	move.l	(sp)+,a1
+	rts
+.nkill:	btst	#VF_DYING,E_VFLAGS(a0)	; on its death path ($CDEA): no hits
+	bne.s	.quick
 	cmp.b	#8,KT_STATE(a2)		; items: only $BACE
 	beq.s	.quick
 	tst.w	E_SUB(a0)

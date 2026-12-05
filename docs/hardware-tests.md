@@ -33,6 +33,8 @@ Prepared by `scripts/kit-test.sh` in `kit-test/` (to copy into one folder of the
 | A8 | Quit and start again (2nd run in the same session) | Esc in a game, then VP.PRG again from the desktop, 3 times | each start like the first one, with the sound | KO (2026-11-28, f660832): once a black screen locked, once a reset, once OK. Cause: `Dsp_ExecProg` assumes the TOS loader in the DSP, our program still ran there (beast, tempest, wingcommander: the same). Now `Dsp_ExecBoot` of `loader.a56`, then the program through it (`snd.i`); Hatari + TOS 4.04: 6 starts in a row OK (but also before: not reproduced there). OK on the real Falcon (2026-11-28, 2017743) |
 | A9 | Fades (palette at the VBL of its picture) | end of the launch, fade-in of stage 1 | no band of the next picture's colours, no lines | OK (2026-11-28, f660832) |
 | A3 | Memory detection | 14 MB, then 4 MB | version chosen as planned | - |
+| A10 | The game made for the machine (since 2026-11-30: `VP.PRG` starts `VP4.PRG` or `VP6.PRG`, src/vpboot.s) | a folder with VP.PRG, VP4.PRG, VP6.PRG, INSTALL.PRG, viewpoin.zip and no DATA: VP.PRG on the stock Falcon (CT60 off), then with the CT60 | stock: INSTALL.PRG says "VP4.PRG (16 colours...)", makes DATA\P4 (and the sounds), the game in 16 colours; with the CT60: INSTALL.PRG again, "VP6.PRG (64 colours...)", DATA, the game in 64 colours with the big explosions. Then each start goes straight to its game | - |
+| A11 | The screen of the machine (since 2026-12-05, `src/hardware.i`, shown by VP.PRG) | VP.PRG on the stock Falcon (real TOS 4.04), then with the CT60; RGB and VGA | the machine, the processor (68030, 16 MHz; the CT60: 68060), the TOS (4.04), the monitor, the memories, DSP: YES, GAME: VP4.PRG, 16 COLOURS (stock) / VP6.PRG, 64 COLOURS (CT60), VERSION 0.9.2; 3 s or a key, then the game | - |
 | A4 | Reading the .DAT files on a real disk | IDE / CF / SCSI; time the loadings | no error; durations noted (Hatari: almost instant) | - |
 | A5 | Started from a subfolder | kit in `C:\VP\` | the .DAT files are found | - |
 | A6 | With accessories / AUTO (NVDI...) | usual setup | no conflict (IKBD and VBL hooked) | - |
@@ -145,6 +147,19 @@ image, `MAX_TICKS`: 125 images = the cap).
 | P13 | `VPP35A.PRG` (P11 + P12 + P14) | logic 8.5, draw 32.5 ms/image, 17.6 images/s | logic 13.9, draw 68.6: 15.6 s: +0.2 % (variant removed) |
 | P14 | `VPD36U.PRG` (sprites: the shifted rows' 3 plane pairs unrolled) | 30.2 ms per image (VPD36: 26.9; Hatari's i-cache: unrolled loops slower there) | 55.7 ms (VPD36 the same day 54.1): slower here too (variant removed) |
 
+## D. The debris of the objects (6 planes, 2026-11-30)
+
+The explosions of the original (their own graphics, sequences of several explosions, moving with the
+floor), the craters and ruins left by the death paths. Not in the 4-plane mode (the stock
+Falcon's): to test on an accelerated Falcon (CT60) first; D2 says what they cost on a stock one.
+
+| No. | Test | Expected | Result |
+|---|---|---|---|
+| D1 | `VP.PRG`, stage 1: destroy turrets, a hangar, cog rings | a crater where each turret was, the hangar's ruin left on the floor, big explosions in steps on the hangars and cog rings; the explosions slide with the floor | - |
+| D2 | `RUNALL.PRG` (P1-P3 against the table of P) | a little slower where many objects are destroyed (VPP35: the cog rings and towers); note images/s and draw ms | - |
+| D3 | stage 1's boss destroyed | its parts explode in steps, then STAGE 1 CLEAR and stage 2 | - |
+| D4 | `VPK.PRG` (scripted game, invulnerable ship, every object destroyed once left of x 260): watch stage 1 to its boss, then stage 2 | as D1 and D3 without playing: craters, ruins, explosions in steps, the boss's death, STAGE 1 CLEAR; in the 4-plane folder the same deaths with the single explosion and no crater | - |
+
 ## Q. The 4-plane mode (kit folder `VIEWPT4`, `make p4`, `P4=1 scripts/kit-test.sh`)
 
 The same game in 4 planes: 15 colours per stage (3 fixed for the ship and the shots, CIELAB + OKLab:
@@ -157,7 +172,7 @@ show its own.
 
 | No. | Test | Expected | Result |
 |---|---|---|---|
-| Q1 | `VP.PRG` of VIEWPT4: title, a game, the launch, stage 1 | the game as in 6 planes but fewer colours (stage 1: blue stripes, green stripes, the ship blue and white); the HUD's texts in their colours (1UP yellow, HIGH SCORE red, digits white, INSERT COIN cyan), no streak at the left of line 184, no flicker of the HUD's colours | - |
+| Q1 | `VP.PRG` of VIEWPT4: title, a game, the launch, stage 1 | the game as in 6 planes but fewer colours (stage 1: blue stripes, green stripes, the ship blue and white); the HUD's texts in their colours (1UP yellow, HIGH SCORE red, digits white, INSERT COIN cyan), no streak at the left of line 184, no flicker of the HUD's colours | KO (2026-12-05, video): the game right, but the HUD's labels dark grey, the digits white (as under Hatari). Not the raster: the band's background (VP_HUD_BG = 16) set plane 4 under the glyphs' 4 planes, their pixels 16 + n, outside hud_pal (only the white, 17, in colour). Now background 0 (`hud_bg_group`); Hatari with hud_pal on the whole frame: 1UP yellow, HIGH SCORE red, INSERT COIN cyan. To redo |
 | Q2 | `RUNALL.PRG` of VIEWPT4 (RESULTS.TXT, PROF.DAT) | Hatari: VPP35 26.8 images/s, logic 8.5 ms/tick, draw 21.3 ms/image (6 planes: 18.5, 9.2, 29.0); VPP35NS 32.5 images/s; VPD36 19.7 ms (26.7); SMB as in 6 planes (the same drawing) | - |
 | Q3 | VGA | the HUD band's colours from its first line (counts doubled, the window lower) | - |
 | Q4 | `VP.PRG`: the Sammy intro at the start | as E7 in 6 planes (its 45 colours, the logo smooth); then the title clean (no stray colours where the logo was); the band (CREDIT 00) in the title's colours | - |

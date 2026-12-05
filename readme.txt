@@ -29,11 +29,11 @@ The ranking is not kept when the machine is switched off.
 ------------------------------------------------------------------------------
 
   - Atari Falcon030, 14 MB of ST-RAM, RGB monitor / TV (PAL 50 Hz) or VGA
-    monitor; 26 MB free on the hard disk or memory card (10 MB when the
-    conversion is made on a PC or a Mac); the game needs about 12.4 MB of
-    free memory: without an accelerator card, keep the AUTO programs and
-    accessories few (if too little is free, the game plays without sound and
-    says so when you quit);
+    monitor; free on the hard disk or memory card: 20 MB on a stock Falcon,
+    27 MB with an accelerator card (14 MB when the conversion is made on a
+    PC or a Mac); the game needs about 12.4 MB of free memory: without an
+    accelerator card, keep the AUTO programs and accessories few (if too
+    little is free, the game plays without sound and says so when you quit);
   - your own MAME ROM set "viewpoin" (viewpoin.zip, not included).
 
 
@@ -44,9 +44,9 @@ The ranking is not kept when the machine is switched off.
 On the Falcon (about 4 minutes):
 
   1. copy the folder VIEWPT to the Falcon, and your viewpoin.zip into it;
-  2. run VP.PRG. The first time, it starts the converter (INSTALL.PRG): press
-     Return; it checks the ROMs, makes the folder DATA, then the game starts.
-     It shows its steps, the first one takes about a minute.
+  2. run VP.PRG. The first time, the game starts the converter (INSTALL.PRG):
+     press Return; it checks the ROMs, makes the folder DATA, then the game
+     starts. It shows its steps, the first one takes about a minute.
 
   After that VP.PRG starts the game at once; viewpoin.zip is not needed any
   more. The files of the set also do, without the zip: next to VP.PRG or in a
@@ -74,9 +74,21 @@ their size and CRC32, whatever their names:
 The data files go with their version of VP.PRG: with a new version, VP.PRG
 starts the converter again if it must (keep viewpoin.zip for that).
 
-  VP.PRG         the game: the only program to run
-  INSTALL.PRG    the converter, started by VP.PRG when needed
-  DATA           the data files
+  VP.PRG         the only program to run: it shows the machine found, then
+                 starts the game made for the
+                 machine, VP4.PRG on a stock Falcon, VP6.PRG with an
+                 accelerator card (a 68040 or 68060, fast RAM) or on a TT
+  VP4.PRG        the game in 16 colours (4 planes): fast enough for a stock
+                 Falcon; its data files in DATA\P4
+  VP6.PRG        the game in 64 colours (6 planes), with the original's big
+                 explosions, craters and ruins; its data files in DATA
+  INSTALL.PRG    the converter, started by the game when needed: it makes the
+                 data files of that game only (run alone: those of the game
+                 VP.PRG starts on this machine)
+  DATA           the data files (the sounds: both games)
+
+Either game can also be run by itself: VP6.PRG on a stock Falcon is the
+whole picture, slower.
 
 
 ------------------------------------------------------------------------------
@@ -99,7 +111,8 @@ starts the converter again if it must (keep viewpoin.zip for that).
     (59 frames a second), whatever the number of images displayed.
   - Original music and sounds: the sound driver on the 68030, the YM2610
     played by the DSP56001.
-  - 320x200 in 64 colours, chosen for each stage.
+  - 320x200 in 64 colours chosen for each stage (VP6.PRG), or 16 (VP4.PRG,
+    the stock Falcon's: 15 per stage, the score band in colours of its own).
   - RGB / TV and VGA monitors; clean return to the desktop.
 
 

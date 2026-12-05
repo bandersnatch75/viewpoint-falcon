@@ -540,3 +540,70 @@ repeated in `CLAUDE.md` (Architecture decisions).
   constant entries, a kind seen in one part only gets that part's entries too; the entries change
   one by one 240 px apart. Measured: no gain over one palette (stage 3: 1 %, stage 1: worse), seams
   where the cells' mappings change. Kept as a study.
+
+## 2026-11-30: death paths and the debris of the objects
+- Death paths (path opcode $30, docs/analysis.md "Explosions"), in both modes: `E_DEATH`; at the
+  kill, `destroy_part` gives the part its death path instead of removing it (`VF_DYING`: no more
+  hits nor contact, `obj_hit`), counted at its removal (op $31; a part with op $31: `remove_part`).
+  Brought: the craters of the turrets, the ruins of the hangars, the items dropped by the last
+  saucer of a formation, the crab's leftovers ($42, then $25), the bosses' parts dying in steps.
+  New types in the stages (`DEATH_TYPES`: $42, $25 in stages 2 and 5; `DEATH_DECOR`: the crater
+  $3F in stages 1 and 4, 6 planes and more only), in `conv.c`'s lists too.
+- The debris (`VP_DEBRIS`: 6 planes and more; the 4-plane mode keeps the one 12-frame explosion
+  fixed on the screen, for its speed): the original's table `$20008` and animations read in the
+  ROM copy at run time, the 32 explosion objects of `$E976` (`debris_pool`, `debris_frame` once
+  per original frame, `debris_place`, `debris_draw`): their own graphics ($37, $21, $4D added to
+  the common sets: `EXPL37`, `EXPL21`, `EXPL4D`), the sequences of several explosions (cog rings,
+  hangars, bosses), moving with the floor; a sound per explosion. In the frozen game (ship lost)
+  they keep animating. The largest stage file grows to 3.90 MB (`CONV_BLOB`).
+- Test variant `VPK.PRG` (`-DSTICKTEST -DINVULN -DKILLTEST=260`): VPS where every object with hit
+  points is destroyed left of column 260 (death paths and debris of each kind; stage 1: turrets
+  near VBL 1880 and 3700, hangars 3700, cog rings 5000, the boss 7650 then STAGE 1 CLEAR).
+
+
+## 2026-11-30: the game made for the machine (VP.PRG, VP4.PRG, VP6.PRG)
+
+- The owner's choice: the stock Falcon plays the 4-plane game, the accelerated machines the 6-plane one
+  (with the debris). The engine is assembled for its plane count (VP_NPLANES), so there are two games:
+  `VP6.PRG` (6 planes, DATA\) and `VP4.PRG` (4 planes, its files in DATA\P4\: VP.DAT, STGn.DAT,
+  VPID.DAT; the sound files of DATA\ shared). `VP.PRG` (src/vpboot.s, 400 bytes) starts one of them and
+  passes its command line on: VP6.PRG with a 68040 / 68060 (cookie `_CPU`), on a TT (`_MCH`: its
+  4-plane HUD would have no raster there), or with 1 MB of fast RAM or more (Mxalloc mode 1: CT2,
+  Centurbo 2...); else VP4.PRG. A Falcon sped up without fast RAM: VP4.PRG. The player can run either
+  game himself. (A launcher rather than the 6-plane program starting the other: it stays resident
+  while the game runs, and the ST-RAM is what the stock Falcon lacks.)
+- The converter in C makes the 4-plane files too (`conv_all(planes)`: the plane count of the tiles,
+  floor, images and glyphs, 15 colours, the HUD glyphs and `hud_pal` from the band's own palette
+  (`hud_raster`), the title merged down to 15, the launch area from a recipe, no debris sets nor crater
+  types), the same to the byte as make_vp.py (`scripts/conv_test.sh`: both modes). The two palettes of
+  the 4-plane mode that were computed in floats now have integer recipes too (`recipe4.h`): the launch
+  area's (`lab_reduce`: weights 1-255 per centre, as the stages') and the ship's and shots' fixed
+  centres (`fix_recipe`); the files did not change by a byte (the Videl's 6 bits).
+- INSTALL.PRG makes one game's files: the game that runs it says which (command line `G`/`V`, then
+  `4` for VP4.PRG); run by the player, those of the game VP.PRG starts on this machine (the same rule).
+  A card moved to another kind of machine: the other game finds no files and runs INSTALL.PRG again.
+  Disk room asked: 20 MB (4 planes, sounds included), 27 MB (6 planes). The PC converters make both
+  (DATA, DATA/P4; 14 MB compressed).
+- Build: `make` makes the three programs and both data sets (emu/hd/DATA, emu/hd/DATA/P4; emu/hd4 is
+  gone). The test variants (build/tests) are 6-plane programs; the kit's VIEWPT4 folder has the 4-plane
+  ones (`P4=1 scripts/kit-test.sh`). Both kit folders hold the three programs and both data sets.
+- Checked (Hatari): the launcher's choice at 16 MHz (VP4), 32 MHz + fast RAM (VP6), 68060 (VP6), TT (VP6);
+  `scripts/conv_fat.sh` (a FAT16 image, VP.PRG in AUTO, no data): on a stock Falcon VP4.PRG runs
+  INSTALL.PRG, which makes DATA\P4 and the sounds only (3 min 44 s), the same as the build's, then the
+  game; `ACCEL=1` the same with VP6.PRG and DATA.
+
+## 2026-12-05: the 4-plane HUD's colours; the hardware screen
+
+- The screen of the machine, as in our other Falcon games (`src/hardware.i`, from Lost In Fractal
+  Time's): VP.PRG shows it before it starts the game, in TOS text (any desktop resolution): machine,
+  processor, TOS, monitor, ST-RAM, fast RAM, DSP (the sound), the game it chose (VP4.PRG, 16 colours /
+  VP6.PRG, 64 colours) and the version (0.9.2: `release.sh` checks it against its argument); 3 s or
+  a key. A machine that does not fit (not a Falcon030 or TT030, a monochrome monitor, less than 14 MB
+  of ST-RAM + fast RAM): what it needs, a key, back to the desktop. VP4.PRG or VP6.PRG run by
+  themselves: no screen. `release-check.sh` adds 170 VBLs to its key presses for it.
+- The 4-plane HUD (real Falcon, 2026-12-05): the labels dark grey, the digits white, as under Hatari,
+  which hid it (one palette per frame: the band was expected in the play area's colours there). The
+  raster was right; the band's background was VP_HUD_BG (16, the reserved entry of the 6-plane
+  palettes): plane 4 set under glyphs drawn in 4 planes, their pixels 16 + n, outside the 16 entries of
+  hud_pal (17, the HUD's white, by chance white). Now the background is entry 0 of hud_pal (black).
+  Check under Hatari: hud_pal written to the whole frame (a test build) shows the band in its colours.

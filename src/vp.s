@@ -135,6 +135,20 @@ DC_ENTRY	equ	10
 DECOR_WRAP	equ	400		; draw_decor: Neo Geo lines >= this: - 512
 EXPL_TIME	equ	20		; ticks for the 12 frames (orig ~2 frames each at 59 Hz)
 EXPL_ENTRY	equ	6		; x.w, y.w (anchor), timer.w
+	ifd	VP_DEBRIS
+; the debris of the objects ($E860, 6 planes and more): the original's explosion
+; objects (pool a6+$54FE, 32 x $2A, $E976), from its table ($20008) by graphic
+DB_MAX		equ	32
+DB_STATE	equ	0		; .b 0 free, 4 explosion ($E99E), 8 sequence ($E9E0)
+DB_TIME		equ	1		; .b frames left (+$20 / +$1B)
+DB_FRAME	equ	2		; .w gid:frame shown (1-based, 0 none: +$2)
+DB_V		equ	4		; .w v, u (+$16, +$18)
+DB_U		equ	6
+DB_PTR		equ	8		; .l animation step (+$22) / sequence entry (+$1C)
+DB_X		equ	12		; .w anchor on the screen
+DB_Y		equ	14
+DB_ENTRY	equ	16
+	endc
 DL_NEXT		equ	0		; display list entry: .l next of the bucket
 DL_LIST		equ	4		; .l command list
 DL_KEY		equ	8		; .w line of its anchor, 1/16 px
@@ -263,7 +277,7 @@ pre_video:
 	rts
 
 ; data_check: d0.w = 1 the data files are those of this program, 0 no data, -1 of another
-; version (DATA\VPID.DAT, written last: VP_ID).  Uses d0-d2/a0-a2, d6-d7.
+; version (DATA\VPID.DAT, 4 planes DATA\P4\VPID.DAT, written last: VP_ID).  Uses d0-d2/a0-a2, d6-d7.
 data_check:
 	clr.w	-(sp)			; Fopen
 	pea	id_name
@@ -293,10 +307,16 @@ data_check:
 	rts
 
 	section	data
+	if VP_NPLANES=4			; (INSTALL.PRG's command line: 4 the 4-plane files)
+id_name:	dc.b	"DATA",92,"P4",92,"VPID.DAT",0
+install_g:	dc.b	2,"G4",13,0
+install_v:	dc.b	2,"V4",13,0
+	else
 id_name:	dc.b	"DATA",92,"VPID.DAT",0
-install_name:	dc.b	"INSTALL.PRG",0
 install_g:	dc.b	1,"G",13,0
 install_v:	dc.b	1,"V",13,0
+	endc
+install_name:	dc.b	"INSTALL.PRG",0
 msg_noinst:	dc.b	27,"EThe game data (folder DATA) are missing",13,10
 		dc.b	"and INSTALL.PRG, which makes them from",13,10
 		dc.b	"your own MAME ROM set, is not here.",13,10
@@ -897,6 +917,15 @@ logic:
 .lats:	add.w	d2,E_U(a1)
 	lea	ENEMY_ENTRY(a1),a1
 	dbra	d3,.lats
+	ifd	VP_DEBRIS
+	lea	debris_pool,a1		; explosions (a6+$A0C; not the sequences)
+	moveq	#DB_MAX-1,d3
+.latd:	cmp.b	#4,DB_STATE(a1)
+	bne.s	.latdn
+	add.w	d2,DB_U(a1)
+.latdn:	lea	DB_ENTRY(a1),a1
+	dbra	d3,.latd
+	endc
 	lea	shot_pool,a1		; shots, bomb links, missiles (not bomb W)
 	moveq	#SHOT_MAX+BOMB_SLOTS-1,d3
 .latw:	tst.b	PO_LAT(a1)
@@ -951,6 +980,27 @@ logic:
 	beq.s	.estat
 	bsr	run_parts
 .estat:	bsr	obj_state
+	ifd	KILLTEST		; (test: each object with hit points is
+	tst.w	E_HP(a0)		;  destroyed left of column KILLTEST: death
+	beq.s	.nokt			;  paths, debris)
+	btst	#VF_DYING,E_VFLAGS(a0)
+	bne.s	.nokt
+	cmp.w	#KILLTEST,E_X(a0)
+	bgt.s	.nokt
+	cmp.w	#16,E_X(a0)
+	blt.s	.nokt
+	cmp.w	#16,E_Y(a0)
+	blt.s	.nokt
+	cmp.w	#170,E_Y(a0)
+	bgt.s	.nokt
+	move.l	a1,-(sp)
+	move.l	a0,a1
+	bsr	destroy_part
+	move.l	(sp)+,a1
+	tst.w	E_ACT(a0)
+	beq	.enxt
+.nokt:
+	endc
 	bsr	obj_hit_chain		; hits ($CDC6), the parts too
 	tst.w	E_ACT(a0)
 	beq	.enxt
@@ -975,6 +1025,14 @@ logic:
 .ekill:	bsr	kill_chain
 .enxt:	lea	ENEMY_ENTRY(a0),a0
 	dbra	d1,.emov
+	ifd	VP_DEBRIS		; the debris, once per original frame ($E976)
+	move.w	ng_frames,d3
+	bra.s	.dbin
+.dbfr:	moveq	#-CAMERA_DV,d0		; (a6+$A0A: they move with the floor)
+	bsr	debris_frame
+.dbin:	dbra	d3,.dbfr
+	bsr	debris_place
+	endc
 
 	; Display of every part: frame (set index; frames outside the graphic keep
 	; the last one) and anchor X = (u+v)/16, Y = Y0 - (v-u)/32, rounded relative
@@ -1430,6 +1488,9 @@ draw:
 	bsr	dl_add
 .xskp:	addq.l	#EXPL_ENTRY,a4
 	dbra	d6,.xdr
+	ifd	VP_DEBRIS
+	bsr	debris_draw
+	endc
 	bsr	dl_flush
 
 	; Pass 3: the decor objects, over all these objects ($1E0, $5492)
@@ -2539,7 +2600,7 @@ stage_load:
 	movem.l	d0-d3/a0-a3,-(sp)
 	move.w	d0,stage_num
 	add.b	#'0',d0
-	move.b	d0,stg_name+8
+	move.b	d0,stg_digit
 	lea	stg_name,a0
 	move.l	buffer,a1
 	bsr	lzb_load
@@ -2811,6 +2872,12 @@ stage_restart:
 	moveq	#EXPL_MAX*EXPL_ENTRY/2-1,d0
 .cx:	clr.w	(a0)+
 	dbra	d0,.cx
+	ifd	VP_DEBRIS
+	lea	debris_pool,a0
+	move.w	#DB_MAX*DB_ENTRY/2-1,d0
+.cdb:	clr.w	(a0)+
+	dbra	d0,.cdb
+	endc
 	lea	form_flags,a0		; ($FF at a stage start, MAME)
 	moveq	#256/4-1,d0
 .cff:	move.l	#-1,(a0)+
@@ -4359,10 +4426,19 @@ kill_chain:
 	rts
 
 ; destroy_part: the part a1 is destroyed: explosion; a first part takes its
-; parts with it, a part leaves the chain.  Preserves all registers.
+; parts with it, a part leaves the chain.  A part with a death path (op $30)
+; runs it instead ($CE74): no more hits, its script makes the debris and
+; removes it (op $31), counted then.  Preserves all registers.
 destroy_part:
 	movem.l	d0/a0-a2,-(sp)
-	btst	#2,E_FLAGS1(a1)		; a counted object ($CF64, $CFBC): the last one
+	move.l	E_DEATH(a1),d0
+	beq.s	.nodp
+	move.l	d0,E_PC(a1)
+	clr.l	E_DEATH(a1)
+	bset	#VF_DYING,E_VFLAGS(a1)	; (+$57 |= $20, +$1 |= 2)
+	bset	#1,E_FLAGS1(a1)
+	bra	.out
+.nodp:	btst	#2,E_FLAGS1(a1)		; a counted object ($CF64, $CFBC): the last one
 	beq.s	.ncnt			;  clears the stage ($CF86)
 	bsr	section_next
 	subq.b	#1,stg_count
@@ -4401,6 +4477,31 @@ destroy_part:
 	clr.l	E_CHILD(a1)
 	clr.l	E_PARENT(a1)
 .out:	movem.l	(sp)+,d0/a0-a2
+	rts
+
+; remove_part: the part a1 (not a first part) removed by its script (op $31:
+; $CECE, then $CF62): it leaves the chain, without debris.  Preserves all
+; registers.
+remove_part:
+	movem.l	d0/a0,-(sp)
+	btst	#2,E_FLAGS1(a1)		; (a counted part)
+	beq.s	.ncnt
+	bsr	section_next
+	subq.b	#1,stg_count
+	bgt.s	.ncnt
+	st	stage_clear
+.ncnt:	move.l	E_PARENT(a1),a0
+.find:	move.l	E_CHILD(a0),d0
+	beq.s	.gone
+	cmp.l	d0,a1
+	beq.s	.unl
+	move.l	d0,a0
+	bra.s	.find
+.unl:	move.l	E_CHILD(a1),E_CHILD(a0)
+.gone:	clr.w	E_ACT(a1)
+	clr.l	E_CHILD(a1)
+	clr.l	E_PARENT(a1)
+	movem.l	(sp)+,d0/a0
 	rts
 
 ; vm_spawn_record ($2F -> $DFCE, $E000): spawn the record a1 (flags.w u.w v.w
@@ -5051,6 +5152,11 @@ spawn_expl:
 	rts
 
 ; expl_enemy: explosion at the anchor of enemy a1.  Preserves all registers.
+	ifd	VP_DEBRIS
+; (6 planes and more: the debris of its graphic, debris_spawn)
+expl_enemy:
+	bra	debris_spawn
+	else
 expl_enemy:
 	movem.l	d0-d2/a2,-(sp)
 	move.w	E_X(a1),d0
@@ -5079,6 +5185,201 @@ expl_enemy:
 	rts
 	endc
 
+	ifd	VP_DEBRIS
+; debris_spawn ($E860): the debris of the object a1, by its graphic: table
+; ($20008) of the ROM copy, per gid a relative word to kind.w, 0 none; kind 1:
+; one explosion (db_one), 2: a sequence of them ($E890).  Preserves all
+; registers.
+debris_spawn:
+	movem.l	d0-d3/a0/a2,-(sp)
+	move.w	E_KIND(a1),d0
+	lsl.w	#KT_SHIFT,d0
+	lea	kind_table,a2
+	move.b	KT_GID(a2,d0.w),d0
+	ext.w	d0
+	add.w	d0,d0
+	move.l	vm_rombias,a2
+	move.l	$20008(a2),d1
+	add.l	vm_rombias,d1
+	move.l	d1,a2
+	add.w	d0,a2
+	move.w	(a2),d0
+	beq.s	.out
+	add.w	d0,a2
+	move.w	E_V(a1),d2
+	move.w	E_U(a1),d3
+	move.w	(a2)+,d0
+	cmp.w	#1,d0
+	bne.s	.seq
+	bsr	db_one
+	bra.s	.out
+.seq:	cmp.w	#2,d0
+	bne.s	.out
+	bsr	db_slot
+	beq.s	.out
+	move.b	#8,DB_STATE(a0)
+	move.b	#1,DB_TIME(a0)
+	move.w	d2,DB_V(a0)
+	move.w	d3,DB_U(a0)
+	move.l	a2,DB_PTR(a0)
+.out:	movem.l	(sp)+,d0-d3/a0/a2
+	rts
+
+; db_slot: a free slot a0 ($E938), Z set when none.  Uses d0.
+db_slot:
+	lea	debris_pool,a0
+	moveq	#DB_MAX-1,d0
+.f:	tst.b	DB_STATE(a0)
+	beq.s	.ok
+	lea	DB_ENTRY(a0),a0
+	dbra	d0,.f
+	moveq	#0,d0			; (Z)
+	rts
+.ok:	clr.w	DB_FRAME(a0)
+	moveq	#1,d0			; (not Z)
+	rts
+
+; db_one ($E8BA): one explosion at v d2, u d3 + the entry a2 (sound.w, relative
+; word to its animation, dv.w, du.w), a2 moved past it; Z set when no slot was
+; free (a2 kept).  Uses d0/a0.
+db_one:
+	bsr	db_slot
+	beq.s	.out
+	move.b	#4,DB_STATE(a0)
+	move.b	#1,DB_TIME(a0)		; (+$20 = 1: the first step at the next frame)
+	move.w	(a2)+,d0
+	beq.s	.ns
+	bsr	snd_req
+.ns:	move.l	a2,DB_PTR(a0)
+	move.w	(a2)+,d0
+	ext.l	d0
+	add.l	d0,DB_PTR(a0)
+	move.w	(a2)+,d0
+	add.w	d2,d0
+	move.w	d0,DB_V(a0)
+	move.w	(a2)+,d0
+	add.w	d3,d0
+	move.w	d0,DB_U(a0)
+	moveq	#1,d0			; (not Z)
+.out:	rts
+
+; debris_frame: one original frame of the debris ($E976); d0: their motion
+; along v (a6+$A0A).  Preserves all registers.
+debris_frame:
+	movem.l	d0-d4/a0-a2,-(sp)
+	move.w	d0,d4
+	lea	debris_pool,a1
+	moveq	#DB_MAX-1,d1
+.l:	move.b	DB_STATE(a1),d0
+	beq	.n
+	cmp.b	#4,d0
+	bne.s	.seq
+	add.w	d4,DB_V(a1)		; explosion ($E99E): the floor motion, its
+	subq.b	#1,DB_TIME(a1)		;  animation ($5AC0)
+	bne	.n
+	move.l	DB_PTR(a1),a2
+	move.w	(a2)+,d0
+	beq.s	.end			; (0: holds; not in these animations)
+	cmp.w	#$F000,d0
+	bhs.s	.end			; $F000: the end (no other command in them)
+	move.b	d0,DB_TIME(a1)
+	move.w	(a2)+,DB_FRAME(a1)
+	move.l	a2,DB_PTR(a1)
+	bra.s	.n
+.end:	clr.b	DB_STATE(a1)
+	bra.s	.n
+.seq:	subq.b	#1,DB_TIME(a1)		; sequence ($E9E0): its explosions at its
+	bne.s	.n			;  v, u (fixed), then delay.w (0: the next one
+	move.l	DB_PTR(a1),a2		;  now, $FFFF the end)
+	move.w	DB_V(a1),d2
+	move.w	DB_U(a1),d3
+.sq:	bsr	db_one
+	beq.s	.full
+	move.w	(a2)+,d0
+	beq.s	.sq
+	cmp.w	#$FFFF,d0
+	beq.s	.end
+	move.b	d0,DB_TIME(a1)
+	move.l	a2,DB_PTR(a1)
+	bra.s	.n
+.full:	move.b	#1,DB_TIME(a1)		; (no free slot: again at the next frame)
+	move.l	a2,DB_PTR(a1)
+.n:	lea	DB_ENTRY(a1),a1
+	dbra	d1,.l
+	movem.l	(sp)+,d0-d4/a0-a2
+	rts
+
+; debris_place: the anchors of the explosions on the screen, as the objects'
+; (relative to the floor camera).  Preserves all registers.
+debris_place:
+	movem.l	d1-d6/a1,-(sp)
+	lea	debris_pool,a1
+	moveq	#DB_MAX-1,d1
+.l:	cmp.b	#4,DB_STATE(a1)
+	bne.s	.n
+	move.w	DB_U(a1),d2
+	move.w	DB_V(a1),d3
+	move.w	d3,d4
+	add.w	d2,d4			; x16 = u+v
+	ext.l	d4
+	move.l	cam_fx16,d6
+	add.l	d6,d4
+	asr.l	#4,d4
+	asr.l	#4,d6
+	sub.l	d6,d4
+	sub.w	d2,d3			; y16 = 16 Y0 - (v-u)/2
+	asr.w	#1,d3
+	neg.w	d3
+	add.w	#VP_SCREEN_Y0*16,d3
+	ext.l	d3
+	move.l	cam_fy16,d6
+	add.l	d6,d3
+	asr.l	#4,d3
+	asr.l	#4,d6
+	sub.l	d6,d3
+	move.w	d4,DB_X(a1)
+	move.w	d3,DB_Y(a1)
+.n:	lea	DB_ENTRY(a1),a1
+	dbra	d1,.l
+	movem.l	(sp)+,d1-d6/a1
+	rts
+
+; debris_draw: the explosions shown into the display list (by their anchor
+; line, as the small explosions).  Uses d0-d2/d6/a0-a4.
+debris_draw:
+	lea	debris_pool,a4
+	moveq	#DB_MAX-1,d6
+.l:	cmp.b	#4,DB_STATE(a4)
+	bne.s	.n
+	move.w	DB_FRAME(a4),d0
+	moveq	#0,d2
+	move.b	d0,d2
+	subq.w	#1,d2
+	bmi.s	.n			; (frame 0: none yet)
+	lsr.w	#8,d0
+	lea	db_sets,a3		; the set of its graphic
+.s:	move.w	(a3)+,d1
+	bmi.s	.n
+	cmp.w	d1,d0
+	beq.s	.g
+	addq.l	#4,a3
+	bra.s	.s
+.g:	move.l	buffer,d1
+	add.l	(a3),d1
+	move.l	d1,a3
+	move.w	DB_X(a4),render_ox
+	move.w	DB_Y(a4),d0
+	move.w	d0,render_oy
+	asl.w	#4,d0
+	addq.w	#8,d0
+	move.w	d0,dl_key
+	bsr	dl_add
+.n:	lea	DB_ENTRY(a4),a4
+	dbra	d6,.l
+	rts
+	endc
+	endc
+
 	section	data
 	ifd	RENDER_MODE
 	include	"vpkinds.i"
@@ -5086,9 +5387,28 @@ expl_enemy:
 stage_copy:	dc.l	kind_table,type_kind,restart_table,gate_table,wall_posts
 		dc.l	floor_limit_list,hud_glyphs,overlay_glyphs,0
 ; one 16-pixel group of the HUD background colour on the 8 planes
+	ifd	VP_DEBRIS
+; the graphics of the debris animations: gid.w, offset of its set in the data
+db_sets:	dc.w	$4E
+		dc.l	VP_EXPL
+		dc.w	$37
+		dc.l	VP_EXPL37
+		dc.w	$21
+		dc.l	VP_EXPL21
+		dc.w	$4D
+		dc.l	VP_EXPL4D
+		dc.w	-1
+	endc
+; the HUD band's background, one group of planes. 4 planes (VP_HUD_RASTER): entry 0 of hud_pal,
+; black (VP_HUD_BG set a plane above the glyphs' 4: their pixels 16 + n, outside the band's
+; palette: labels dark on the real Falcon, 2026-12-05)
+	ifd	VP_HUD_RASTER
+hud_bg_group:	dcb.w	8,0
+	else
 hud_bg_group:	dc.w	-(VP_HUD_BG&1),-((VP_HUD_BG>>1)&1),-((VP_HUD_BG>>2)&1)
 		dc.w	-((VP_HUD_BG>>3)&1),-((VP_HUD_BG>>4)&1),-((VP_HUD_BG>>5)&1)
 		dc.w	-((VP_HUD_BG>>6)&1),-((VP_HUD_BG>>7)&1)
+	endc
 	ifd	STICKTEST
 ; tick limit.w, stick bits.w (up 1, down 2, left 4, right 8) until it
 ITEMTEST_SHIELD	equ	700
@@ -5104,8 +5424,15 @@ tilt_step:	dc.w	-TILT_ACCEL*21,-TILT_ACCEL*SHIP_DU,0
 ship_tilt_frames:	dc.b	$80+12,11,10,9,$80+6,5,4,3,$80+0
 	even
 	endc
+; (the 4-plane game: its own files in DATA\P4\, the sounds in DATA\ as the 6-plane one's)
+	if VP_NPLANES=4
+name_dat:	dc.b	"DATA",92,"P4",92,"VP.DAT",0
+stg_name:	dc.b	"DATA",92,"P4",92,"STG"
+	else
 name_dat:	dc.b	"DATA",92,"VP.DAT",0
-stg_name:	dc.b	"DATA",92,"STG1.DAT",0	; (the digit patched: + 8)
+stg_name:	dc.b	"DATA",92,"STG"
+	endc
+stg_digit:	dc.b	"1.DAT",0		; (the digit patched)
 msg_memory:	dc.b	"Not enough memory: 14 MB are needed.",13,10,0
 msg_file:	dc.b	"The game data (folder DATA) cannot be",13,10	; (40 columns: the desktop)
 		dc.b	"read: delete them and run VP.PRG again",13,10
@@ -5350,6 +5677,9 @@ ship_anim:	ds.b	1		; engine cycle 0..11
 wave_ptr:	ds.l	1		; next entry of the stage wave table
 stage_tick:	ds.w	1		; ticks since the stage (re)start
 expl_data:	ds.b	EXPL_MAX*EXPL_ENTRY	; x.w, y.w, timer.w per slot
+	ifd	VP_DEBRIS
+debris_pool:	ds.b	DB_MAX*DB_ENTRY		; see DB_*
+	endc
 score:		ds.l	1
 next_life:	ds.l	1
 lives:		ds.w	1

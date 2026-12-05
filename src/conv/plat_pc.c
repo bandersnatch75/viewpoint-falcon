@@ -1,5 +1,6 @@
 /* plat_pc.c - the converter on a PC, a Mac or Linux: vpconv [viewpoin.zip or folder] [DATA folder].
- * The data files compressed (tools-c/lzb.c), the same as the build's. */
+ * The data files of both games (VP6.PRG: DATA, VP4.PRG: DATA/P4) compressed (tools-c/lzb.c), the same
+ * as the build's. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -77,17 +78,32 @@ int find_file(u32 r, u8 *dest)
 	const char *p = rom_file(r);
 	return p && file_rom(r, p, dest);
 }
+static int sub4;			/* p_folder: DATA/P4 */
 static const char *out_path(const char *name)
 {
 	static char p[1200];
-	snprintf(p, sizeof p, "%s/%s", out_dir, name);
+	snprintf(p, sizeof p, "%s/%s%s", out_dir, sub4 ? "P4/" : "", name);
 	return p;
 }
-void p_begin(void)
+void p_folder(int p4)
+{
+	static char d[1200];
+	sub4 = p4;
+	if (p4) {
+		snprintf(d, sizeof d, "%s/P4", out_dir);
+		mkdir(d, 0777);
+	}
+}
+void p_begin(int modes)
 {
 	mkdir(out_dir, 0777);
 	remove(out_path("VPID.DAT"));
-	printf("Data folder: %s\n", out_dir);
+	if (modes & M_4) {
+		p_folder(1);
+		remove(out_path("VPID.DAT"));
+		p_folder(0);
+	}
+	printf("Data folder: %s (and %s/P4)\n", out_dir, out_dir);
 }
 void w_open(const char *name)
 {
@@ -155,7 +171,7 @@ int main(int c, char **v)
 	}
 	if (c > 2)
 		out_dir = v[2];
-	install(zip);
+	install(zip, M_6 | M_4);
 	printf("\nDone: %ld s.\n", (long)(time(0) - t));
 	leave(0);
 	return 0;

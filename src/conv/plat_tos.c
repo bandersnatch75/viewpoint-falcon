@@ -57,6 +57,30 @@ static u32 supexec_hz(void)		/* the 200 Hz counter */
 	return (u32)r;
 }
 
+/* the machine: accelerated (as VP.PRG, src/vpboot.s: a 68040 / 68060, a TT, fast RAM of 1 MB or more)? */
+static long ck_cpu, ck_mch;
+static long ck_scan(void)		/* (supervisor) the cookie jar */
+{
+	long *const volatile *jar = (long *const volatile *)0x5A0;
+	const volatile long *p = *jar;
+	ck_cpu = 30;
+	ck_mch = 0;
+	if (p)
+		for (; p[0]; p += 2) {
+			if (p[0] == 0x5F435055L)	/* _CPU */
+				ck_cpu = p[1];
+			if (p[0] == 0x5F4D4348L)	/* _MCH */
+				ck_mch = p[1];
+		}
+	return 0;
+}
+static int accelerated(void)
+{
+	__asm__ volatile("movl %0,%%sp@-\n\tmovew #38,%%sp@-\n\ttrap #14\n\taddql #6,%%sp"
+			 : : "r"(ck_scan) : "d0", CLOB);
+	return ck_cpu >= 40 || ck_mch >> 16 == 2 || gd_lw(0x44, -1L, 1) >= 0x100000L;	/* (Mxalloc: fast RAM) */
+}
+
 /* ---- C library: what gcc and the converter use ------------------------------------------------- */
 void *memcpy(void *d, const void *s, __SIZE_TYPE__ n)
 {
@@ -145,10 +169,17 @@ int f_read(u32 pos, void *d, u32 n)
 }
 
 static char path[64];
+static int sub4;			/* p_folder: DATA\P4\ */
+void p_folder(int p4)
+{
+	sub4 = p4;
+	if (p4)
+		gd_l(0x39, (long)"DATA\\P4");	/* Dcreate */
+}
 static const char *data_path(const char *name)
 {
 	char *q = path;
-	const char *s = "DATA\\";
+	const char *s = sub4 ? "DATA\\P4\\" : "DATA\\";
 	while (*s)
 		*q++ = *s++;
 	while ((*q++ = *name++) != 0)
@@ -213,20 +244,37 @@ int find_file(u32 r, u8 *dest)
 	return p && file_rom(r, p, dest);
 }
 
-#define ROOM 26500000u			/* bytes of the data files */
-void p_begin(void)
+/* bytes of the data files: the sounds, the 6-plane game's, the 4-plane game's (stored, not compressed) */
+#define ROOM_SND 3200000u
+#define ROOM_6 23300000u
+#define ROOM_4 16000000u
+static u32 room_mb(int modes)
+{
+	return (ROOM_SND + (modes & M_6 ? ROOM_6 : 0) + (modes & M_4 ? ROOM_4 : 0) + 999999u) / 1000000u;
+}
+void p_begin(int modes)
 {
 	static const char *const files[] = { "VPID.DAT", "VP.DAT", "STG1.DAT", "STG2.DAT", "STG3.DAT", "STG4.DAT", "STG5.DAT",
 		"STG6.DAT", "STG8.DAT", "SNDV.DAT", "SNDM1.DAT", "SNDQ.DAT" };
-	u32 d[4], i;
+	static char msg[] = "Not enough room on the disk:\r\n00 MB are needed.";
+	u32 d[4], i, m, mb = room_mb(modes);
 	void *a = p_alloc(5400000u), *b = p_alloc(6100000u);	/* (the ROMs; conv_all's buffers: fails now) */
 	p_free(b);
 	p_free(a);
 	gd_l(0x39, (long)"DATA");		/* Dcreate */
-	for (i = 0; i < sizeof files / sizeof files[0]; i++)
-		gd_l(0x41, (long)data_path(files[i]));	/* Fdelete (VPID.DAT: no game until the end) */
-	if (gd_lw(0x36, (long)d, 0) == 0 && d[0] * d[2] * d[3] < ROOM && d[0] < 0x10000u)
-		p_fail("Not enough room on the disk:\r\n26 MB are needed.");
+	for (m = 0; m < 2; m++) {		/* Fdelete (VPID.DAT: no game until the end) */
+		if (!(modes & (m ? M_4 : M_6)))
+			continue;
+		p_folder((int)m);
+		for (i = 0; i < sizeof files / sizeof files[0] - (m ? 3 : 0); i++)	/* (the sounds: DATA\) */
+			gd_l(0x41, (long)data_path(files[i]));
+	}
+	p_folder(0);
+	if (gd_lw(0x36, (long)d, 0) == 0 && d[0] * d[2] * d[3] < mb * 1000000u && d[0] < 0x10000u) {
+		msg[30] = (char)('0' + mb / 10);
+		msg[31] = (char)('0' + mb % 10);
+		p_fail(msg);
+	}
 }
 
 static void print_num(u32 n)
@@ -242,20 +290,27 @@ static void print_num(u32 n)
 void c_main(const u8 *basepage)
 {
 	u32 t;
-	char from = basepage[128] ? (char)basepage[129] : 0;	/* run by VP.PRG: G no data, V another version */
+	/* run by the game: G no data, V another version; 4: VP4.PRG's (DATA\P4\), else VP6.PRG's (DATA\).
+	 * Run by the player: the files of the game VP.PRG starts on this machine */
+	char from = basepage[128] ? (char)basepage[129] : 0;
+	int modes = from ? (basepage[128] > 1 && basepage[130] == '4' ? M_4 : M_6) : accelerated() ? M_6 : M_4;
 	print("\33E\33pVIEWPOINT - data converter\33q\r\n\r\n");
 	if (from == 'V')
 		print("The data files are those of another\r\nversion: they must be made again.\r\n\r\n");
-	print("Makes the game's data files (folder\r\n"
-	      "DATA) from your own MAME ROM set,\r\n"
-	      "VIEWPOIN.ZIP. About 26 MB, a few\r\nminutes.\r\n\r\n"
+	print("Makes the game's data files from your\r\n"
+	      "own MAME ROM set, VIEWPOIN.ZIP: those\r\nof ");
+	print(modes & M_4 ? "VP4.PRG (16 colours, for a stock\r\nFalcon: folder DATA\\P4)"
+	      : "VP6.PRG (64 colours, for an\r\naccelerated machine: folder DATA)");
+	print(". About ");
+	print_num(room_mb(modes));
+	print(" MB, a few minutes.\r\n\r\n"
 	      "Return: start    any other key: quit\r\n\r\n");
 #ifndef AUTORUN
 	if ((gd_0(7) & 0xFF) != 13)
 		quit(2);
 #endif
 	t = supexec_hz();
-	install("VIEWPOIN.ZIP");
+	install("VIEWPOIN.ZIP", modes);
 	t = (supexec_hz() - t) / 200;
 	print("\r\nDone: ");
 	print_num(t / 60);
