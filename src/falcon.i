@@ -103,7 +103,7 @@ start:
 	trap	#14
 	addq.l	#4,sp
 	move.w	d0,old_mode
-	bsr	save_videl		; Videl timing registers (SVGA: Screenblaster/Blowup)
+	bsr	save_videl		; the desktop's Videl registers (restore_videl at the exit)
 	lea	$ffff9800.w,a0		; the desktop's palettes (Videl, ST), before any video change:
 	lea	desk_pal,a1		;  given back last at the exit (desk_pal_restore)
 	move.w	#255,d0
@@ -183,7 +183,10 @@ start:
 	lea	14(sp),sp
 	tst.w	machine_tt
 	bne.s	.tt_pr
-	bsr	restore_videl		; Falcon: Videl timing (SVGA modes)
+	move.w	old_mode,d0		; VsetMode(desktop mode) again: VsetScreen(.., 3, mode) of TOS 4.04 keeps
+	bsr	set_pal_mode		;  bits of the game's mode (VERTFLAG: an ST medium VGA desktop, $0099,
+					;  read back $0199 by VsetMode(-1) after the exit, Hatari 2026-12-06)
+	bsr	restore_videl		; Falcon: the desktop's Videl registers, as they were
 	bsr	desk_pal_restore	; the desktop's colours once its mode is back
 	bra.s	.pr
 .tt_pr:	bsr	tt_palette_restore
@@ -604,56 +607,107 @@ clear_margins:
 .f:	movem.l	(sp)+,d0-d1/a0-a1
 	rts
 
-; Save the Videl timing and mode registers (Falcon only, in supervisor mode). Called at startup
-; before any mode change: captures SVGA modes (Screenblaster/Blowup with dhedberg adapter) that
-; VsetMode(-1) may not report. restore_videl writes them back at exit after VsetScreen.
-; Changes a0-a1.
-VIDEL_REGS	equ	17
+; The desktop's Videl state (Falcon only, supervisor mode), saved at startup before any video
+; change; restore_videl writes it back at the exit, after the TOS's VsetMode / VsetScreen (which
+; set the TOS's own variables: mode, addresses, line-A). Saved: the screen address, $ff820a,
+; $ff820e, $ff8210, $ff8265, the horizontal ($ff8282-$ff8290: HHT HBB HBE HDB HDE HSS HFS HEE)
+; and vertical ($ff82a2-$ff82ac: VFT VBB VBE VDB VDE VSS) timings, $ff82c0 (VCO), $ff82c2 (VDM:
+; line doubling, interlace) and the shift mode ($ff8260 ST, $ff8266 Falcon). Order and waits of
+; the Videl save / restore of Miro Kropacek's (mikrosk) ScummVM Atari backend
+; (backends/graphics/atari/atari-graphics-asm.S, 2023), after FreeMiNT: the registers just after
+; a VBL; a mode of the ST shifter (HHT <= $b0, ScummVM's test: ST low, ST medium and the Falcon's
+; 4-colour modes, whose shift mode is $ff8260): $ff8266, then $ff8260, then $ff82c2, $ff8210 and
+; $ff820e again (writing $ff8260 changes them); a Falcon mode (2, 16, 256 colours, true colour, ST
+; high): $ff8266 cleared at a VBL and written at the next one (otherwise monochrome sync errors on
+; a real Falcon: Draco / Yescrew). Also gives back SVGA modes (Screenblaster, Blowup) that
+; VsetMode(-1) does not describe. (Until 2026-12-06: 17 words at shifted offsets: $ff82a0, the
+; read-only VFC counter, written back; HSS and $ff82c2 never; $ff8266 written last, outside a VBL,
+; $ff8260 never: from a 4-colour desktop (ST medium, Falcon 4 colours) the Videl was left reading
+; 4 planes, the desktop scrambled, seen under Hatari too; testers 2026-12-06: the desktop's
+; resolution not given back on a real Falcon, even booted with Control.)
+VS_BASE		equ	0			; 3 bytes: $ff8201, $ff8203, $ff820d
+VS_SYNC		equ	3			; $ff820a (byte)
+VS_OFF		equ	4			; $ff820e
+VS_WRAP		equ	6			; $ff8210
+VS_HSCR		equ	8			; $ff8265 (byte)
+VS_ST		equ	9			; $ff8260 (byte)
+VS_SP		equ	10			; $ff8266
+VS_H		equ	12			; $ff8282-$ff8290 (8 words)
+VS_V		equ	28			; $ff82a2-$ff82ac (6 words)
+VS_VCO		equ	40			; $ff82c0
+VS_VDM		equ	42			; $ff82c2
+VS_STM		equ	44			; -1: a mode of the ST shifter (HHT <= $b0), 0: a Falcon mode
+VS_SIZE		equ	46
+; Changes d0, a0-a2.
 save_videl:
-	lea	$ffff8200.w,a0
 	lea	videl_saved,a1
-	move.w	$0e(a0),(a1)+		; line offset
-	move.w	$10(a0),(a1)+		; VWRAP
-	move.w	$66(a0),(a1)+		; SPSHIFT
-	move.w	$82(a0),(a1)+		; HHT
-	move.w	$84(a0),(a1)+		; HBB
-	move.w	$86(a0),(a1)+		; HBE
-	move.w	$88(a0),(a1)+		; HDB
-	move.w	$8a(a0),(a1)+		; HDE
-	move.w	$90(a0),(a1)+		; HSS
-	move.w	$a0(a0),(a1)+		; VFT
-	move.w	$a2(a0),(a1)+		; VBB
-	move.w	$a4(a0),(a1)+		; VBE
-	move.w	$a6(a0),(a1)+		; VDB
-	move.w	$a8(a0),(a1)+		; VDE
-	move.w	$aa(a0),(a1)+		; VSS
-	move.w	$ac(a0),(a1)+		; VCO
-	move.w	$c0(a0),(a1)+		; VCLK
+	move.b	$ffff8201.w,VS_BASE(a1)
+	move.b	$ffff8203.w,VS_BASE+1(a1)
+	move.b	$ffff820d.w,VS_BASE+2(a1)
+	move.b	$ffff820a.w,VS_SYNC(a1)
+	move.w	$ffff820e.w,VS_OFF(a1)
+	move.w	$ffff8210.w,VS_WRAP(a1)
+	move.b	$ffff8265.w,VS_HSCR(a1)
+	move.b	$ffff8260.w,VS_ST(a1)
+	move.w	$ffff8266.w,VS_SP(a1)
+	lea	$ffff8282.w,a0
+	lea	VS_H(a1),a2
+	moveq	#8-1,d0
+.h:	move.w	(a0)+,(a2)+
+	dbra	d0,.h
+	lea	$ffff82a2.w,a0
+	moveq	#6-1,d0
+.v:	move.w	(a0)+,(a2)+
+	dbra	d0,.v
+	move.w	$ffff82c0.w,VS_VCO(a1)
+	move.w	$ffff82c2.w,VS_VDM(a1)
+	cmp.w	#$b0,$ffff8282.w	; HHT <= $b0: a mode of the ST shifter
+	sle	d0
+	ext.w	d0
+	move.w	d0,VS_STM(a1)
 	rts
 
-; Restore the Videl registers saved by save_videl (Falcon only). Called after VsetScreen, which
-; restores screen addresses and TOS bookkeeping; this fixes up the timing registers for SVGA
-; modes that VsetScreen does not know about. Changes a0-a1.
+; Write back the Videl state saved by save_videl (Falcon only, supervisor mode, interrupts on:
+; Vsync). Preserves the registers.
 restore_videl:
-	lea	$ffff8200.w,a0
+	movem.l	d0-d2/a0-a2,-(sp)
+	bsr	.vbl			; just after a VBL (ScummVM: "avoid flickering")
 	lea	videl_saved,a1
-	move.w	(a1)+,$0e(a0)		; line offset
-	move.w	(a1)+,$10(a0)		; VWRAP
-	move.w	(a1)+,$66(a0)		; SPSHIFT
-	move.w	(a1)+,$82(a0)		; HHT
-	move.w	(a1)+,$84(a0)		; HBB
-	move.w	(a1)+,$86(a0)		; HBE
-	move.w	(a1)+,$88(a0)		; HDB
-	move.w	(a1)+,$8a(a0)		; HDE
-	move.w	(a1)+,$90(a0)		; HSS
-	move.w	(a1)+,$a0(a0)		; VFT
-	move.w	(a1)+,$a2(a0)		; VBB
-	move.w	(a1)+,$a4(a0)		; VBE
-	move.w	(a1)+,$a6(a0)		; VDB
-	move.w	(a1)+,$a8(a0)		; VDE
-	move.w	(a1)+,$aa(a0)		; VSS
-	move.w	(a1)+,$ac(a0)		; VCO
-	move.w	(a1)+,$c0(a0)		; VCLK
+	move.b	VS_BASE(a1),$ffff8201.w	; screen address (high, middle, then low)
+	move.b	VS_BASE+1(a1),$ffff8203.w
+	move.b	VS_BASE+2(a1),$ffff820d.w
+	lea	VS_H(a1),a2
+	lea	$ffff8282.w,a0
+	moveq	#8-1,d0
+.h:	move.w	(a2)+,(a0)+
+	dbra	d0,.h
+	lea	$ffff82a2.w,a0
+	moveq	#6-1,d0
+.v:	move.w	(a2)+,(a0)+
+	dbra	d0,.v
+	move.w	VS_VCO(a1),$ffff82c0.w
+	move.w	VS_VDM(a1),$ffff82c2.w
+	move.w	VS_OFF(a1),$ffff820e.w
+	move.w	VS_WRAP(a1),$ffff8210.w
+	move.b	VS_SYNC(a1),$ffff820a.w
+	move.b	VS_HSCR(a1),$ffff8265.w
+	tst.w	VS_STM(a1)
+	beq.s	.falc
+	move.w	VS_SP(a1),$ffff8266.w	; ST shifter: Falcon shift, ST shift, then what it changed
+	move.b	VS_ST(a1),$ffff8260.w
+	move.w	VS_VDM(a1),$ffff82c2.w
+	move.w	VS_OFF(a1),$ffff820e.w
+	move.w	VS_WRAP(a1),$ffff8210.w
+	bra.s	.f
+.falc:	bsr.s	.vbl			; Falcon mode: $ff8266 cleared at a VBL, written at the next
+	clr.w	$ffff8266.w
+	bsr.s	.vbl
+	move.w	videl_saved+VS_SP,$ffff8266.w
+.f:	movem.l	(sp)+,d0-d2/a0-a2
+	rts
+.vbl:	move.w	#37,-(sp)		; Vsync
+	trap	#14
+	addq.l	#2,sp
 	rts
 
 ; The desktop's palettes saved at startup (Falcon), written back last at the exit, once its mode
@@ -810,7 +864,7 @@ exit_wait:	ds.w	1		; 1: wait for a key after the exit message
 vsync_tick:	ds.l	1		; (vsync in VGA) clock50 at the previous return
 vga_margin:	ds.l	1		; bytes shown before the screen (VGA: centred picture), else 0
 old_mode:	ds.w	1
-videl_saved:	ds.w	VIDEL_REGS	; Videl timing registers saved at startup (save_videl)
+videl_saved:	ds.b	VS_SIZE		; the desktop's Videl state (save_videl)
 desk_pal:	ds.l	256+8		; (Falcon) the desktop's Videl palette, then its ST palette
 videl_mode:	ds.w	1		; mode of the program (VSETMODE_MODE adapted to the monitor)
 vga_monitor:	ds.w	1		; 1: VGA monitor (mon_type = 2)
