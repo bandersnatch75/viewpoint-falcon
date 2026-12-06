@@ -124,6 +124,11 @@ Viewpoint (Neo Geo, 1992): Sammy, Aicom. All graphics, music, sounds, texts
 and game design belong to their authors and rights holders. This port is a
 personal, non-commercial project, not affiliated with them.
 
+Return to the desktop (its screen mode given back exactly on exit): the order
+and the waits of the Videl save / restore of Miro Kropacek's (mikrosk) ScummVM
+Atari backend (backends/graphics/atari/atari-graphics-asm.S, 2023,
+https://github.com/mikrosk/scummvm), itself after FreeMiNT; our own code.
+
 Tools used (not included in the program)
   - vasm (Volker Barthelmann, Frank Wille): 68030 assembler;
   - gcc for m68k-atari-mint (Thorsten Otto): INSTALL.PRG;

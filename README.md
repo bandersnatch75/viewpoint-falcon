@@ -30,3 +30,7 @@ original and the decisions are in `docs/`.
 
 Viewpoint by Sammy and Aicom (1992). All graphics, music, sounds, texts and game design belong to
 their authors and rights holders; this project is not affiliated with them.
+
+Return to the desktop (its screen mode given back exactly on exit): the order and the waits of
+the Videl save / restore of Miro Kropacek's (mikrosk) [ScummVM Atari backend](https://github.com/mikrosk/scummvm)
+(`backends/graphics/atari/atari-graphics-asm.S`, 2023), itself after FreeMiNT; our own code.
