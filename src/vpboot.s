@@ -19,6 +19,10 @@
 	move.w	#$4a,-(sp)		; Mshrink
 	trap	#1
 	lea	12(sp),sp
+MACH_USER	equ	1		; machcheck.i, in user mode: an ST / STE gets a TOS message and the
+MACH_TARGETS	equ	12		;  desktop again (the screen of the machine below needs a Falcon or a
+MACH_MSG	equ	1		;  TT). Up to here, 68000 code only
+	include	"machcheck.i"
 	pea	cookies			; Supexec: _CPU, _MCH
 	move.w	#38,-(sp)
 	trap	#14
@@ -109,6 +113,7 @@ cookies:
 cpu:		dc.l	30		; (no cookie: a 68000-68030)
 mch:		dc.l	0
 hw_ok:		dc.w	0
+mach_msg:	dc.b	"Viewpoint needs an Atari Falcon030",13,10,"or a TT030.",13,10,0
 name6:		dc.b	"VP6.PRG",0
 name4:		dc.b	"VP4.PRG",0
 msg_missing:	dc.b	27,"EVP.PRG starts VP4.PRG (stock Falcon) or",13,10

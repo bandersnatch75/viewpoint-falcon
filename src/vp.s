@@ -48,6 +48,12 @@ SCR_SIZE	equ	320*200
 
 PRE_VIDEO	equ	1		; (pre_video: the first installation)
 
+MACH_TARGETS	equ	12		; machcheck.i: Falcon and TT; other machines: TOS message, desktop
+MACH_MSG	equ	1
+	section	data
+mach_msg:	dc.b	"Viewpoint needs an Atari Falcon030",13,10,"or a TT030.",13,10,0
+	even
+	section	text
 	include	"falcon.i"
 	include	"ikbd.i"
 	include	"lzb.i"

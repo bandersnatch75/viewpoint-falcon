@@ -27,6 +27,7 @@ Prepared by `scripts/kit-test.sh` in `kit-test/` (to copy into one folder of the
 
 | No. | Test | How | Expected | Result |
 |---|---|---|---|---|
+| A0 | Started on a machine that is not a target (needs a Falcon or TT; `src/machcheck.i`, 2026-12-06) | run the program(s) of the zip on an ST or STE (or in an emulator) | its message, "Machine found", a key: the desktop again, no bombs | Hatari (`scripts/machine-test.sh`; TOS 1.04, 1.62, 2.06, 3.06, EmuTOS): OK; real ST / STE: - |
 | A1 | Startup under TOS 4.04 (real TOS, not EmuTOS) | from the desktop | starts without bombs | - |
 | A2 | Return to the desktop | Esc on each screen | desktop intact: resolution, colours, mouse, sound off | - |
 | A6 | Colours (palette) | title screen, stage 1, compare with MAME | the red of the ship, the silver logo | KO (2026-11-28, v0.9.1): no red at all (blue, some yellow); RASTEST's bars right. Cause: `fade_to` (gameover.i) wrote the palette registers byte by byte, the red byte lost on a real Videl (Hatari takes it): now a long word per colour. To redo |
