@@ -44,9 +44,12 @@ PERF_LEN	equ	500		; measure window (ticks from stage tick PERF)
 PROF_BUCKETS	equ	$10000/16	; -DPROFILE: 16-byte buckets of the text (64 KB at most)
 PROF_HEAD	equ	20		; PROF.DAT's header
 	endc
-SCR_SIZE	equ	320*200
+	include	"vp.i"			; (generated: VP_SIZE, VP_TILES, VP_NTILES...)
+SCR_H		equ	VP_PLAY_H+16		; 6 planes: 240 lines, the original's 224 and the HUD band below;
+SCR_SIZE	equ	320*SCR_H		;  4 planes: 200 (falcon.i: rgb_lines)
 
 PRE_VIDEO	equ	1		; (pre_video: the first installation)
+OPTION_60	equ	1		; (falcon.i: want_60, RGB / TV at 60 Hz)
 
 MACH_TARGETS	equ	12		; machcheck.i: Falcon and TT; other machines: TOS message, desktop
 MACH_MSG	equ	1
@@ -57,7 +60,6 @@ mach_msg:	dc.b	"Viewpoint needs an Atari Falcon030",13,10,"or a TT030.",13,10,0
 	include	"falcon.i"
 	include	"ikbd.i"
 	include	"lzb.i"
-	include	"vp.i"			; (generated: VP_SIZE, VP_TILES, VP_NTILES...)
 
 TILE_W		equ	16		; pixels
 TILE_H		equ	16
@@ -72,7 +74,11 @@ PL_V_MAX	equ	$1180
 PL_LIMIT_STEP	equ	$40		; floor side limits: at most $40 per frame
 PL_BOX_X0	equ	$300		; camera box ($9AB0): x16 = u+v
 PL_BOX_X1	equ	$1100
+	ifgt	VP_PLAY_H-200
+PL_BOX_Y0	equ	-$100		; y8 = (v-u)/2
+	else
 PL_BOX_Y0	equ	(VP_SCREEN_Y0+12-PLAY_H)*16	; y8 = (v-u)/2; orig -$100, raised
+	endc
 PL_BOX_Y1	equ	$900		; so the ship stays above the HUD band
 ESHOT_MAX	equ	32		; enemy shot slots (orig pool a6+$4CFE, 32 x $40)
 
@@ -194,13 +200,17 @@ GROUP_CPY	macro
 	endr
 	addq.l	#16-2*VP_NPLANES,\2
 	endm
-FLOOR_BUDGET	equ	3		; floor cells built per tick while scrolling
+	if VP_NPLANES=4			; floor cells built per tick while scrolling, at most (only those
+FLOOR_BUDGET	equ	4		;  needed: 3 was too few with the camera at full speed sideways)
+	else				; (224 lines, columns of 16 cells: 5 left a few images with holes)
+FLOOR_BUDGET	equ	6
+	endc
 FLOOR_ABUDGET	equ	32		; animated cells built again per image
 SCROLL_START16	equ	160*16		; a6+$A12 at a stage start (x16): fixed floors
 FRONT_GROUP	equ	VP_NPLANES*2+2	; front layer ring group: planes 0-5, mask
 FRONT_LINE	equ	32*FRONT_GROUP	; (no repeated groups: draw_front wraps)
 FRONT_SHIFT	equ	FRONT_LINE*256
-FRONT_BUDGET	equ	3		; front cells built per tick
+FRONT_BUDGET	equ	FLOOR_BUDGET	; front cells built per tick
 LC_CLO		equ	0		; layer context (layer_init, layer_update):
 LC_CHI		equ	2		;  built cells clo..chi x rlo..rhi, the job,
 LC_RLO		equ	4		;  the view and cell routines
@@ -211,7 +221,7 @@ LC_JR		equ	12
 LC_JEND		equ	14
 LC_VIEW		equ	16
 LC_CELL		equ	20
-PLAY_H		equ	184		; lines 0-183: game; 184-199: opaque HUD band
+PLAY_H		equ	VP_PLAY_H	; lines 0 to PLAY_H - 1: game; then 16: opaque HUD band
 HUD_ROW1	equ	PLAY_H		; HUD rows (fix map rows 26, 27), columns of 8 px
 HUD_ROW2	equ	PLAY_H+8
 HUD_LIVES_COL	equ	8		; spare lives (5 at most)
@@ -238,6 +248,15 @@ KEY_COIN	equ	$06		; key "5" (as MAME): a coin
 ; made for this program?  Else INSTALL.PRG makes them (the converter of the player's ROM
 ; set), then the game starts.  -> Z = 1: quit.
 pre_video:
+	move.l	basepage,a0		; command line: a "6" (VP.PRG's choice, or the player's): 60 Hz
+	lea	$80(a0),a0
+	moveq	#0,d0
+	move.b	(a0)+,d0
+	bra.s	.cl
+.cn:	cmp.b	#'6',(a0)+
+	bne.s	.cl
+	move.w	#1,want_60
+.cl:	dbra	d0,.cn
 	bsr	data_check
 	tst.w	d0
 	bgt.s	.ok
@@ -309,6 +328,38 @@ data_check:
 .none:	moveq	#0,d0
 	rts
 
+; tick_rate: one tick per VBL at 60 Hz (tick60): one original frame per tick and per image, no
+; double step (59.185 original frames on 50 ticks: one tick in five moved by two); 1.4 % faster
+; than the original.  For a display at 60 Hz (measured) and a machine that follows: a 68040 /
+; 68060, or asked for (want_60).  Else 50 Hz ticks, as before.  Not on a TT.  Uses d0-d2.
+tick_rate:
+	tst.w	machine_tt
+	bne.s	.x
+	tst.w	vbl_60
+	beq.s	.x
+	tst.w	want_60
+	bne.s	.m
+	cmp.w	#40,cpu_type
+	blo.s	.x
+.m:	move.l	vbl_measured,d0		; (RGB: measured by falcon.i; not in VGA)
+	bne.s	.t
+	move.l	$462.w,d1		; 25 VBLs on the 200 Hz counter: 83 at 60 Hz
+.a:	cmp.l	$462.w,d1
+	beq.s	.a
+	move.l	$4ba.w,d2
+	move.l	$462.w,d1
+	add.l	#25,d1
+.b:	cmp.l	$462.w,d1
+	bhi.s	.b
+	move.l	$4ba.w,d0
+	sub.l	d2,d0
+.t:	cmp.l	#81,d0			; (another rate, an SVGA mode: the 200 Hz counter's ticks)
+	blo.s	.x
+	cmp.l	#86,d0
+	bhi.s	.x
+	move.w	#1,tick60
+.x:	rts
+
 	section	data
 	if VP_NPLANES=4			; (INSTALL.PRG's command line: 4 the 4-plane files)
 id_name:	dc.b	"DATA",92,"P4",92,"VPID.DAT",0
@@ -330,6 +381,7 @@ id_read:	ds.l	1
 	section	text
 
 main:
+	bsr	tick_rate
 	ifd	CACHES_ON		; (test: the 68030's instruction and data caches on, data
 	cmp.w	#40,cpu_type		;  with write allocation; given back at the end)
 	bhs.s	.cno
@@ -542,9 +594,11 @@ main:
 	move.l	d0,d1
 	sub.l	last,d1
 	move.l	d0,last
-	cmp.l	#MAX_TICKS,d1
+	moveq	#MAX_TICKS,d2
+	add.w	tick60,d2		; (as long at 60 Hz)
+	cmp.l	d2,d1
 	bls.s	.nt
-	moveq	#MAX_TICKS,d1
+	move.l	d2,d1
 .nt:
 	endc
 	subq.w	#1,d1
@@ -742,7 +796,20 @@ logic:
 .nocoin:	move.b	d1,coin_key
 	ifd	RENDER_MODE
 	; Original frames to run this tick (59.185 Hz values on 50 Hz ticks)
-	move.l	ng_acc,d2
+	st	tick_50
+	tst.w	tick60			; 60 Hz ticks: one each; the 50 Hz counts (the waves' ticks,
+	beq.s	.ng50			;  invulnerability, explosions) at their rate by tick_50
+	move.l	tick_acc,d2
+	add.l	#50000,d2
+	cmp.l	#NG_RATE,d2
+	scc	tick_50
+	blo.s	.ta
+	sub.l	#NG_RATE,d2
+.ta:	move.l	d2,tick_acc
+	moveq	#1,d5
+	move.l	ng_acc,d2		; (constant: launch_lerp)
+	bra.s	.ngd
+.ng50:	move.l	ng_acc,d2
 	add.l	#NG_RATE,d2
 	moveq	#0,d5
 .ngl:	cmp.l	#50000,d2
@@ -988,7 +1055,7 @@ logic:
 	blt.s	.nokt
 	cmp.w	#16,E_Y(a0)
 	blt.s	.nokt
-	cmp.w	#170,E_Y(a0)
+	cmp.w	#PLAY_H-14,E_Y(a0)
 	bgt.s	.nokt
 	move.l	a1,-(sp)
 	move.l	a0,a1
@@ -1102,10 +1169,14 @@ logic:
 	lea	WAVE_ENTRY(a1),a1
 	bra.s	.wbn
 .wbd:	move.l	a1,secw_ptr
-.wbx:	addq.w	#1,stage_tick
+.wbx:	tst.b	tick_50
+	beq.s	.wend
+	addq.w	#1,stage_tick
 .wend:
 
 .dinv:	tst.w	invuln
+	beq.s	.iend
+	tst.b	tick_50
 	beq.s	.iend
 	subq.w	#1,invuln
 .iend:
@@ -1153,6 +1224,8 @@ logic:
 	dbra	d1,.sht
 
 	; --- Explosion timers ---
+	tst.b	tick_50
+	beq.s	.gfskip
 	lea	expl_data,a0
 	moveq	#EXPL_MAX-1,d1
 .xtck:	tst.w	4(a0)
@@ -2202,7 +2275,7 @@ draw_black:
 	rts
 
 ; --------------------------------------------------------------------------
-; draw_hud: the HUD band (lines 184-199) laid out as the fix layer of the
+; draw_hud: the HUD band (the 16 lines under PLAY_H) laid out as the fix layer of the
 ; original (rows 26-27 of $7000, 8 x 8 glyphs, see make_vp.py): "1UP", spare
 ; lives, "HIGH SCORE" / score, bomb stock ($AAC2), high score.  Drawn in each
 ; of the 3 screens after a change only.  a6 = screen.
@@ -3575,6 +3648,11 @@ front_update:
 	movem.l	(sp)+,d3/a4
 	rts
 
+	ifgt	PLAY_H-200
+LAYER_ROWS	equ	16			; rows built by layer_init, from the one above the view
+	else
+LAYER_ROWS	equ	14
+	endc
 layer_init:
 	movem.l	d0-d7/a0,-(sp)
 	move.l	LC_VIEW(a4),a0
@@ -3587,13 +3665,13 @@ layer_init:
 	move.w	d6,LC_CHI(a4)
 	subq.w	#1,d1
 	move.w	d1,LC_RLO(a4)
-	add.w	#13,d1
+	add.w	#LAYER_ROWS-1,d1
 	move.w	d1,LC_RHI(a4)
 	clr.w	LC_JOB(a4)
 	move.w	LC_CLO(a4),d0
 	move.w	d0,d4			; d4: column, d5: row
 .col:	move.w	LC_RLO(a4),d5
-	moveq	#13,d7
+	moveq	#LAYER_ROWS-1,d7
 .r:	move.w	d4,d0
 	move.w	d5,d1
 	move.l	LC_CELL(a4),a0
@@ -3615,14 +3693,32 @@ layer_update:
 	jsr	(a0)
 	move.w	(sp)+,d3
 	asr.l	#4,d0
+	ifgt	PLAY_H-200
+	moveq	#15,d2			; (the view's first line in its row)
+	and.w	d1,d2
+	endc
 	asr.l	#4,d1
 	move.w	d0,d4			; d4..d5: columns needed, d6..d7: rows
-	move.w	d0,d5
+	ble.s	.c0			; one column ahead on the left too, as on the right: without it, the
+	subq.w	#1,d4			;  camera swinging back to the left (the ship against a side) showed
+.c0:	move.w	d0,d5			;  the new column before it was built (CT60 tester, 2026-12-17)
 	add.w	#20,d5
 	move.w	d1,d6
+	ifgt	PLAY_H-200		; 224 lines: 14 rows and a line or more of the 15th, in a ring of 16:
+	move.w	d1,d7			;  the one ahead is above or below, the nearer (none in the middle:
+	add.w	#14,d7			;  a view that hesitates does not build them again and again)
+	cmp.w	#6,d2
+	bhs.s	.r0
+	subq.w	#1,d6
+.r0:	cmp.w	#10,d2
+	blo.s	.r1
+	addq.w	#1,d7
+.r1:
+	else
 	subq.w	#1,d6
 	move.w	d1,d7
 	add.w	#12,d7
+	endc
 	subq.w	#1,d3
 .cell:	tst.w	LC_JOB(a4)
 	bne	.run
@@ -5676,6 +5772,8 @@ sh_ang:		ds.w	1
 sh_step:	ds.w	1
 sh_spd:		ds.w	1
 sh_cnt:		ds.w	1
+tick_acc:	ds.l	1		; 60 Hz ticks: 50 Hz ones accumulated (1/NG_RATE units)
+tick_50:	ds.w	1		; .b: this tick counts as a 50 Hz one
 ng_acc:		ds.l	1		; original-frame accumulator (1/50000 units)
 ng_frames:	ds.w	1		; original frames run by this tick (1 or 2)
 ng_count:	ds.w	1		; original frames since start (animation phase)

@@ -259,18 +259,18 @@ draw_bonus:
 	bmi.s	.cd
 	beq.s	.sp
 	subq.w	#1,d4
-	moveq	#TX_CLEAR_Y,d2
+	move.w	#TX_CLEAR_Y,d2
 	bsr	big_glyph
 .sp:	addq.w	#2,d3
 	bra.s	.c
 .cd:	move.w	stage_num,d4		; the stage number (palette 1)
 	add.w	#(OG_BIGR0_0/4),d4
 	moveq	#TX_SNUM_X/8,d3
-	moveq	#TX_SNUM_Y,d2
+	move.w	#TX_SNUM_Y,d2
 	bsr	big_glyph
 	lea	bn_cbonus,a2		; CLEAR BONUS
 	moveq	#TX_CBONUS_X/8,d0
-	moveq	#TX_CBONUS_Y,d2
+	move.w	#TX_CBONUS_Y,d2
 .m:	moveq	#0,d1
 	move.b	(a2)+,d1
 	bmi.s	.num
@@ -280,7 +280,7 @@ draw_bonus:
 	bra.s	.m
 .num:	move.l	bn_bonus,d4		; the bonus: 8 digits, the first 6 blank while 0
 	moveq	#TX_BONUS_X/8,d0
-	moveq	#TX_BONUS_Y,d2
+	move.w	#TX_BONUS_Y,d2
 	move.l	#10000000,d3
 	moveq	#0,d1			; (a digit shown)
 .dg:	moveq	#0,d1

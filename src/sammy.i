@@ -22,9 +22,9 @@ SM_SHIFTB	equ	SM_ROWS*SM_ROWB	; one shift
 SM_CHUNKY	equ	16*SM_SHIFTB	; (the chunky logo after the 16 shifts, while building)
 SM_BUF		equ	SM_CHUNKY+160*SM_ROWS
 SM_LEAD		equ	2		; logo row r: table entry r + 2 (MAME: first interrupt 2 lines above)
-SM_Y0		equ	30		; rows rewritten each frame (Falcon): logo and dots
-SM_Y1		equ	176
-SM_YOFS		equ	12		; Neo Geo visible line -> Falcon line (Y_CROP)
+SM_Y0		equ	42-VP_Y_CROP	; rows rewritten each frame (Falcon): logo and dots
+SM_Y1		equ	188-VP_Y_CROP
+SM_YOFS		equ	VP_Y_CROP	; Neo Geo visible line -> Falcon line (Y_CROP)
 SMR		equ	-$1400		; sm_rom + SMR + address = the ROM's table
 
 SM_ON		set	0		; (fewer planes: no room for its 45 colours, no intro; the

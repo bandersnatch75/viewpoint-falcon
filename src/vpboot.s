@@ -45,6 +45,7 @@ MACH_MSG	equ	1		;  TT). Up to here, 68000 code only
 	seq	d0
 	and.w	#1,d0
 	move.w	d0,mt_game
+	bsr	cfg_read
 	pea	hardware		; (Supexec)
 	move.w	#38,-(sp)
 	trap	#14
@@ -53,8 +54,15 @@ MACH_MSG	equ	1		;  TT). Up to here, 68000 code only
 	bne.s	.go
 	moveq	#1,d0			; (it does not fit: the screen said why)
 	bra.s	.quit
-.go:	clr.l	-(sp)			; Pexec(0, the game, our command line, our environment)
-	pea	$80(a5)
+.go:	bsr	cfg_write
+	lea	$80(a5),a3		; the command line: ours, or "6" (60 Hz chosen, vp.s: pre_video)
+	tst.w	mt_hz_line
+	beq.s	.cl
+	tst.w	mt_60
+	beq.s	.cl
+	lea	cmd_60,a3
+.cl:	clr.l	-(sp)			; Pexec(0, the game, the command line, our environment)
+	move.l	a3,-(sp)
 	move.l	a4,-(sp)
 	clr.w	-(sp)
 	move.w	#$4b,-(sp)
@@ -81,6 +89,59 @@ MACH_MSG	equ	1		;  TT). Up to here, 68000 code only
 .quit:	move.w	d0,-(sp)		; Pterm
 	move.w	#$4c,-(sp)
 	trap	#1
+
+; VP.CFG: one character, "5" or "6" (RGB / TV at 50 or 60 Hz) -> mt_60, cfg_60 (0 without the file)
+cfg_read:
+	clr.w	-(sp)			; Fopen
+	pea	cfg_name
+	move.w	#$3d,-(sp)
+	trap	#1
+	addq.l	#8,sp
+	tst.l	d0
+	bmi.s	.x
+	move.w	d0,d7
+	pea	cfg_char		; Fread
+	move.l	#1,-(sp)
+	move.w	d7,-(sp)
+	move.w	#$3f,-(sp)
+	trap	#1
+	lea	12(sp),sp
+	bsr.s	cfg_close
+	cmp.b	#'6',cfg_char
+	bne.s	.x
+	move.w	#1,mt_60
+	move.w	#1,cfg_60
+.x:	rts
+cfg_close:
+	move.w	d7,-(sp)		; Fclose
+	move.w	#$3e,-(sp)
+	trap	#1
+	addq.l	#4,sp
+	rts
+
+; written when the choice has changed (a protected disk: no matter)
+cfg_write:
+	move.w	mt_60,d0
+	cmp.w	cfg_60,d0
+	beq.s	.x
+	add.b	#'5',d0
+	move.b	d0,cfg_char
+	clr.w	-(sp)			; Fcreate
+	pea	cfg_name
+	move.w	#$3c,-(sp)
+	trap	#1
+	addq.l	#8,sp
+	tst.l	d0
+	bmi.s	.x
+	move.w	d0,d7
+	pea	cfg_char		; Fwrite
+	move.l	#1,-(sp)
+	move.w	d7,-(sp)
+	move.w	#$40,-(sp)
+	trap	#1
+	lea	12(sp),sp
+	bsr.s	cfg_close
+.x:	rts
 
 ; (supervisor) the screen of the machine -> hw_ok (0: it does not fit)
 hardware:
@@ -116,11 +177,15 @@ hw_ok:		dc.w	0
 mach_msg:	dc.b	"Viewpoint needs an Atari Falcon030",13,10,"or a TT030.",13,10,0
 name6:		dc.b	"VP6.PRG",0
 name4:		dc.b	"VP4.PRG",0
+cfg_name:	dc.b	"VP.CFG",0
+cmd_60:		dc.b	1,"6",13,0
 msg_missing:	dc.b	27,"EVP.PRG starts VP4.PRG (stock Falcon) or",13,10
 		dc.b	"VP6.PRG (accelerated); not found:",13,10,0
 msg_key:	dc.b	13,10,"Press a key.",13,10,0
 	even
 
 	section	bss
+cfg_60:		ds.w	1		; the choice in VP.CFG
+cfg_char:	ds.w	1
 		ds.b	1024
 stack_top:

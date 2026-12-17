@@ -22,7 +22,9 @@
 VSETMODE_MODE	equ	$24		; BPS16 (4) | PAL (32), 40 columns, RGB screen
 	endc
 SCR_W		equ	320
-SCR_H		equ	200
+	ifnd	SCR_H
+SCR_H		equ	200			; (240: rgb_lines in RGB, the whole screen in VGA and on a TT)
+	endc
 	ifnd	SCR_SIZE		; (size of the screen allocated here: true colour by default)
 SCR_SIZE	equ	SCR_W*SCR_H*2
 	endc
@@ -36,7 +38,7 @@ WIN_X0		equ	16
 WIN_W		equ	288
 	endc
 	ifnd	WIN_H
-WIN_H		equ	200
+WIN_H		equ	SCR_H
 	endc
 WIN_BLOCKS	equ	WIN_W/36		; 36-byte copies (movem.l of 9 registers)
 WIN_REST	equ	(WIN_W-WIN_BLOCKS*36)/4	; then longwords
@@ -122,6 +124,12 @@ start:
 	move.w	#1,vga_monitor
 	move.w	#1,vbl_60
 .rgb:	move.w	#VSETMODE_MODE,d0
+	ifd	OPTION_60		; (the player's choice: RGB / TV at 60 Hz, without the PAL bit)
+	tst.w	want_60
+	beq.s	.pal
+	and.w	#$ffdf,d0
+.pal:
+	endc
 	bsr	screen_mode
 	move.w	d0,videl_mode
 .screen:
@@ -145,6 +153,9 @@ start:
 	lea	14(sp),sp
 	move.w	videl_mode,d0
 	bsr	set_pal_mode
+	ifgt	SCR_H-200
+	bsr	rgb_lines
+	endc
 	bsr	clear_margins
 	bsr	measure_vbl
 
@@ -250,7 +261,7 @@ alloc_margin:
 	rts
 
 ; d0.w = VsetMode mode meant for an RGB/TV screen -> d1.l = display margin in VGA (0 otherwise):
-; 20 lines (40 with 400 lines) of the width of the mode.
+; (240 - SCR_H) / 2 lines (twice with 400 lines) of the width of the mode.
 mode_margin:
 	moveq	#0,d1
 	tst.w	vga_monitor
@@ -264,10 +275,10 @@ mode_margin:
 	and.w	d0,d2
 	lsl.l	d2,d1
 	lsr.l	#3,d1
-	moveq	#20,d2
+	moveq	#(240-SCR_H)/2,d2
 	btst	#8,d0			; VERTFLAG (interlaced in RGB: 400 lines)
 	beq.s	.l
-	moveq	#40,d2
+	add.w	d2,d2
 .l:	mulu	d2,d1
 	movem.l	(sp)+,d0/d2
 .f:	rts
@@ -589,6 +600,35 @@ set_pal_mode:
 	addq.l	#4,sp
 	rts
 
+	ifgt	SCR_H-200
+; RGB / TV, SCR_H = 240: the 200-line mode opened by 20 lines above and below, as the TOS's
+; overscan modes (VDB, VDE: $7f-$20f -> $57-$237 at 50 Hz, $4d-$1dd -> $25-$205 at 60 Hz, TOS
+; 4.04), without their 384 pixels a line.  At 60 Hz two lines higher: the last two would be in the
+; vertical blank (VBB $201).  The frequency is the one obtained (VFT; EmuTOS: 50 Hz even when asked
+; for 60).  Written just after a VBL; restore_videl gives the desktop's back.
+; Changes d0-d2/a0-a2 (XBIOS).
+rgb_lines:
+	tst.w	vga_monitor
+	bne.s	.x
+	move.w	#37,-(sp)		; Vsync
+	trap	#14
+	addq.l	#2,sp
+	moveq	#SCR_H-200,d0		; (half lines: 20 lines on each side)
+	moveq	#0,d1
+	cmp.w	#600,$ffff82a2.w
+	bhs.s	.pal
+	moveq	#4,d1
+.pal:	move.w	$ffff82a8.w,d2		; VDB
+	sub.w	d0,d2
+	sub.w	d1,d2
+	move.w	d2,$ffff82a8.w
+	move.w	$ffff82aa.w,d2		; VDE
+	add.w	d0,d2
+	sub.w	d1,d2
+	move.w	d2,$ffff82aa.w
+.x:	rts
+	endc
+
 ; VGA: the mode change clears the whole shown screen (margins included) with the desktop's
 ; background colour (EmuTOS: white); the margins of the screen are made black again.
 clear_margins:
@@ -795,6 +835,8 @@ vsync:
 	move.w	#37,-(sp)
 	trap	#14
 	addq.l	#2,sp
+	tst.w	tick60			; (a tick per VBL: none skipped)
+	bne.s	.f
 	tst.w	vbl_60
 	beq.s	.f
 	bsr.s	clock50
@@ -809,9 +851,13 @@ vsync:
 
 ; d0.l = game clock at 50 Hz: VBL counter ($462) on RGB/TV (PAL: 50 Hz); in VGA
 ; (60 Hz), the system 200 Hz counter ($4ba, Timer C) / 4. (Changes d0 only.)
+; tick60 (set by the game, vp.s): the ticks are the 60 Hz VBLs themselves.
 clock50:
+	tst.w	tick60
+	bne.s	.vbl
 	tst.w	vbl_60
 	bne.s	.vga
+.vbl:
 	move.l	$462.w,d0
 	rts
 .vga:	move.l	$4ba.w,d0
@@ -871,6 +917,8 @@ videl_mode:	ds.w	1		; mode of the program (VSETMODE_MODE adapted to the monitor)
 vga_monitor:	ds.w	1		; 1: VGA monitor (mon_type = 2)
 vbl_measured:	ds.l	1		; Timer C (200 Hz) during 25 VBLs at startup (measure_vbl; 0 in VGA)
 vbl_60:		ds.w	1		; 1: VBL at ~60 Hz (VGA, TT): clock50 on Timer C
+tick60:		ds.w	1		; 1: the game's ticks are the 60 Hz VBLs (clock50, vsync)
+want_60:	ds.w	1		; 1: 60 Hz asked in RGB / TV (OPTION_60)
 machine_tt:	ds.w	1		; 1: TT (cookie _MCH)
 basepage:	ds.l	1
 mx_mode:	ds.w	1		; Mxalloc mode of alloc_stram (0, except alloc_margin_tt)

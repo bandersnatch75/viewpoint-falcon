@@ -194,11 +194,12 @@ screen_hardware:
 	bset	#2,d6
 .k3:
 	tst.w	d6
-	bne.s	.refused
+	bne	.refused
+	bsr	mt_show_hz
 	move.w	d7,d0
 	lea	mt_loading(pc),a0
 	bsr	mt_centre
-	move.l	$462.w,d5		; (_vbclock)
+.again:	move.l	$462.w,d5		; (_vbclock)
 .wait:	move.w	#37,-(sp)		; Vsync
 	trap	#14
 	addq.l	#2,sp
@@ -208,7 +209,28 @@ screen_hardware:
 	sub.l	d5,d0
 	cmp.l	#MT_WAIT,d0
 	blo.s	.wait
-.seen:	bsr	mt_empty
+	bra.s	.go
+.seen:	tst.w	mt_hz_line		; a key: 5 or 6 chooses the rate (and the wait again), another
+	beq.s	.go			;  one starts the game
+	move.w	#2,-(sp)		; Bconin(2)
+	move.w	#2,-(sp)
+	trap	#13
+	addq.l	#4,sp
+	swap	d0			; its scan code (a French keyboard: no "6" without Shift), keypad too
+	moveq	#0,d1
+	cmp.b	#$06,d0
+	beq.s	.hz
+	cmp.b	#$6b,d0
+	beq.s	.hz
+	moveq	#1,d1
+	cmp.b	#$07,d0
+	beq.s	.hz
+	cmp.b	#$6c,d0
+	bne.s	.go
+.hz:	move.w	d1,mt_60
+	bsr	mt_show_hz
+	bra.s	.again
+.go:	bsr	mt_empty
 	lea	mt_cursor(pc),a0	; (cursor hidden: ESC f; screen cleared by the game)
 	bsr	mt_txt
 	moveq	#1,d0			; (Z = 0)
@@ -248,6 +270,30 @@ screen_hardware:
 	moveq	#0,d0			; (Z = 1)
 	movem.l	(sp)+,d1-d7/a0-a6
 	rts
+
+; The picture's rate, two lines under the game: VP6.PRG on a Falcon's RGB monitor or TV only (VGA: 60 Hz
+; always; the stock Falcon's VP4.PRG: 50 Hz, it draws less than that). mt_hz_line: 0 no choice.
+mt_show_hz:
+	clr.w	mt_hz_line
+	cmp.w	#4,mt_machine
+	bne.s	.x
+	tst.w	mt_game
+	beq.s	.x
+	tst.w	mt_monitor		; (0 monochrome, 2 VGA)
+	beq.s	.x
+	cmp.w	#2,mt_monitor
+	beq.s	.x
+	move.w	d7,d0			; (d7: the line of LOADING, 2 under this one)
+	subq.w	#2,d0
+	move.w	d0,mt_hz_line
+	lea	mt_n_video(pc),a0
+	bsr	mt_name
+	lea	mt_hz50(pc),a0
+	tst.w	mt_60
+	beq.s	.t
+	lea	mt_hz60(pc),a0
+.t:	bsr	mt_txt
+.x:	rts
 
 ; Cookie d1 -> d0 (N = 1: missing). Modifies a0.
 mt_cookie:
@@ -537,6 +583,9 @@ mt_emutos:	dc.b	"EMUTOS ",0
 mt_n_game:	dc.b	"GAME",0
 mt_game4:	dc.b	"VP4.PRG, 16 COLOURS",0
 mt_game6:	dc.b	"VP6.PRG, 64 COLOURS",0
+mt_n_video:	dc.b	"VIDEO",0
+mt_hz50:	dc.b	"50 HZ (KEY 6: 60 HZ)",0
+mt_hz60:	dc.b	"60 HZ (KEY 5: 50 HZ)",0
 mt_loading:	dc.b	"LOADING...",0
 mt_sorry:	dc.b	"SORRY, THIS GAME NEEDS:",0
 mt_il_machine:	dc.b	"AN ATARI FALCON030 OR TT030",0
@@ -555,6 +604,8 @@ mt_machine:	ds.w	1
 mt_monitor:	ds.w	1
 mt_st:		ds.l	1
 mt_fast:	ds.l	1
+mt_60:		ds.w	1		; 1: RGB / TV at 60 Hz (from VP.CFG, keys 5 and 6)
+mt_hz_line:	ds.w	1		; line of the choice (0: none)
 mt_game:	ds.w	1		; (set by VP.PRG) 0: VP4.PRG, 1: VP6.PRG
 mt_buf:		ds.b	80
 mt_digits:	ds.b	12

@@ -588,7 +588,9 @@ SCB3_BIN = os.path.join(ROOT, "assets", "extracted", "scb3.bin")
 SCB4_BIN = os.path.join(ROOT, "assets", "extracted", "scb4.bin")
 SPRLIST_BIN = os.path.join(ROOT, "assets", "extracted", "sprlist_even.bin")
 
-Y_CROP = 12  # crop 12 lines top+bottom: Neo Geo 224 -> Falcon 200
+# the picture: 6 planes (accelerated machines), the 224 lines of the original, the HUD band below them
+# (240 lines); fewer planes, 184 lines from the original's line 12, then the band (200 lines)
+Y_CROP, PLAY_H = (0, 224) if "--planes=6" in sys.argv else (12, 184)
 
 
 def rom_graphic(p_rom, gid, frame):
@@ -918,7 +920,7 @@ def build_gameover(p_rom, c1, c2, s1, n_planes, max_colors, hud_bg, hud_color, h
         return rom_palette(p_rom, gid, idx)
     W = lambda a: struct.unpack_from(">H", p_rom, a)[0]
     hud_planes = hud_planes or n_planes
-    play_h, y0 = 184, 181 - 120 - Y_CROP        # anchor line of the background on the Falcon
+    play_h, y0 = PLAY_H, 181 - 120 - Y_CROP        # anchor line of the background on the Falcon
     bg = np.zeros((play_h, 320, 3), np.uint8)
     bgm = np.zeros((play_h, 320), bool)
     for x, y, t, pal in frame_tiles(p_rom, GO_GID, GO_FRAME, pal_of):
@@ -1109,16 +1111,16 @@ def build_title(p_rom, c1, c2, s1, n_planes, max_colors, hud_bg, hud_color, hud_
         return b"".join(struct.pack(">H", sum(1 << (15 - x) for x in range(16) if (idx16[x] >> pl) & 1))
                         for pl in range(n_planes))
     # logo on black: play area image, planes 0-5
-    img = np.zeros((184, 320), np.uint8)
+    img = np.zeros((PLAY_H, 320), np.uint8)
     pw = fixpal(6)
     for i, t in enumerate(logo):
         r, c = divmod(i, lcols)
         x0, y0 = (3 + c) * 8, (9 + r) * 8 - Y_CROP
         for y, row in enumerate(fix_px(t)):
             for x, v in enumerate(row):
-                if v and 0 <= y0 + y < 184:
+                if v and 0 <= y0 + y < PLAY_H:
                     img[y0 + y, x0 + x] = index[ng_to_rgb(pw[v])]
-    bg = b"".join(plane_words(img[y, g * 16:g * 16 + 16]) for y in range(184) for g in range(20))
+    bg = b"".join(plane_words(img[y, g * 16:g * 16 + 16]) for y in range(PLAY_H) for g in range(20))
     # ship
     bank, bkeys = bytearray(), {}
     def add(px, lut):
@@ -1627,7 +1629,7 @@ def build_area0(p_rom, c1, c2, s1, n_planes, max_colors, hud_bg, hud_color, hud_
     def base_seen(pos):                 # the pairs on the screen at a scroll position
         y = NG_FLOOR_Y0 + Y_CROP - (pos + 1) // 2
         return [pmap[c * 32 + r % 32] if c < len(front) else 0 for c in range(pos // 16, pos // 16 + 20)
-                for r in range(y // 16, (y + 183) // 16 + 1)]
+                for r in range(y // 16, (y + PLAY_H - 1) // 16 + 1)]
     opaque = next(p for p in range(4096) if not all(0 < w < 0x8000 for w in base_seen(p))) - 1
     base_end = next(p for p in range(4096) if not any(base_seen(p))) + 1
     blob, offs = bytearray(), {}
@@ -3268,6 +3270,8 @@ def main_render():
         for line in open(os.path.join(DATA, n))).encode())
     with open(os.path.join(DATA, "vp.i"), "a") as f:
         f.write(f"VP_ID\t\tequ\t${vp_id:08X}\t; layout of the data files\n")
+        f.write(f"VP_PLAY_H\tequ\t{PLAY_H}\t\t; lines of the game, the HUD band below\n"
+                f"VP_Y_CROP\tequ\t{Y_CROP}\t\t; the original's line shown on line 0\n")
     o = tab_offset - stg_max
     common[o:o + 4] = struct.pack(">L", vp_id)
     print(f"Data layout {vp_id:08X}")

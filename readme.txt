@@ -87,6 +87,11 @@ starts the converter again if it must (keep viewpoin.zip for that).
                  VP.PRG starts on this machine)
   DATA           the data files (the sounds: both games)
 
+VP6.PRG on an RGB monitor or a TV: 50 Hz, or 60 Hz for a smoother scrolling
+(a monitor that accepts it): press 5 or 6 on the screen of the machine; the
+choice is kept (VP.CFG). It needs a fast machine. VGA is always at 60 Hz.
+With EmuTOS, RGB may stay at 50 Hz.
+
 Either game can also be run by itself: VP6.PRG on a stock Falcon is the
 whole picture, slower.
 
@@ -108,11 +113,14 @@ whole picture, slower.
 ------------------------------------------------------------------------------
 
   - The rules, the speeds and the scripts of the original, at its own rate
-    (59 frames a second), whatever the number of images displayed.
+    (59 frames a second), whatever the number of images displayed; at 60 Hz
+    (a 68060 in VGA, or 60 Hz chosen in RGB), one frame per image: 1.4 %
+    faster, and no jerk.
   - Original music and sounds: the sound driver on the 68030, the YM2610
     played by the DSP56001.
-  - 320x200 in 64 colours chosen for each stage (VP6.PRG), or 16 (VP4.PRG,
-    the stock Falcon's: 15 per stage, the score band in colours of its own).
+  - VP6.PRG: 320x240 in 64 colours chosen for each stage, the whole picture
+    of the original (224 lines) with the score below; VP4.PRG (the stock
+    Falcon's): 320x200 in 16, 15 per stage, the score band in its own.
   - RGB / TV and VGA monitors; clean return to the desktop.
 
 

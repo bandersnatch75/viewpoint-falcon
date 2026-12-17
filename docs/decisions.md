@@ -619,3 +619,49 @@ repeated in `CLAUDE.md` (Architecture decisions).
   sets plane 6, the glyphs' 4 planes over it; `fade_to` adds hud_pal (faded) at 64, `set_palette`
   too; the title and Sammy bands clear plane 6. `src/hudras.i` (Timer B) removed. No palette is
   written during the frame, and Hatari shows the band in its colours too.
+
+## 2026-12-17: INSTALL.PRG on a 68060; the floor at the left edge (a CT60 tester, 0.9.3)
+
+- INSTALL.PRG stopped in the middle on a 68060 (exception 61, unimplemented integer instruction; reproduced
+  under Hatari, CPULEVEL=6): gcc with `-m68030` divides by a constant with the 64-bit `mulu.l`, which the
+  68060 does not have (about 225 in conv.c). No VPID.DAT, so no 6-plane game there; a conversion made by a 68030 or
+  a PC was right. Now `-m68020-60`, and `conv-build.sh` refuses an object with a 64-bit `mul` / `div`.
+  `ACCEL=60 scripts/conv_fat.sh`: the first start on a 68060, the files the build's to the byte. The data files do
+  not change (VP_ID the same).
+- The floor: `layer_update` kept a column ahead on the right and a row at the top, none on the left: the
+  camera swinging back to the left (the ship against a side) showed a column of cells not built yet, 28 to
+  67 images out of 1600 of a scripted stick. One column ahead on the left too, and 5 cells a tick at most (4 in
+  4 planes) instead of 3: none left in 6 planes (five stick scripts, stage 1). Same frozen images as before elsewhere.
+- Not found: the crash at 90 MHz (fine at 80). Every word sent to the DSP waits for its transmit flag.
+
+## 2026-12-17: 60 Hz (asked by the CT60 tester)
+
+- 59.185 original frames a second on 50 Hz ticks: one tick in five moves by two frames, a jerk. `tick60` (`tick_rate`,
+  vp.s): one tick per 60 Hz VBL and one original frame per tick, so 1.4 % faster than the original (keeping 59.185
+  would repeat an image every 1.2 s). Most of the logic already counted original frames; the rest
+  (the waves' `stage_tick`, `invuln`, the explosions' timers) goes on when `tick_50` is set (50 in 59.185). No change of
+  the data files.
+- When: a display measured at 60 Hz and a 68040 / 68060 (VGA), or `want_60` (RGB / TV: the mode without its PAL
+  bit). Not by itself on a 68030 (20 % more ticks to compute), never on a TT. Another rate: the 200 Hz counter as before.
+- The choice: VP.PRG's screen of the machine, keys 5 / 6 by scan code (a French keyboard has no "6" without Shift),
+  VP6.PRG in RGB / TV only; kept in VP.CFG, given to VP6.PRG as the command line "6".
+- Measured (Hatari, 68030 32 MHz + fast RAM, TOS 4.04, stage 1, 1500 original frames from stage tick 200): 50 Hz:
+  233 double steps out of 1267 images, 25.32 s; 60 Hz RGB and VGA: none out of 1500, 24.98 s; the same waves,
+  stage tick and camera at the end. Back on the desktop: its 50 Hz mode. EmuTOS 1.4 ignores the missing PAL bit (stays
+  at 50 Hz: measured, the game at 50 Hz ticks).
+- To check on a real machine: hardware-tests.md B5.
+
+## 2026-12-17: 240 lines in the 6-plane game (asked by the CT60 tester)
+
+- VP6: the 224 lines of the original (no crop: VP_Y_CROP 0, VP_PLAY_H 224) and the HUD band below them, 240 lines.
+  VP4 (stock Falcon) keeps 184 + 16: 22 % more pixels are not for it; its data files are unchanged (VP_ID 26CA437F).
+  6 planes: VP_ID 0E3FC988 (the title and game over pictures have 224 lines): VP6 runs INSTALL.PRG again.
+- The player's camera box is the original's again (-$100; it was raised for the HUD band at 184 lines).
+- RGB: the 200-line mode with VDB / VDE opened by 20 lines on each side (`rgb_lines`), the values of the TOS's
+  overscan modes; at 60 Hz two lines higher (the TOS's end in the vertical blank). VGA and TT: their 480 lines
+  full, no margin left.
+- Floor ring: 15 rows can show out of the ring's 16, so the row built ahead is above or below, the nearer
+  (`layer_update`; 32 rows would have cost 4 MB). Images with holes, 1600 each, extreme stick scripts, stages 1
+  and 6, 50 and 60 Hz: 5 cells a tick left 1 to 7 in three runs, 6 cells none (9 runs, stage 1).
+- Cost (Hatari, 68030 32 MHz + fast RAM, stage 1): draw 5.2 -> 6.6 ms an image, still 50 images/s.
+- To check on a real machine: hardware-tests.md B6.

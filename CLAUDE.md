@@ -24,7 +24,7 @@ explain the choices to the owner in French.
 - The player's converter: `src/conv` in C, the twin of `make_vp.py` (**any change of `make_vp.py`'s output
   goes into `conv.c` too**, both modes: 6 and 4 planes): `scripts/conv_test.sh` (same files to the byte, on the
   Mac), `scripts/conv-build.sh` (INSTALL.PRG, vpconv for Mac / Windows / Linux), `scripts/conv_fat.sh` (first
-  start of VP.PRG on a FAT16 image; `ACCEL=1`: an accelerated Falcon). Each game runs INSTALL.PRG by itself
+  start of VP.PRG on a FAT16 image; `ACCEL=1`: an accelerated Falcon, `ACCEL=60`: a 68060). Each game runs INSTALL.PRG by itself
   when its `VPID.DAT` (DATA\, DATA\P4\) is missing or of another version.
 - `scripts/run.sh [PROG.PRG]`: Hatari in a window (interactive use); `JOYPAD=1`: joypad A
   emulated on the keyboard.
@@ -71,7 +71,8 @@ explain the choices to the owner in French.
 
 ## Architecture decisions (to follow)
 1. **Game logic at a fixed 50 Hz**, independent of the display: one "tick" per 50 Hz VBL
-   (`clock50`). All speeds, timers and animations in 50 Hz ticks (the values of the original are
+   (`clock50`). Since 2026-12-17, `tick60` (vp.s `tick_rate`: 60 Hz display with a 68040/060, or asked for):
+   one tick per 60 Hz VBL = one original frame; the counts in 50 Hz ticks go on only when `tick_50` is set. All speeds, timers and animations in 50 Hz ticks (the values of the original are
    kept as they are). Never write logic "per displayed frame".
 2. **Rendering separate from the logic**, organised by layer: the logic produces a state, the
    rendering draws it. Going from 25 to 50 fps must remain work on the rendering only.
@@ -107,6 +108,8 @@ computing), speed of a 68060 not representative, joypad not simulated
 ## Falcon conventions
 - Visible window: {{WINDOW}} (`WIN_X0`, `WIN_W`, `WIN_H` of `falcon.i`); all drawing is clipped
   to the window.
+- VP6 is 320x240 (VP_PLAY_H = 224 lines of game, no crop, the HUD's 16 lines below; `rgb_lines` in falcon.i), VP4
+  320x200 (184 + 16, the original's lines from 12): always PLAY_H, SCR_H, VP_Y_CROP, never 184 / 200 / 12.
 - 8-bit 320x200 video: interleaved planes (8 words per group of 16 px, 320 bytes per line),
   VsetMode mode `$23` (BPS8|PAL), palette saved/restored. Screens in ST-RAM (Mxalloc mode 0),
   aligned on 256; data in any memory (mode 3).

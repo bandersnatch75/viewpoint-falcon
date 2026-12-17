@@ -28,10 +28,10 @@ CONT_COUNT	equ	9		; countdown 9..0
 CONT_FRAMES	equ	60		; original frames per count
 CONT_END	equ	30		; frames after 0 ($82D2)
 SCENE_END	equ	89		; frames after the letters ($4564)
-CONT_ROW	equ	(12-2)*8-12	; "CONTINUE?" (fix row 12) on the Falcon screen
+CONT_ROW	equ	(12-2)*8-VP_Y_CROP	; "CONTINUE?" (fix row 12) on the Falcon screen
 CONT_COL	equ	9		; columns 9-26, the count on 29-30
-CONT_MSG_ROW	equ	15*8-12		; "INSERT COIN" / "PUSH START" below
-READY_ROW	equ	92-12		; "READY" (MAME)
+CONT_MSG_ROW	equ	15*8-VP_Y_CROP		; "INSERT COIN" / "PUSH START" below
+READY_ROW	equ	92-VP_Y_CROP		; "READY" (MAME)
 READY_COL	equ	17
 P2_COL		equ	27		; 2P side of the HUD: "INSERT COIN" / "PUSH START"
 P2_BLINK	equ	30		; during the game it blinks (frames on / off)
@@ -217,11 +217,14 @@ game_flow:
 expl_tick:
 	lea	expl_data,a0
 	moveq	#EXPL_MAX-1,d1
+	tst.b	tick_50			; (60 Hz ticks: not each one)
+	beq.s	.deb
 .x:	tst.w	4(a0)
 	beq.s	.n
 	subq.w	#1,4(a0)
 .n:	addq.l	#EXPL_ENTRY,a0
 	dbra	d1,.x
+.deb:
 	ifd	VP_DEBRIS
 	move.l	d0,-(sp)
 	moveq	#0,d0

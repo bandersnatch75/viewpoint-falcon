@@ -49,7 +49,9 @@ static void set_planes(u32 np)		/* palette entries of the game: 1-max_colors, th
 }
 #define FLOOR_ROWS 32
 #define NG_SCREEN_Y0 181
-#define Y_CROP 12
+/* the picture: 6 planes: the original's 224 lines; 4 planes: 184 from its line 12 (make_vp.py) */
+#define Y_CROP (p4 ? 12 : 0)
+#define PLAY_H (p4 ? 184 : 224)
 #define FLIP_OFS (-14)
 #define FIX_PALS 0x7A0E8
 #define ESHOT_GID 0x37
@@ -2041,11 +2043,11 @@ static void title_glyphs(void)
 	for (i = 0; i < 10; i++)
 		tglyph(0x5AE + i, 0);
 }
-static u8 *image;			/* 320 x 184 chunky */
+static u8 *image;			/* 320 x PLAY_H chunky */
 static void out_image(void)
 {
 	u32 y, g;
-	for (y = 0; y < 184; y++)
+	for (y = 0; y < PLAY_H; y++)
 		for (g = 0; g < 20; g++) {
 			room(2 * planes);
 			words_out(blob + blob_n, image + 320 * y + 16 * g);
@@ -2070,13 +2072,13 @@ static void make_title(void)
 			col_tile(ft[i].code, ft[i].pal, 0);
 	}
 	col_merge();				/* (6 planes: all kept) */
-	memset(image, 0, 320 * 184);
+	memset(image, 0, 320 * PLAY_H);
 	for (i = 0; i < cols * rows; i++)
 		for (y = 0; y < 8; y++) {
 			s32 sy = (s32)((9 + i / cols) * 8 - Y_CROP + y);
 			fix_row(W(a + 2 + 2 * i), y, px);
 			for (x = 0; x < 8; x++)
-				if (px[x] && sy >= 0 && sy < 184)
+				if (px[x] && sy >= 0 && sy < PLAY_H)
 					image[320 * sy + (3 + i % cols) * 8 + x] = (u8)col_index(fix_color(6, px[x]));
 		}
 	nmask = lists_n = 0;
@@ -2101,10 +2103,10 @@ static void make_title(void)
 static void make_gameover(void)		/* (6 planes in the 4-plane mode too: a still picture) */
 {
 	u32 base = blob_n, i, x, y, f, nf = frame_count(0x61), nib[32], np = planes;
-	u32 *rgb = p_alloc(320 * 184 * sizeof(u32));	/* colour + 1 << 24 */
+	u32 *rgb = p_alloc(320 * PLAY_H * sizeof(u32));	/* colour + 1 << 24 */
 	static u8 src[256];
 	set_planes(6);
-	memset(rgb, 0, 320 * 184 * sizeof(u32));
+	memset(rgb, 0, 320 * PLAY_H * sizeof(u32));
 	frame_tiles(0x6D, 4);
 	for (i = 0; i < ft_n; i++) {
 		tile_nibbles(ft[i].code, ft[i].hf, ft[i].vf, nib);
@@ -2113,12 +2115,12 @@ static void make_gameover(void)		/* (6 planes in the 4-plane mode too: a still p
 			for (x = 0; x < 16; x++) {
 				s32 sx = ft[i].x + (s32)x, sy = 181 - 120 - Y_CROP + ft[i].y + (s32)y;
 				u32 c = src[16 * y + x];
-				if (c && sx >= 0 && sx < 320 && sy >= 0 && sy < 184)
+				if (c && sx >= 0 && sx < 320 && sy >= 0 && sy < PLAY_H)
 					rgb[320 * sy + sx] = 0x1000000u | ng_rgb(W(ft[i].pal + 2 * c));
 			}
 	}
 	ncolset = 0;
-	for (i = 0; i < 320 * 184; i++)
+	for (i = 0; i < 320 * PLAY_H; i++)
 		if (rgb[i] && (!i || rgb[i] != rgb[i - 1]))
 			col_add(rgb[i] & 0xFFFFFF);
 	for (f = 0; f < nf; f++) {
@@ -2128,7 +2130,7 @@ static void make_gameover(void)		/* (6 planes in the 4-plane mode too: a still p
 	}
 	col_hud();
 	col_merge();
-	for (i = 0; i < 320 * 184; i++) {
+	for (i = 0; i < 320 * PLAY_H; i++) {
 		if (i && rgb[i] == rgb[i - 1])
 			image[i] = image[i - 1];
 		else
@@ -2533,7 +2535,7 @@ void conv_all(u32 np)
 	box_at = p_alloc(512 * sizeof(u32));
 	mkeys = p_alloc(MASK_MAX * 144);
 	mhash = p_alloc(MASK_MAX * sizeof(u32));
-	image = p_alloc(320 * 184);
+	image = p_alloc(320 * 224);
 run:
 	p_folder(0);				/* (the sounds: DATA\, both modes) */
 	p_emit_raw("SNDQ.DAT", rom_p + 0x129D4, 0x129F8 + 512 - 0x129D4);

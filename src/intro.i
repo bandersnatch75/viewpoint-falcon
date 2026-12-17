@@ -15,10 +15,10 @@ TI_BLINK	equ	32		; blink period of the title texts ($126AC)
 TI_TIME0	equ	30		; start screen countdown (MVS BIOS)
 TI_TIME_FIRST	equ	82		; frames of the first count (MAME), then 60
 TI_TIME_STEP	equ	60
-TI_ROW_MSG	equ	15*8-12		; INSERT COIN / GAME OVER, PUSH
-TI_ROW_START	equ	17*8-12		; START BUTTON
-TI_ROW_TIME	equ	20*8-12		; TIME nn
-TI_ROW_SAMMY	equ	21*8-12		; (c) SAMMY 1992
+TI_ROW_MSG	equ	15*8-VP_Y_CROP		; INSERT COIN / GAME OVER, PUSH
+TI_ROW_START	equ	17*8-VP_Y_CROP		; START BUTTON
+TI_ROW_TIME	equ	20*8-VP_Y_CROP		; TIME nn
+TI_ROW_SAMMY	equ	21*8-VP_Y_CROP		; (c) SAMMY 1992
 TI_SHIP_V	equ	2128		; ship anchor (160, 128) on the Neo Geo screen,
 TI_SHIP_U	equ	432		; as v/u for draw_po
 

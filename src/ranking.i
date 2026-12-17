@@ -20,9 +20,9 @@ RK_ENTRY	equ	12		; score.l, area.w, name (4), pad
 RK_AREA		equ	4
 RK_NAME		equ	6
 RK_N		equ	5
-RK_TITLE_Y	equ	12		; ENTER YOUR INITIALS, TOP RANKING (top line)
-RK_HEAD_Y	equ	44		; RANK SCORE AREA NAME
-RK_ROW_Y	equ	60		; the first row, then every 24 lines
+RK_TITLE_Y	equ	24-VP_Y_CROP	; ENTER YOUR INITIALS, TOP RANKING (top line)
+RK_HEAD_Y	equ	56-VP_Y_CROP	; RANK SCORE AREA NAME
+RK_ROW_Y	equ	72-VP_Y_CROP	; the first row, then every 24 lines
 RK_ROW_DY	equ	24
 RK_RANK_C	equ	5		; columns (8 px): rank, score (its last digit),
 RK_SCORE_C	equ	19		;  area ("ALL", or a digit after a space),

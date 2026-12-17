@@ -1,7 +1,8 @@
 #!/bin/bash
 # VP.PRG without data, INSTALL.PRG (AUTORUN) run by the game it starts, on a real FAT16 image, through the file system
 # of the Atari side (EmuTOS, IDE): Hatari's GEMDOS drive hides path errors.  The data files it makes are compared with
-# the build's: a stock Falcon (VP4.PRG: DATA\P4 and the sounds), ACCEL=1 a 32 MHz one with fast RAM (VP6.PRG: DATA).
+# the build's: a stock Falcon (VP4.PRG: DATA\P4 and the sounds), ACCEL=1 a 32 MHz one with fast RAM (VP6.PRG: DATA),
+# ACCEL=60 a 68060 with fast RAM (the same; an instruction missing from the 68060 stops the converter there).
 # FILES=1: the ROMs as files in VIEWPOIN instead of the zip.  Usage: scripts/conv_fat.sh    (VBLS=n: length of the run)
 source "$(dirname "${BASH_SOURCE[0]:-$0}")/hatari-common.sh"
 cd "$ROOT" || exit 1
@@ -13,10 +14,12 @@ mkdir "$M/AUTO"; cp build/VP.PRG "$M/AUTO/"; cp build/VP4.PRG build/VP6.PRG buil
 if [ -n "$FILES" ]; then mkdir "$M/VIEWPOIN"; cp emu/mame/roms/viewpoin/* "$M/VIEWPOIN/"
 else (cd emu/mame/roms/viewpoin && zip -q "$D/VIEWPOIN.ZIP" ./*); cp "$D/VIEWPOIN.ZIP" "$M/"; fi
 hdiutil detach -quiet "$M"
-echo "screenshot $ROOT/shots/conv_fat.png" > "$D/s.ini"	# (at the end: the game)
+echo "screenshot $ROOT/shots/conv_fat${ACCEL}.png" > "$D/s.ini"	# (at the end: the game)
 echo "b VBL = $(( ${VBLS:-36000} - 50 )) :trace :once :file $D/s.ini" > "$D/i.ini"
-if [ -n "$ACCEL" ]; then CPU=(--cpuclock 32 --ttram 64 --addr24 off); else CPU=(--cpuclock 16); fi
-SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy "$HATARI" --machine falcon --dsp emu --cpulevel 3 "${CPU[@]}" --memsize "${MEM:-14}" \
+CPU=(--cpulevel 3 --cpuclock 16)
+[ -n "$ACCEL" ] && CPU=(--cpulevel 3 --cpuclock 32 --ttram 64 --addr24 off)
+[ "$ACCEL" = 60 ] && CPU=(--cpulevel 6 --cpuclock 32 --ttram 64 --addr24 off)
+SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy "$HATARI" --machine falcon --dsp emu "${CPU[@]}" --memsize "${MEM:-14}" \
   --monitor rgb --tos "$ROOT/emu/rom/emutos.img" --ide-master "$D/d.cdr" --gemdos-drive skip --confirm-quit off \
   --statusbar off --sound off --fast-forward on --conout 2 --parse "$D/i.ini" --run-vbls "${VBLS:-36000}" </dev/null > "$D/log" 2>&1
 tr '\r' '\n' < "$D/log" | LC_ALL=C sed 's/\x1b[A-Za-z]//g' | grep -a "[A-Za-z]" | grep -av "INFO\|WARN\|ERROR\|natfeat\|NF_\|unit \|hda:" | tail -16
