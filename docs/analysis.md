@@ -769,7 +769,10 @@ where it depends on the player).
   player (0), 6/7 |player.v/u - obj| <= w (2), $0E timer +$69 (param 0) or +$6A elapsed
   (0), $0F difficulty >= param (0), $10 a6+$5 != 3 (0), $11 object event flags & param,
   cleared when read (0), $12 a6+$5AAA & b == b2 (2), $13/$14 object variable +$76[param]
-  == / < b (2), $16 formation flag a6+$5AB0[idx] compare (2), $17 stage flags a6+$5B30 (2).
+  == / < b (2), $16 formation flag a6+$5AB0[idx] compare (2), $17 what the player has, a6+$5B30 (2): made
+  each frame by `$CCFC` from `$888C` (bit 0 options, 1 shield, 2-4 a bomb of type 1-3 in stock; the next byte:
+  the number of bombs): (flags & b) == b2, or != 0 when b2 = 0. The capsules use it: those whose item the
+  player has fly away.
 - `00 cmd params`: wait for the current motion to end (+$52 counts down), then start
   primitive `cmd` (`$FA82` table); `00 00` = stop reading, keep the motion for ever.
   1: linear `dur dv du`; 2: acceleration `dur av au` (velocity clamped to +-$40);

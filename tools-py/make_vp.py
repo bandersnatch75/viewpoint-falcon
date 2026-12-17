@@ -646,6 +646,7 @@ NG_HZ = 59.185
 PLAYER_VU = (1296, 1264)            # player (v, u) for the first frame shown: ship centre
 ESHOT_GID = 0x37                    # graphic of the enemy shots of types 0-2, 6-9 ($03EF78)
 PLAYER_GID = 0x01
+DEMO_ROM, DEMO_ROM_END = 0x16000, 0x16410    # the attract's demos: lengths, recorded controls (demo.i)
 SM_ROM, SM_ROM_END = 0x1400, 0x1C80    # the Sammy intro's tables (sammy.i)
 SM_TILES = 0x24                         # its tiles: 1-$24
 ROM_BASE, ROM_END = 0x20000, 0x40000    # object scripts, path bytecode, animations
@@ -1042,18 +1043,10 @@ TITLE_TEXTS = [                     # name, fix palette, text (message / blink e
     ("PUSH", 2, "PUSH"), ("START", 2, "START BUTTON"), ("TIME", 0, "TIME")]
 
 
-def build_title(p_rom, c1, c2, s1, n_planes, max_colors, hud_bg, hud_color, hud_rgb):
-    """Title screens (attract $2926, start screen $2AFE): own palette (black
-    background), the logo (big font char 9 of $105A8: 35 x 4 fix tiles, palette
-    6, visible rows 9-12, columns 3-37) in a raw image of the play area, the ship
-    (graphic $20) as a sprite set with its own bank, glyphs (8 x 8, background 0)
-    for the texts, CREDIT and the digits.  Returns (blob, offsets, glyph index)."""
+def title_tiles(p_rom):
+    """The title's fix tiles: the glyphs of its texts {(tile, palette): index}, the logo
+    (big font char 9 of $105A8), its columns and rows, the glyph indices of the texts."""
     W = lambda a: struct.unpack_from(">H", p_rom, a)[0]
-    fix_cols = [(16, 0), (16, 4), (24, 0), (24, 4), (0, 0), (0, 4), (8, 0), (8, 4)]
-    fixpal = lambda pal: [W(FIX_PALS + 32 * pal + 2 * i) for i in range(16)]
-    def fix_px(tile):
-        b = s1[tile * 32:tile * 32 + 32]
-        return [[(b[base + y] >> sh) & 15 for base, sh in fix_cols] for y in range(8)]
     a = 0x105A8 + 2 * 9
     a += W(a)
     lcols, lrows = p_rom[a], p_rom[a + 1]
@@ -1070,6 +1063,22 @@ def build_title(p_rom, c1, c2, s1, n_planes, max_colors, hud_bg, hud_color, hud_
         glyph(0x5A8 + i, 0)
     for d in range(10):
         glyph(0x5AE + d, 0)
+    return glyphs, logo, lcols, lrows, msgs, glyph
+
+
+def build_title(p_rom, c1, c2, s1, n_planes, max_colors, hud_bg, hud_color, hud_rgb):
+    """Title screens (attract $2926, start screen $2AFE): own palette (black
+    background), the logo (big font char 9 of $105A8: 35 x 4 fix tiles, palette
+    6, visible rows 9-12, columns 3-37) in a raw image of the play area, the ship
+    (graphic $20) as a sprite set with its own bank, glyphs (8 x 8, background 0)
+    for the texts, CREDIT and the digits.  Returns (blob, offsets, glyph index)."""
+    W = lambda a: struct.unpack_from(">H", p_rom, a)[0]
+    fix_cols = [(16, 0), (16, 4), (24, 0), (24, 4), (0, 0), (0, 4), (8, 0), (8, 4)]
+    fixpal = lambda pal: [W(FIX_PALS + 32 * pal + 2 * i) for i in range(16)]
+    def fix_px(tile):
+        b = s1[tile * 32:tile * 32 + 32]
+        return [[(b[base + y] >> sh) & 15 for base, sh in fix_cols] for y in range(8)]
+    glyphs, logo, lcols, lrows, msgs, glyph = title_tiles(p_rom)
     def pal_of(gid, idx=0):
         return rom_palette(p_rom, gid, idx)
     nfr = rom_frame_count(p_rom, TITLE_GID)
@@ -1770,7 +1779,7 @@ STG_HDR = ["MAGIC", "FLOOR_TILES", "FLOOR_MAP", "FLOOR_COLS", "FLOOR_LOOP", "FLO
            "NDECOR", "SHOTS", "SECW", "NSECW", "FLOOR_HALF", "FRONT", "FLOOR_STATIC",
            "END_PLANET", "END_SHIP", "NSEC", "SECTAB"]
 STG_HDR_SIZE = 4 * 48
-DATA_VERSION = 3                # to change with the contents of the data files: the players' are made again
+DATA_VERSION = 4                # to change with the contents of the data files: the players' are made again
 LZB_MARGIN = 4096               # decompression in place: bytes after the data (any compressor)
 SET_PARTS = 0x7FFE              # first word of a compound frame (instead of a command list)
 # tables copied into the program at a stage's load (src/vp.s stage_load), in this order
@@ -2634,6 +2643,12 @@ def main_render():
                 a += W_(a)
                 for k in range(p_rom[a] * p_rom[a + 1]):
                     overlay_data += overlay_glyph(W_(a + 2 + 2 * k), pal)
+        # the title over the demos (demo.i): its glyphs (TG_ order), then the logo
+        ti_tiles, ti_logo = title_tiles(p_rom)[:2]
+        for tile, pal in ti_tiles:
+            overlay_data += overlay_glyph(tile, pal)
+        for tile in ti_logo:
+            overlay_data += overlay_glyph(tile, 6)
 
         # --- Build tile bank ---
         # Key: (tile_code, pal_slot, hflip, vflip) -> bank index
@@ -3093,6 +3108,7 @@ def main_render():
         assert p_rom[a + 1] == 2 and p_rom[a] in (1, 2), hex(c)
         fmap[c] = p_rom[a] << 12 | g
         g += p_rom[a] * 2
+    font_end = g
     equs.append(f"FONT_STRIDE\tequ\t{g - len(names)}\t\t; glyphs of the big font per palette\n")
     tab("font_map", struct.pack(">256H", *fmap))
     # the ranking at power on ($10C56: score BCD.l, area.w, name 4 bytes)
@@ -3159,6 +3175,14 @@ def main_render():
         o = tile_code_to_rom_offset(code, len(c1_data))
         sm_tiles += c1_data[o:o + 64] + c2_data[o:o + 64]
     tab("sm_tiles", sm_tiles, f"tiles 1-${SM_TILES:X}")
+    # the attract's demos ($2970): their lengths and recorded controls, their stages
+    tab("demo_rom", p_rom[DEMO_ROM:DEMO_ROM_END], f"${DEMO_ROM:05X}-${DEMO_ROM_END - 1:05X}")
+    tab("demo_stages", p_rom[0x281E:0x2824], "$281E: stage, restart point, x 3")
+    ti_tiles, _, ti_cols, ti_rows = title_tiles(p_rom)[:4]
+    g = len(names) + len(FONT_PALS) * (font_end - len(names))
+    equs.append(f"OG_TITLE\tequ\t{g}\t\t; overlay: the title's glyphs (+ TG_), then its logo\n"
+                f"OG_LOGO\tequ\t{g + len(ti_tiles)}\n"
+                f"LOGO_COLS\tequ\t{ti_cols}\nLOGO_ROWS\tequ\t{ti_rows}\n")
 
     tab_blob = bytearray(4) + b"".join(d for _, d, _ in tables)     # (first: VP_ID)
     tab_offset = cput(tab_blob)

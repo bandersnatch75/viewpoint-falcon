@@ -61,6 +61,8 @@ static void set_planes(u32 np)		/* palette entries of the game: 1-max_colors, th
 #define ROM_BASE 0x20000u
 #define SM_ROM 0x1400u			/* the Sammy intro's tables ($1400-$1C7F), tiles 1-$24 */
 #define SM_ROM_END 0x1C80u
+#define DEMO_ROM 0x16000u		/* the attract's demos: lengths, recorded controls */
+#define DEMO_ROM_END 0x16410u
 #define SM_TILES 0x24u
 #define ROM_END 0x40000u
 #define TRIG_BASE 0x11026u
@@ -588,6 +590,9 @@ static const u8 font_codes[] = {
 	0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x7F, 0x2C, 0x2E, 0x26, 0x21, 0x3F, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F
 };
 static u32 font_char(u32 c) { u32 a = 0x105A8 + 2 * c; return a + W(a); }
+static Glyph tgl[128];			/* the title's glyphs (title_glyphs) */
+static u32 ntgl;
+static void title_glyphs(void);
 static u32 overlay_names;		/* glyphs before the big font */
 static u32 overlay_size(void)
 {
@@ -595,6 +600,8 @@ static u32 overlay_size(void)
 	n = ((n + 3) & ~3u) + 40;
 	for (i = 0; i < sizeof font_codes; i++)
 		n += 3 * B(font_char(font_codes[i])) * B(font_char(font_codes[i]) + 1);
+	title_glyphs();				/* the title over the demos: glyphs, logo */
+	n += ntgl + B(font_char(9)) * B(font_char(9) + 1);
 	return n * 8 * (planes + 1);
 }
 static void out_overlay(void)
@@ -623,6 +630,12 @@ static void out_overlay(void)
 			for (j = 0; j < B(a) * B(a + 1); j++)
 				overlay_glyph(W(a + 2 + 2 * j), k);
 		}
+	title_glyphs();
+	for (i = 0; i < ntgl; i++)
+		overlay_glyph(tgl[i].tile, tgl[i].pal);
+	k = font_char(9);
+	for (i = 0; i < B(k) * B(k + 1); i++)
+		overlay_glyph(W(k + 2 + 2 * i), 6);
 }
 
 /* ---- areas ------------------------------------------------------------------------------------ */
@@ -2012,8 +2025,6 @@ static const struct { const char *name; u32 pal; const char *text; } title_texts
 	{ "INSERT", 2, "INSERT COIN" }, { "GAMEOVER", 2, " GAME OVER " }, { "SAMMY", 0, "@SAMMY 1992" },
 	{ "PUSH", 2, "PUSH" }, { "START", 2, "START BUTTON" }, { "TIME", 0, "TIME" }
 };
-static Glyph tgl[128];
-static u32 ntgl;
 static u32 tglyph(u32 tile, u32 pal)
 {
 	u32 i;
@@ -2477,6 +2488,8 @@ static void make_tables(void)
 		obytes(rom_c1 + o, 64);
 		obytes(rom_c2 + o, 64);
 	}
+	obytes(rom_p + DEMO_ROM, DEMO_ROM_END - DEMO_ROM);	/* the attract's demos; their stages */
+	obytes(rom_p + 0x281E, 6);
 }
 
 static void make_common(const u8 *a0rec, u32 a0rec_n)

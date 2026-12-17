@@ -43,7 +43,12 @@ GO_LETTER_ENTRY	equ	8		; per letter: state.b, done.b, anim index.w, frame.w, pad
 ; logic must run this tick.  Preserves all registers.
 game_flow:
 	movem.l	d0-d7/a0-a3,-(sp)
-	move.w	game_state,d1
+	tst.b	demo_on			; a demo of the attract (attract.i)
+	beq.s	.nodemo
+	bsr	demo_flow
+	bne	.frozen
+	bra	.run
+.nodemo:	move.w	game_state,d1
 	bne.s	.np
 	tst.b	stage_clear		; the stage cleared (stageclr.i)
 	beq	.run

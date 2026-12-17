@@ -125,12 +125,16 @@ intro_flow:
 .an:	bsr	anim_step
 .ain:	dbra	d6,.an
 	cmp.w	#GS_TSTART,game_state
-	beq.s	.tstart
-	cmp.w	#RK_AFTER,ti_frames	; the title a while, then TOP RANKING
+	beq	.tstart
+	cmp.w	#TI_DEMO,ti_frames	; the title a while, then a demo (attract.i)
 	blo.s	.trk
 	tst.w	credits
 	bne.s	.trk
-	bra	rank_show
+	moveq	#0,d0			; (black between their palettes; no demo
+	bsr	fade_to			;  picture in the title's colours)
+	cmp.w	#TI_DEMO+DM_OUT,ti_frames
+	blo	.out
+	bra	demo_begin
 .trk:
 	ifd	INTROTEST		; (test: a coin after 100 frames)
 	cmp.w	#100,ti_frames
@@ -142,6 +146,10 @@ intro_flow:
 	endc
 	tst.w	credits			; a coin: the start screen
 	beq	.out
+	move.w	d0,-(sp)
+	moveq	#16,d0			; (the title was going to a demo)
+	bsr	fade_to
+	move.w	(sp)+,d0
 	move.w	#GS_TSTART,game_state
 	move.w	#TI_TIME0,ti_count
 	move.w	#TI_TIME_FIRST,ti_timer

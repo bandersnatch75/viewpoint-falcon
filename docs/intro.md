@@ -33,7 +33,7 @@ Checked in MAME with Lua scripts and VRAM/palette/RAM dumps (scratch files, not 
 | BIOS NEO-GEO logo | BIOS | ~470 f | not the game (mode 0, before 709/750) |
 | Sammy intro | `$28C0`-`$2914`, VBL path `$6C4` -> `$76C`, timer IRQ `$81C` -> `$1D1E`, sequence `$11FE` | 576 f (`$240`, counter a6+$412) | Sammy logo with raster ribbons; **only when `$100092` = 0** (first demo of the 3), skipped otherwise (`$28C6`) |
 | **Attract title** | `$2926`-`$2964` | 300 f (`$12C`, `$2946`) + ~5 setup | section 3 |
-| Demo play | `$2970`-`$2A80` | recorded input `$16020`: 1604 / 904 / 857 frames | stage from table `$281E` (3 entries `stage, x`: 01 01, 02 00, 03 02), index `$100092`; the title fix texts stay on top (logo, (c)SAMMY, INSERT COIN/GAME OVER blink) |
+| Demo play | `$2970`-`$2A80` | recorded input `$16020`: 1604 / 904 / 857 frames | stage from table `$281E` (3 entries `stage, x`: 01 01, 02 00, 03 02), index `$100092`; the title fix texts stay on top (logo, (c)SAMMY, INSERT COIN/GAME OVER blink); ported: src/attract.i, docs/decisions.md 2026-12-17 |
 | End | `$2A80`: `$100092` = (`$100092`+1) mod 3; `$4828` sprite palette fade; 60 f (`$2AC2`); blink off (`$2AD4`); `$7E98`; `$72B2` ranking (TOP RANKING, msg 8/9: unsure it is all of `$72B2`) | ~620 f | |
 | Back to BIOS | `$2AEE` -> `$28AC`: `SYSTEM_RETURN` (`$C00444`) | | BIOS NEO-GEO logo, then mode 2 again (next demo, no Sammy intro) |
 

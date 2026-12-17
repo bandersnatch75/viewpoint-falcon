@@ -349,10 +349,10 @@ repeated in `CLAUDE.md` (Architecture decisions).
 
 - `ranking.i`: the ranking (power on: `$10C56`), the name entry after the ending and
   after the last ship lost (when the score enters the ranking), TOP RANKING in the title
-  cycle (after 600 frames of the title). Texts in the big font of the fix layer
+  cycle (after the demo since 2026-12-17; before, 600 frames of the title). Texts in the big font of the fix layer
   (`font_map`, overlay glyphs in fix palettes 0, 1, 2) at the positions measured in MAME.
 - Differences: the continue count does not run under the name entry (the entry, then
-  the continue); the attract is only the title and TOP RANKING (no demo); the ranking is
+  the continue); the ranking is
   not kept when the machine is switched off.
 - Test variants: `NAMETEST` (the entry at once), `NAMESCRIPT` (scripted controls),
   `SCORETEST=n` (a score at the start), `ENDTEST` (the ending at once).
@@ -665,3 +665,29 @@ repeated in `CLAUDE.md` (Architecture decisions).
   and 6, 50 and 60 Hz: 5 cells a tick left 1 to 7 in three runs, 6 cells none (9 runs, stage 1).
 - Cost (Hatari, 68030 32 MHz + fast RAM, stage 1): draw 5.2 -> 6.6 ms an image, still 50 images/s.
 - To check on a real machine: hardware-tests.md B6.
+
+## 2026-12-17: the demos of the attract (asked by the CT60 tester)
+
+- After 300 frames of the title, the original plays a demo ($2970): stages 1, 2, 3 in turn ($100092 = `sm_cycle`),
+  from restart points 1, 0, 2, for 1604 / 904 / 857 frames, with the controls recorded in its ROM ($16000-$1640F:
+  the lengths, then words (controls, frames) taken by player 1 and player 2 in turn from one stream, `$B676`), the
+  title's logo and texts over the game; then a fade, 60 frames of black, TOP RANKING. Ours the same (`attract.i`):
+  the game itself runs (`demo_on`) with the recorded controls, one byte per original frame (`demo_in`: those of
+  the tick; the roll and the player's motion read them frame by frame). No score, no extra life, no READY, no
+  stage music; the effects heard (the MVS "demo sound", as the title). A coin: black, then the start screen.
+- Data: the ROM's demo area and the stage table `$281E` in VP.DAT (`demo_rom`, `demo_stages`); the title's glyphs
+  and logo added to the overlay glyphs of each stage (in its palette; the logo made into masked groups of 16
+  pixels at the start of a demo, `logo_build`). Both converters; DATA_VERSION 4 (VP_ID AE3829E5, 4 planes 2F9E7646):
+  each game runs INSTALL.PRG again.
+- Checked against MAME per tick (`-DDEMOLOG`: DEMOn.LOG, `tools-py/demo_compare.py`): the ship's v, u, the camera
+  and the lateral camera are the original's to the 1/16 pixel for all of the demos of stages 1 and 3, at 50 Hz
+  and 60 Hz ticks. Stage 2: the same up to its frame 818, where the original's ship is destroyed (ours: 822, the
+  hit test every other frame of a 50 Hz tick); then, as there, the scroll goes on without it to the end. VP4: its
+  camera box (raised for the 184 lines) moves the ship by up to 24 px in places, no hit.
+- Found by the comparison, in the game too: the path test $17 (a6+$5B30) is what the player has (options, shield,
+  bomb types); it was always false. The capsules use it: those whose item the player already has fly away (stage 1
+  at 1768 with three bombs: it stayed on the floor, the demo's ship crashed into it).
+- Black between the title and a demo (15 frames, then the stage loaded: 0.3 s for stage 1, 1.2 s for 2 and 3 at
+  16 MHz under Hatari, plus the disk), the demo fades in over its frames 8-16; no picture shown in the colours of
+  the other one. The original goes from the title to the demo at once.
+- VP4: the logo in the stage's 16 colours (the nearest ones): some grey tones turn to the stage's.

@@ -241,6 +241,7 @@ KEY_COIN	equ	$06		; key "5" (as MAME): a coin
 	include	"ending.i"		; the ending (stage 8)
 	include	"ranking.i"		; the ranking, the name entry
 	include	"intro.i"		; title screens, launch level
+	include	"attract.i"
 	include	"sammy.i"		; the Sammy intro (attract)
 	include	"snd.i"			; sound: Z80 driver (snddrv.i), YM2610 on the DSP, requests
 
@@ -847,7 +848,10 @@ logic:
 	bsr	death_start
 .ndt:
 	endc
-	bsr	game_flow		; end of game: the game frozen?
+	tst.b	demo_on			; (a demo: its own controls)
+	beq.s	.nodm
+	moveq	#0,d0
+.nodm:	bsr	game_flow		; end of game: the game frozen?
 	bne	.gfskip
 
 	; --- Ship roll (orig +$46): driven by the lateral (u) component of the stick ---
@@ -869,7 +873,10 @@ logic:
 	move.w	4(a1,d3.w),d3		; 4 x lateral speed (0, +-60, +-84)
 	move.w	d5,d4
 	bra.s	.tlin
-.tlfr:	move.w	tilt,d2
+.tlfr:	tst.b	demo_on			; (a demo: the controls of each frame)
+	beq.s	.tlnd
+	bsr	demo_tilt
+.tlnd:	move.w	tilt,d2
 	tst.w	d3
 	bne.s	.tlacc
 	tst.w	d2			; no lateral move: back towards level
@@ -934,7 +941,15 @@ logic:
 	move.l	d0,-(sp)
 	move.w	ng_frames,d4
 	bra	.plin
-.plfr:	cmp.w	#GS_ENDING,game_state	; the ending: its scene, no weapons
+.plfr:	tst.b	demo_on			; (a demo: the controls of each frame)
+	beq.s	.plnd
+	move.w	ng_frames,d1
+	subq.w	#1,d1
+	sub.w	d4,d1
+	bsr	demo_controls
+	bsr	stick_index
+	movem.w	(a1,d2.w),d6-d7
+.plnd:	cmp.w	#GS_ENDING,game_state	; the ending: its scene, no weapons
 	bne.s	.plnen
 	bsr	ending_frame
 	bra.s	.plin
@@ -968,6 +983,9 @@ logic:
 	sub.w	#VP_SHIP_AY,d3
 	move.w	d3,player_y
 	; objects follow the lateral camera (u += a6+$A0C each frame)
+	ifd	DEMOLOG
+	bsr	demolog_tick
+	endc
 	move.w	lat_tick,d2
 	sub.w	lat16,d2
 	beq.s	.nolat
@@ -1599,7 +1617,11 @@ draw:
 .nocont:	cmp.w	#GS_NAME,game_state	; the name entry over it
 	bne.s	.nonam
 	bsr	draw_name
-.nonam:	cmp.w	#GS_RESTART,game_state	; READY until the ship is there
+.nonam:	tst.b	demo_on			; a demo: the title over it
+	beq.s	.nodem
+	bsr	draw_demo
+	bra.s	.nordy
+.nodem:	cmp.w	#GS_RESTART,game_state	; READY until the ship is there
 	blo.s	.nordy
 	cmp.w	#GS_FLYIN,game_state
 	bhi.s	.nordy
@@ -2291,6 +2313,8 @@ draw_hud:
 	move.l	bomb_types,d3
 	move.b	credits+1,d3		; (types: 3 bytes used)
 	sf	hud_p2			; 2P side: during the countdown and the
+	tst.b	demo_on			; (not in a demo)
+	bne.s	.p2s
 	cmp.w	#GS_CONTINUE,game_state	; scene, else blinking (MVS BIOS)
 	beq.s	.p2on
 	cmp.w	#GS_SCENE,game_state
@@ -4457,6 +4481,8 @@ bonus_add:
 ; score_add: score += d0.l, extra lives at the thresholds.  Preserves all.
 score_add:
 	movem.l	d0-d1,-(sp)
+	tst.b	demo_on			; (none in a demo)
+	bne.s	.out
 	add.l	d0,score
 	move.l	score,d1
 	cmp.l	hiscore,d1
@@ -5149,6 +5175,12 @@ att_anchor:
 ; player_hit: the ship is destroyed (explosion), a life is lost.  Preserves all
 ; registers.
 player_hit:
+	tst.b	demo_on
+	beq.s	.nodemo
+	addq.w	#1,demo_hits
+	tst.b	pl_dead
+	bne.s	.dead
+.nodemo:
 	movem.l	d0-d2/a2,-(sp)
 	move.w	player_x,d0
 	add.w	#VP_SHIP_AX,d0
@@ -5159,11 +5191,17 @@ player_hit:
 	bra.s	.live
 	endc
 	bsr	weapons_death
-	bsr	death_start		; the game freezes, then restart or game over
+	tst.b	demo_on			; a demo (stage 2's at its frame 818): the explosion, the
+	beq.s	.game			;  rest goes on to its end
+	st	pl_dead
+	move.w	#$D4,d0
+	bsr	snd_req
+	bra.s	.out
+.game:	bsr	death_start		; the game freezes, then restart or game over
 	bra.s	.out
 .live:	move.w	#INVULN_TIME,invuln
 .out:	movem.l	(sp)+,d0-d2/a2
-	rts
+.dead:	rts
 
 	ifd	VMTEST
 ; vm_selftest: run the VM on the cases of vmt.i and write per original frame

@@ -603,8 +603,8 @@ class Obj:
             k = prm & 0xFF
             r = v >= f if k == 0 else v == f if k == 4 else (v & f) != 0
             return r, a + 2
-        if n == 0x17:                       # global stage flags a6+$5B30
-            return False, a + 2             # no stage flag set here
+        if n == 0x17:                       # what the player has, a6+$5B30
+            return False, a + 2             # (nothing here; src/pathvm.i .t17)
         raise PathError(f"test {n:#x} at ${a - 2:06X}")
 
     def insn_len(self, a):

@@ -19,7 +19,7 @@ build/%.PRG:
 	cp $@ emu/hd/
 
 # Viewpoint tile viewer and its AUTOTEST variant
-VP_DEPS := src/vp.s src/pathvm.i src/weapons.i src/gameover.i src/stageclr.i src/ending.i src/ranking.i src/intro.i src/sammy.i src/falcon.i src/ikbd.i src/lzb.i build/data/vp.i \
+VP_DEPS := src/vp.s src/pathvm.i src/weapons.i src/gameover.i src/stageclr.i src/ending.i src/ranking.i src/intro.i src/sammy.i src/attract.i src/falcon.i src/ikbd.i src/lzb.i build/data/vp.i \
 	src/snd.i src/sndq.i src/snddrv.i src/ymhost.i build/data/ym_host.i build/data/YMTAB.BIN build/data/ym.dsp build/data/loader.boot build/data/sndm1.i emu/hd/DATA/SNDV.DAT
 build/VP.PRG: src/vpboot.s src/hardware.i
 build/VP6.PRG: $(VP_DEPS)

@@ -20,7 +20,7 @@ under the Hatari emulator.
 An isometric shoot'em up in six stages. The whole of the original game: the
 Sammy intro, the title screens, the launch, the six stages and their bosses, the bombs, the
 options and the shield, the continues, the ending, the ranking and the name
-entry, the music and the sounds. Not ported: the demos of the attract mode.
+entry, the music and the sounds, the demos of the attract mode.
 The ranking is not kept when the machine is switched off.
 
 

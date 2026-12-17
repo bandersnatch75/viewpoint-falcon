@@ -953,17 +953,40 @@ vm_test:
 .tt:	dc.w	.t00-.tt,.t01-.tt,.t02-.tt,.t03-.tt,.t04-.tt,.t05-.tt,.t06-.tt
 	dc.w	.t07-.tt,.t08-.tt,.t09-.tt,.t10-.tt,.true-.tt,.false-.tt,.false-.tt
 	dc.w	.t0e-.tt,.t0f-.tt,.true-.tt,.t11-.tt,.t12-.tt,.t13-.tt
-	dc.w	.t14-.tt,.t15-.tt,.t16-.tt,.false2-.tt
+	dc.w	.t14-.tt,.t15-.tt,.t16-.tt,.t17-.tt
 .true:	moveq	#1,d0
 	rts
-.false2:
-	addq.l	#2,a1
 .false:	moveq	#0,d0
 	rts
 .ge:	sge	d0			; result of the last comparison (d2 >= w)
 	and.b	#1,d0
 	rts
 .le:	sle	d0
+	and.b	#1,d0
+	rts
+.t17:	moveq	#0,d2			; what the player has ($CCFC, $888C: a6+$5B30): bit 0
+	tst.b	opt_pool+PO_ACT		;  options, 1 shield, 2-4 a bomb of type 1-3 (the capsules
+	beq.s	.t17o			;  go away when he has their item)
+	addq.w	#1,d2
+.t17o:	tst.b	shield_obj+PO_ACT
+	beq.s	.t17s
+	addq.w	#2,d2
+.t17s:	lea	bomb_types,a2
+	move.w	bomb_count,d3
+	bra.s	.t17d
+.t17b:	move.b	(a2)+,d4
+	addq.b	#1,d4
+	bset	d4,d2
+.t17d:	dbra	d3,.t17b
+	and.b	(a1)+,d2		; (flags & b) == b2; b2 = 0: != 0
+	move.b	(a1)+,d3
+	beq.s	.t17n
+	cmp.b	d3,d2
+	seq	d0
+	and.b	#1,d0
+	rts
+.t17n:	tst.b	d2
+	sne	d0
 	and.b	#1,d0
 	rts
 .t00:	move.w	E_VELV(a0),d2		; |vel v| >= w
