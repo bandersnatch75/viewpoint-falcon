@@ -90,7 +90,8 @@ starts the converter again if it must (keep viewpoin.zip for that).
 VP6.PRG on an RGB monitor or a TV: 50 Hz, or 60 Hz for a smoother scrolling
 (a monitor that accepts it): press 5 or 6 on the screen of the machine; the
 choice is kept (VP.CFG). It needs a fast machine. VGA is always at 60 Hz.
-With EmuTOS, RGB may stay at 50 Hz.
+With EmuTOS, RGB may stay at 50 Hz. A desktop in NTSC (60 Hz) stays at 60 Hz
+unless 5 is chosen; the game keeps its usual speed (VP4.PRG: 50 Hz inside).
 
 Either game can also be run by itself: VP6.PRG on a stock Falcon is the
 whole picture, slower.

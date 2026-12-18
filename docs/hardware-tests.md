@@ -48,7 +48,7 @@ Prepared by `scripts/kit-test.sh` in `kit-test/` (to copy into one folder of the
 | B1 | 320x200 screen, 256 colours | game | stable picture, black borders outside the window, no tearing | - |
 | B2 | Colours | compare with the Hatari captures | same shades | - |
 | B3 | Television | if possible | whole picture visible (overscan) | - |
-| B4 | 50 Hz rate, desktop in NTSC | original TOS 4.04 (CT60 off), desktop in NTSC (60 Hz); run the game, read the rate in the monitor menu; time a sequence (music) | 50 Hz in the menu; same duration as in PAL and under Hatari (`set_pal_mode`: VsetMode after VsetScreen; otherwise `measure_vbl` sets `vbl_60`). On beast-falcon, without the fix: 60 Hz, game and music 20 % too fast | - |
+| B4 | Desktop in NTSC (since 2026-12-18: kept) | original TOS 4.04, desktop in NTSC (60 Hz), no VP.CFG: VP.PRG (stock Falcon: VP4; CT60: VP6, its screen says VIDEO 60 HZ); time a sequence (music, INSERT COIN); then key 5 on the CT60 | 60 Hz in the monitor menu; the game and the music at the same speed as on a PAL desktop; key 5: 50 Hz; the desktop back in NTSC | - |
 | B5 | 60 Hz in RGB (since 2026-12-17) | CT60, TOS 4.04: key 6 on VP.PRG's screen, the game, Esc; start again; then key 5. Also VGA with the CT60 | the choice shown and kept (VP.CFG); a steady 60 Hz picture, the scrolling without jerks, the music at its usual speed; the desktop back in its own mode | - |
 | B6 | 240 lines (VP6, since 2026-12-17) | RGB monitor and TV at 50 and 60 Hz, VGA, TT; then Esc | the score's two rows whole at the bottom, the top of the picture too (a TV may hide some lines), no jump of the picture; the desktop back in its own mode | - |
 

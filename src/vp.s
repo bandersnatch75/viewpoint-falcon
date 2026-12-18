@@ -249,12 +249,16 @@ KEY_COIN	equ	$06		; key "5" (as MAME): a coin
 ; made for this program?  Else INSTALL.PRG makes them (the converter of the player's ROM
 ; set), then the game starts.  -> Z = 1: quit.
 pre_video:
-	move.l	basepage,a0		; command line: a "6" (VP.PRG's choice, or the player's): 60 Hz
-	lea	$80(a0),a0
+	move.l	basepage,a0		; command line: a "6" / "5" (VP.PRG's choice, or the player's): 60 / 50
+	lea	$80(a0),a0		;  Hz; neither: the desktop's (falcon.i: desk_60)
 	moveq	#0,d0
 	move.b	(a0)+,d0
 	bra.s	.cl
-.cn:	cmp.b	#'6',(a0)+
+.cn:	move.b	(a0)+,d1
+	cmp.b	#'5',d1
+	bne.s	.c6
+	move.w	#1,want_50
+.c6:	cmp.b	#'6',d1
 	bne.s	.cl
 	move.w	#1,want_60
 .cl:	dbra	d0,.cn
@@ -340,6 +344,10 @@ tick_rate:
 	beq.s	.x
 	tst.w	want_60
 	bne.s	.m
+	if VP_NPLANES=6			; (an NTSC desktop kept: VP6 at 60 ticks, VP4 at 50 ticks, as in VGA)
+	tst.w	desk_60
+	bne.s	.m
+	endc
 	cmp.w	#40,cpu_type
 	blo.s	.x
 .m:	move.l	vbl_measured,d0		; (RGB: measured by falcon.i; not in VGA)

@@ -691,3 +691,14 @@ repeated in `CLAUDE.md` (Architecture decisions).
   16 MHz under Hatari, plus the disk), the demo fades in over its frames 8-16; no picture shown in the colours of
   the other one. The original goes from the title to the demo at once.
 - VP4: the logo in the stage's 16 colours (the nearest ones): some grey tones turn to the stage's.
+
+## 2026-12-18: an NTSC desktop stays at 60 Hz (tester)
+- Before: the game always put the PAL bit back (`set_pal_mode`), so a player with an NTSC desktop (a 60 Hz
+  monitor or TV) was switched to 50 Hz.
+- Now, on a Falcon with RGB / TV: VP.PRG's default (no VP.CFG) is the desktop's rate (VsetMode(-1) without
+  the PAL bit: 60 Hz) and the choice goes to the game as "5" or "6". The game, run alone or with neither, keeps
+  the desktop's 60 Hz (falcon.i `desk_60`): VP6 with `tick60` (one original frame a picture), VP4 with 50 Hz
+  ticks on the 60 Hz VBLs (`vbl_60`, as in VGA: one VBL in six skipped). "5" (`want_50`) forces 50 Hz.
+- Checked under Hatari, TOS 4.04, an NVRAM without the PAL bit: 16 MHz VP4 and 32 MHz + fast RAM VP6 at 60 Hz
+  (the screen of the machine: VIDEO 60 HZ); VP.CFG "5": 50 Hz; a PAL desktop: 50 Hz as before. VP4 at 60 Hz:
+  INSERT COIN blinks every 0.54 s, as at 50 Hz (the logic's speed kept).

@@ -99,7 +99,7 @@ start:
 	move.w	d0,old_rez
 	move.w	#1,vbl_60
 	move.l	#pal_shadow,palette_addr
-	bra.s	.screen
+	bra	.screen
 .falcon:
 	move.w	#-1,-(sp)		; VsetMode(-1) = read the current mode
 	move.w	#88,-(sp)
@@ -124,10 +124,17 @@ start:
 	move.w	#1,vga_monitor
 	move.w	#1,vbl_60
 .rgb:	move.w	#VSETMODE_MODE,d0
-	ifd	OPTION_60		; (the player's choice: RGB / TV at 60 Hz, without the PAL bit)
-	tst.w	want_60
-	beq.s	.pal
-	and.w	#$ffdf,d0
+	ifd	OPTION_60		; (the player's choice: RGB / TV at 60 Hz, without the PAL bit; neither
+	tst.w	want_60			;  60 nor 50 asked: an NTSC desktop on RGB / TV stays at 60 Hz, desk_60)
+	bne.s	.ntsc
+	tst.w	want_50
+	bne.s	.pal
+	tst.w	vga_monitor
+	bne.s	.pal
+	btst	#5,old_mode+1		; (the desktop's PAL bit)
+	bne.s	.pal
+	move.w	#1,desk_60
+.ntsc:	and.w	#$ffdf,d0
 .pal:
 	endc
 	bsr	screen_mode
@@ -919,6 +926,8 @@ vbl_measured:	ds.l	1		; Timer C (200 Hz) during 25 VBLs at startup (measure_vbl;
 vbl_60:		ds.w	1		; 1: VBL at ~60 Hz (VGA, TT): clock50 on Timer C
 tick60:		ds.w	1		; 1: the game's ticks are the 60 Hz VBLs (clock50, vsync)
 want_60:	ds.w	1		; 1: 60 Hz asked in RGB / TV (OPTION_60)
+want_50:	ds.w	1		; 1: 50 Hz asked in RGB / TV (OPTION_60: not the NTSC desktop's 60)
+desk_60:	ds.w	1		; 1: an NTSC desktop on RGB / TV, kept at 60 Hz (OPTION_60)
 machine_tt:	ds.w	1		; 1: TT (cookie _MCH)
 basepage:	ds.l	1
 mx_mode:	ds.w	1		; Mxalloc mode of alloc_stram (0, except alloc_margin_tt)

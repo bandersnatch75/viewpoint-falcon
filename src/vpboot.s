@@ -55,9 +55,10 @@ MACH_MSG	equ	1		;  TT). Up to here, 68000 code only
 	moveq	#1,d0			; (it does not fit: the screen said why)
 	bra.s	.quit
 .go:	bsr	cfg_write
-	lea	$80(a5),a3		; the command line: ours, or "6" (60 Hz chosen, vp.s: pre_video)
+	lea	$80(a5),a3		; the command line: ours, or "5" / "6" (the rate chosen, vp.s: pre_video)
 	tst.w	mt_hz_line
 	beq.s	.cl
+	lea	cmd_50,a3
 	tst.w	mt_60
 	beq.s	.cl
 	lea	cmd_60,a3
@@ -90,8 +91,26 @@ MACH_MSG	equ	1		;  TT). Up to here, 68000 code only
 	move.w	#$4c,-(sp)
 	trap	#1
 
-; VP.CFG: one character, "5" or "6" (RGB / TV at 50 or 60 Hz) -> mt_60, cfg_60 (0 without the file)
+; VP.CFG: one character, "5" or "6" (RGB / TV at 50 or 60 Hz) -> mt_60, cfg_60.  Without the file:
+; the desktop's rate (a Falcon on RGB / TV, VsetMode(-1) without the PAL bit: NTSC, 60 Hz; tester,
+; 2026-12-18: an NTSC desktop must not be switched back to 50 Hz)
 cfg_read:
+	cmp.w	#3,mch			; (_MCH: its high word 3: a Falcon)
+	bne.s	.f
+	move.w	#89,-(sp)		; mon_type: 2 = VGA
+	trap	#14
+	addq.l	#2,sp
+	cmp.w	#2,d0
+	beq.s	.f
+	move.w	#-1,-(sp)		; VsetMode(-1)
+	move.w	#88,-(sp)
+	trap	#14
+	addq.l	#4,sp
+	btst	#5,d0			; (PAL)
+	bne.s	.f
+	move.w	#1,mt_60
+	move.w	#1,cfg_60
+.f:
 	clr.w	-(sp)			; Fopen
 	pea	cfg_name
 	move.w	#$3d,-(sp)
@@ -107,10 +126,14 @@ cfg_read:
 	trap	#1
 	lea	12(sp),sp
 	bsr.s	cfg_close
+	moveq	#0,d0
+	cmp.b	#'5',cfg_char
+	beq.s	.c
+	moveq	#1,d0
 	cmp.b	#'6',cfg_char
 	bne.s	.x
-	move.w	#1,mt_60
-	move.w	#1,cfg_60
+.c:	move.w	d0,mt_60
+	move.w	d0,cfg_60
 .x:	rts
 cfg_close:
 	move.w	d7,-(sp)		; Fclose
@@ -178,6 +201,7 @@ mach_msg:	dc.b	"Viewpoint needs an Atari Falcon030",13,10,"or a TT030.",13,10,0
 name6:		dc.b	"VP6.PRG",0
 name4:		dc.b	"VP4.PRG",0
 cfg_name:	dc.b	"VP.CFG",0
+cmd_50:		dc.b	1,"5",13,0
 cmd_60:		dc.b	1,"6",13,0
 msg_missing:	dc.b	27,"EVP.PRG starts VP4.PRG (stock Falcon) or",13,10
 		dc.b	"VP6.PRG (accelerated); not found:",13,10,0

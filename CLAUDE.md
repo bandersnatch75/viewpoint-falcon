@@ -87,7 +87,9 @@ Common base (`falcon.i`, see the kit): the game is written for RGB/TV PAL 50 Hz,
 startup for VGA (`screen_mode`, `vga_margin`, `clock50` on `$4ba`/4, `vsync` skips one VBL in
 6). Desktop in NTSC (real Falcon, original TOS 4.04): `VsetScreen(.., 3, mode)` keeps the PAL bit
 of the desktop (60 Hz: logic and music 20 % too fast); `set_pal_mode` (falcon.i: VsetMode after
-each VsetScreen that changes the mode) brings 50 Hz back. Safety net: `measure_vbl` (at startup)
+each VsetScreen that changes the mode) sets the rate asked. Since 2026-12-18 an NTSC desktop on RGB / TV
+stays at 60 Hz (`desk_60`: VP6 with `tick60`, VP4 with 50 Hz ticks as in VGA) unless "5" is asked (VP.CFG,
+command line: `want_50`). Safety net: `measure_vbl` (at startup)
 counts 25 VBLs on Timer C and sets `vbl_60` as in VGA (`vbl_measured`; `-DVBL_60`,
 `-DNO_VBL_MEASURE`, `-DTEST_VBL_MEASURE`: result at `$3e0`, `scripts/memtrace.sh`: 100 in RGB,
 ~84 in VGA). TT: same executable (cookie `_MCH`, `machine_tt`), drawn in 320x200 and copied in
