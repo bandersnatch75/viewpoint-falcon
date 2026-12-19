@@ -709,3 +709,13 @@ repeated in `CLAUDE.md` (Architecture decisions).
   copyback the last 8 KB of zeros (the 68060's data cache, ~25 lines of 320) stayed in the cache: the Videl
   showed the old memory there until the game drew over it. Hatari does not emulate the cache.
 - `alloc_margin` and `clear_margins` call `flush_caches` after their clear.
+- 0.9.6 on the real CT60: the band still there. Under Hatari not reproduced, with EmuTOS or TOS 4.04, even
+  with the free ST-RAM filled with a pattern first (`-DDIRTY_ST`). Its look (the same picture from the
+  mode change to the first image, the desktop's palette then the game's: old memory, the HUD of an earlier
+  run) points to lines 200-239 not read from the cleared screen: the CT60's TOS 4.04 (2019) may keep its
+  own screen address in `VsetScreen(.., 3, mode)`, clearing only 200 lines. `screen_settle` (falcon.i,
+  after the mode change): the screen cleared again, the cache pushed, `Setscreen(-1, screen, -1, -1)` and
+  the Videl's base written at the start of a VBL. Kit variant VPVID.PRG (`-DVIDDIAG`): VIDDIAG.TXT at
+  the exit, the video state before and after `screen_settle` (Hatari: screen = Physbase = Videl base,
+  VDB/VDE $57/$237, VWRAP $A0, offset 0, mode $23, lines 200-239 zero).
+- Confirmed on the real CT60 (KIT 2026-12-19 16:21): the band is gone with `screen_settle`.

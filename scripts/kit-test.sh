@@ -18,6 +18,7 @@ cp "$ROOT/build/VP.PRG" "$ROOT/build/VP4.PRG" "$ROOT/build/VP6.PRG" "$OUT/"
 "$ROOT/scripts/conv-build.sh" tos > /dev/null && cp "$ROOT/build/conv/INSTALL.PRG" "$OUT/"	# (A10: a first start)
 # name: options (variants of the main program for the real machine, e.g. a measuring bar)
 VARIANTS=(
+  "VPVID:-DVIDDIAG=1"						# the video state after the mode change -> VIDDIAG.TXT at the exit
   "VPP20:-DSTICKTEST=1 -DINVULN=1 -DPERF=2000"			# scripted game, 10 s measured from tick 2000
   "VPP35:-DSTICKTEST=1 -DINVULN=1 -DPERF=3500"			#  (images/s, logic per tick, draw per image)
   "VPP50:-DSTICKTEST=1 -DINVULN=1 -DPERF=5000"

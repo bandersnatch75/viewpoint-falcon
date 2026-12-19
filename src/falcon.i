@@ -164,6 +164,15 @@ start:
 	bsr	rgb_lines
 	endc
 	bsr	clear_margins
+	ifd	VIDDIAG
+	moveq	#0,d7
+	bsr	vid_diag
+	endc
+	bsr	screen_settle
+	ifd	VIDDIAG
+	moveq	#1,d7
+	bsr	vid_diag
+	endc
 	bsr	measure_vbl
 
 .main:	move.l	$70.w,old_vbl70		; exit cleanup (all programs, owner 2026-11-29): the VBL vector,
@@ -210,6 +219,9 @@ start:
 	bra.s	.pr
 .tt_pr:	bsr	tt_palette_restore
 .pr:
+	ifd	VIDDIAG
+	bsr	vid_diag_write
+	endc
 	move.b	old_conterm,$484.w	; (the TOS's key click and repeat as they were)
 	move.l	old_ssp,-(sp)		; back to user mode
 	move.w	#$20,-(sp)
@@ -639,6 +651,149 @@ rgb_lines:
 .x:	rts
 	endc
 
+; After VsetScreen(.., 3, mode): the whole screen cleared again, the cache pushed, and its address
+; given again by Setscreen and written into the Videl at the start of a VBL. Real CT60 (TOS 4.04 of
+; 2019), 0.9.5 and 0.9.6: VP6 in RGB showed old memory on its lines 200-239 (240-line screen) from the
+; mode change to the first picture shown, not seen under Hatari (EmuTOS or TOS 4.04, memory filled
+; with a pattern first: VPDIRTY). Falcon only. Changes nothing else.
+screen_settle:
+	movem.l	d0-d2/a0-a2,-(sp)
+	move.l	screen,a0
+	move.l	#SCR_SIZE/16,d1
+	moveq	#0,d0
+.c:	move.l	d0,(a0)+
+	move.l	d0,(a0)+
+	move.l	d0,(a0)+
+	move.l	d0,(a0)+
+	subq.l	#1,d1
+	bne.s	.c
+	bsr	flush_caches
+	move.l	screen,d0
+	sub.l	vga_margin,d0
+	move.l	d0,-(sp)
+	move.w	#-1,-(sp)		; Setscreen(-1, screen, -1, -1)
+	move.w	#-1,-(sp)
+	move.l	d0,-(sp)
+	move.l	#-1,-(sp)
+	move.w	#5,-(sp)
+	trap	#14
+	lea	14(sp),sp
+	move.w	#37,-(sp)		; Vsync: then the Videl's base, at the start of the blank
+	trap	#14
+	addq.l	#2,sp
+	move.l	(sp)+,d0
+	move.l	d0,d1
+	swap	d1
+	move.b	d1,$ffff8201.w		; (high, middle, then low: else the low byte is reset)
+	move.l	d0,d1
+	lsr.w	#8,d1
+	move.b	d1,$ffff8203.w
+	move.b	d0,$ffff820d.w
+	move.w	#37,-(sp)		; Vsync
+	trap	#14
+	addq.l	#2,sp
+	movem.l	(sp)+,d0-d2/a0-a2
+	rts
+
+	ifd	VIDDIAG
+; Test (-DVIDDIAG, kit VPVID.PRG): the video state after the mode change, d7 = 0 before
+; screen_settle, 1 after: 8 longs each in vid_diag_buf, written to VIDDIAG.TXT at the exit.
+; screen, Physbase, the Videl's base ($ff8201/03/0d), its counter ($ff8205/07/09: the line
+; being read), VDB.VDE, VWRAP.$ff820e (line offset), VsetMode(-1), the OR of the longs of the
+; lines 200 to SCR_H-1 of the screen as the CPU reads them (0: zeros in memory, cache pushed first).
+vid_diag:
+	movem.l	d0-d7/a0-a6,-(sp)
+	lea	vid_diag_buf,a3
+	lsl.w	#5,d7
+	add.w	d7,a3
+	move.w	#37,-(sp)		; Vsync
+	trap	#14
+	addq.l	#2,sp
+	move.l	screen,(a3)+
+	move.w	#2,-(sp)		; Physbase
+	trap	#14
+	addq.l	#2,sp
+	move.l	d0,(a3)+
+	moveq	#0,d0
+	move.b	$ffff8201.w,d0
+	lsl.l	#8,d0
+	move.b	$ffff8203.w,d0
+	lsl.l	#8,d0
+	move.b	$ffff820d.w,d0
+	move.l	d0,(a3)+
+	moveq	#0,d0
+	move.b	$ffff8205.w,d0
+	lsl.l	#8,d0
+	move.b	$ffff8207.w,d0
+	lsl.l	#8,d0
+	move.b	$ffff8209.w,d0
+	move.l	d0,(a3)+
+	move.w	$ffff82a8.w,d0
+	swap	d0
+	move.w	$ffff82aa.w,d0
+	move.l	d0,(a3)+
+	move.w	$ffff8210.w,d0
+	swap	d0
+	move.w	$ffff820e.w,d0
+	move.l	d0,(a3)+
+	move.w	#-1,-(sp)		; VsetMode(-1)
+	move.w	#88,-(sp)
+	trap	#14
+	addq.l	#4,sp
+	move.l	d0,(a3)+
+	bsr	flush_caches
+	move.l	screen,a0
+	add.l	#320*200,a0
+	move.l	#(SCR_SIZE-320*200)/4,d1
+	moveq	#0,d0
+.o:	or.l	(a0)+,d0
+	subq.l	#1,d1
+	bgt.s	.o
+	move.l	d0,(a3)+
+	movem.l	(sp)+,d0-d7/a0-a6
+	rts
+
+; VIDDIAG.TXT: the 16 longs in hex, one a line (GEMDOS, supervisor mode is fine).
+vid_diag_write:
+	movem.l	d0-d7/a0-a6,-(sp)
+	lea	vid_diag_buf,a0
+	lea	vid_diag_txt,a1
+	moveq	#16-1,d3
+.l:	move.l	(a0)+,d0
+	moveq	#8-1,d2
+.h:	rol.l	#4,d0
+	move.w	d0,d1
+	and.w	#15,d1
+	move.b	.hex(pc,d1.w),(a1)+
+	dbra	d2,.h
+	move.b	#13,(a1)+
+	move.b	#10,(a1)+
+	dbra	d3,.l
+	clr.w	-(sp)			; Fcreate
+	pea	vid_diag_name
+	move.w	#$3c,-(sp)
+	trap	#1
+	addq.l	#8,sp
+	tst.l	d0
+	bmi.s	.x
+	move.w	d0,d7
+	pea	vid_diag_txt		; Fwrite
+	move.l	#16*10,-(sp)
+	move.w	d7,-(sp)
+	move.w	#$40,-(sp)
+	trap	#1
+	lea	12(sp),sp
+	move.w	d7,-(sp)		; Fclose
+	move.w	#$3e,-(sp)
+	trap	#1
+	addq.l	#4,sp
+.x:	movem.l	(sp)+,d0-d7/a0-a6
+	rts
+.hex:	dc.b	"0123456789ABCDEF"
+vid_diag_name:	dc.b	"VIDDIAG.TXT",0
+	even
+	endc
+
 ; VGA: the mode change clears the whole shown screen (margins included) with the desktop's
 ; background colour (EmuTOS: white); the margins of the screen are made black again.
 clear_margins:
@@ -927,6 +1082,10 @@ desk_pal:	ds.l	256+8		; (Falcon) the desktop's Videl palette, then its ST palett
 videl_mode:	ds.w	1		; mode of the program (VSETMODE_MODE adapted to the monitor)
 vga_monitor:	ds.w	1		; 1: VGA monitor (mon_type = 2)
 vbl_measured:	ds.l	1		; Timer C (200 Hz) during 25 VBLs at startup (measure_vbl; 0 in VGA)
+	ifd	VIDDIAG
+vid_diag_buf:	ds.l	16
+vid_diag_txt:	ds.b	16*10
+	endc
 vbl_60:		ds.w	1		; 1: VBL at ~60 Hz (VGA, TT): clock50 on Timer C
 tick60:		ds.w	1		; 1: the game's ticks are the 60 Hz VBLs (clock50, vsync)
 want_60:	ds.w	1		; 1: 60 Hz asked in RGB / TV (OPTION_60)

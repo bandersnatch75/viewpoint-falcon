@@ -249,6 +249,36 @@ KEY_COIN	equ	$06		; key "5" (as MAME): a coin
 ; made for this program?  Else INSTALL.PRG makes them (the converter of the player's ROM
 ; set), then the game starts.  -> Z = 1: quit.
 pre_video:
+	ifd	DIRTY_ST		; (test: the free ST-RAM filled with a pattern first, as a real machine
+	move.w	#0,-(sp)		;  after another program; Hatari starts with zeros)
+	move.l	#-1,-(sp)
+	move.w	#$44,-(sp)		; Mxalloc(-1, 0): the largest ST-RAM block
+	trap	#1
+	addq.l	#8,sp
+	sub.l	#4096,d0
+	ble.s	.dz
+	move.l	d0,d3
+	clr.w	-(sp)
+	move.l	d3,-(sp)
+	move.w	#$44,-(sp)
+	trap	#1
+	addq.l	#8,sp
+	tst.l	d0
+	beq.s	.dz
+	move.l	d0,a0
+	move.l	d0,a1
+	lsr.l	#2,d3
+	move.l	#$5a3c96e1,d1
+.df:	move.l	d1,(a0)+
+	rol.l	#3,d1
+	subq.l	#1,d3
+	bne.s	.df
+	move.l	a1,-(sp)		; Mfree
+	move.w	#$49,-(sp)
+	trap	#1
+	addq.l	#6,sp
+.dz:
+	endc
 	move.l	basepage,a0		; command line: a "6" / "5" (VP.PRG's choice, or the player's): 60 / 50
 	lea	$80(a0),a0		;  Hz; neither: the desktop's (falcon.i: desk_60)
 	moveq	#0,d0
