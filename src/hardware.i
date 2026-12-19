@@ -563,7 +563,7 @@ mt_empty:
 mt_clear:	dc.b	27,'E',27,'f',0
 mt_cursor:	dc.b	27,'E',0
 mt_title:	dc.b	27,'p'," VIEWPOINT ",27,'q',0
-mt_subtitle:	dc.b	"ATARI FALCON030 / TT030 VERSION 0.9.6",0
+mt_subtitle:	dc.b	"ATARI FALCON030 / TT030 VERSION 0.9.7",0
 mt_n_machine:	dc.b	"MACHINE",0
 mt_n_cpu:	dc.b	"CPU",0
 mt_n_tos:	dc.b	"TOS",0

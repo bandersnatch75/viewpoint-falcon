@@ -719,3 +719,8 @@ repeated in `CLAUDE.md` (Architecture decisions).
   the exit, the video state before and after `screen_settle` (Hatari: screen = Physbase = Videl base,
   VDB/VDE $57/$237, VWRAP $A0, offset 0, mode $23, lines 200-239 zero).
 - Confirmed on the real CT60 (KIT 2026-12-19 16:21): the band is gone with `screen_settle`.
+- VIDDIAG.TXT of the real CT60 (VPVID.PRG, RGB): before `screen_settle` screen $0AB200, Physbase and the
+  Videl's base $DE8500 (the TOS's own screen, top of ST-RAM), VDB/VDE $57/$237, VWRAP $A0, offset 0, mode
+  $23, our lines 200-239 zero; after: all three $0AB200. So the CT60's TOS 4.04 (2019) ignores the
+  addresses of `VsetScreen(log, phys, 3, mode)` and shows its own screen, cleared on 200 lines only:
+  the cause, not the cache. Always give the address again after a mode change (`screen_settle`).
