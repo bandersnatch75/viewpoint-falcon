@@ -262,6 +262,9 @@ alloc_margin:
 .e:	clr.l	(a0)+
 	subq.l	#1,d1
 	bne.s	.e
+	bsr	flush_caches		; (68040 / 68060, ST-RAM in copyback: the last 8 KB of zeros would stay
+					;  in the data cache, the old memory shown below the picture; real CT60,
+					;  0.9.5, 2026-12-19: garbage under the 240-line screen until drawn over)
 	add.l	(sp),d0
 .f:	movem.l	(sp)+,d1/a0
 	tst.l	d0
@@ -652,6 +655,7 @@ clear_margins:
 	move.l	d0,(a1)+
 	subq.l	#1,d1
 	bne.s	.c
+	bsr	flush_caches		; (68040 / 68060: the zeros in memory, not in the cache)
 .f:	movem.l	(sp)+,d0-d1/a0-a1
 	rts
 

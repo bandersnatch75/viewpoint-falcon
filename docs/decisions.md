@@ -702,3 +702,10 @@ repeated in `CLAUDE.md` (Architecture decisions).
 - Checked under Hatari, TOS 4.04, an NVRAM without the PAL bit: 16 MHz VP4 and 32 MHz + fast RAM VP6 at 60 Hz
   (the screen of the machine: VIDEO 60 HZ); VP.CFG "5": 50 Hz; a PAL desktop: 50 Hz as before. VP4 at 60 Hz:
   INSERT COIN blinks every 0.54 s, as at 50 Hz (the logic's speed kept).
+
+## 2026-12-19: the data cache pushed after clearing the screen (real CT60)
+- Real CT60 (68060, TOS 4.04), 0.9.5, VP6 in RGB: a band of garbage at the bottom of the screen from the
+  mode change to the intro's first picture. The screen is cleared by `alloc_margin`, but with ST-RAM in
+  copyback the last 8 KB of zeros (the 68060's data cache, ~25 lines of 320) stayed in the cache: the Videl
+  showed the old memory there until the game drew over it. Hatari does not emulate the cache.
+- `alloc_margin` and `clear_margins` call `flush_caches` after their clear.
