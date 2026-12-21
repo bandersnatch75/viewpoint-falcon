@@ -1346,7 +1346,7 @@ enum { H_MAGIC, H_FLOOR_TILES, H_FLOOR_MAP, H_FLOOR_COLS, H_FLOOR_LOOP, H_FLOOR_
 	H_WAVE_LAST, H_NKINDS, H_ITEM_BOMB, H_ITEM_OPT, H_BOSS_KIND, H_NBANK, H_STAGE, H_AREA, H_NRESTARTS,
 	H_NWALL_POSTS, H_COPY, H_RELOC, H_NRELOC, H_COUNTED, H_FLOOR_ANIM, H_FLOOR_ASTEP, H_FLOOR_AMASK,
 	H_FLOOR_APM, H_DECOR, H_NDECOR, H_SHOTS, H_SECW, H_NSECW, H_FLOOR_HALF, H_FRONT, H_FLOOR_STATIC,
-	H_END_PLANET, H_END_SHIP, H_N };
+	H_END_PLANET, H_END_SHIP, H_NSEC, H_SECTAB, H_FRONT_OVER, H_SHOTBOX, H_N };
 
 static u16 *fmap, *front_map, *anim_tab;
 static u32 nanim;
@@ -1410,7 +1410,7 @@ static void make_stage(u32 stage, const u8 *recipe, u32 recipe_n, const u8 *fixr
 		{ 0x43, 1, 51 }, { 0x07, 0, 11 }, { 0x41, 0, 12 }, { 0x5E, 0, -1 }, { 0x40, 0, 8 },
 		{ 0x37, 0, -1 }, { 0x21, 0, -1 }, { 0x4D, 0, -1 }
 	};
-	u32 *hdr = blob_hdr, area = stage, i, k, c, r, l, o, half, fstatic, dual, nset_common, first_k, first_d, first_s;
+	u32 *hdr = blob_hdr, area = stage, i, k, c, r, l, o, half, fstatic, over, dual, nset_common, first_k, first_d, first_s;
 	u32 ngm, wn, starts[64], nstarts, points[64], npoints, npost = 0, kboxs, sec_off[16], cps[64], ncps, a, speed;
 	u8 used[512], sg[64];
 	u16 *ids;
@@ -1420,6 +1420,9 @@ static void make_stage(u32 stage, const u8 *recipe, u32 recipe_n, const u8 *fixr
 	area_cells(area);
 	half = layer_mode(area, 0) == 8;
 	fstatic = layer_mode(area, 0) == 16;
+	/* two layers at the normal speed, the second over the sprites (config 2, $63DC): drawn again over
+	   the objects (FRONT map, FRONT_OVER) */
+	over = !half && !fstatic && (B(area_desc(area) + 1) & 3) == 2;
 	for (l = 0; l < layers_n; l++)
 		check(layer_mode(area, l) == 4 || (layer_mode(area, l) == 8 && !l && layers_n > 1)
 		      || (layer_mode(area, l) == 16 && layers_n == 1), "layer mode");
@@ -1546,7 +1549,7 @@ static void make_stage(u32 stage, const u8 *recipe, u32 recipe_n, const u8 *fixr
 	bank_max = (blob_max - o) / tile_bytes;
 	for (i = 0; i < nsets; i++)
 		set_lists(i);
-	if (half)
+	if (half || over)
 		for (c = 0; c < fcols; c++)
 			for (r = 0; r < FLOOR_ROWS; r++) {
 				Cell *q = CELL(c, r, 1);
@@ -1663,11 +1666,12 @@ static void make_stage(u32 stage, const u8 *recipe, u32 recipe_n, const u8 *fixr
 	}
 	hdr[H_FLOOR_HALF] = half;
 	hdr[H_FLOOR_STATIC] = fstatic;
+	hdr[H_FRONT_OVER] = over;
 	if (stage == END_STAGE) {
 		hdr[H_END_PLANET] = out_set(nset_common);
 		hdr[H_END_SHIP] = out_set(nset_common + 1);
 	}
-	if (half) {
+	if (half || over) {
 		hdr[H_FRONT] = align(2);
 		for (i = 0; i < fcols * FLOOR_ROWS; i++)
 			o16(front_map[i]);
@@ -1724,6 +1728,52 @@ static void make_stage(u32 stage, const u8 *recipe, u32 recipe_n, const u8 *fixr
 			check(nreloc < MAX_RELOC, "relocations");
 			reloc[nreloc++] = blob_n;
 			obytes(lists + kboxs, 4);
+		}
+	}
+	/* hit boxes per enemy shot type ($BB46: the shot's +$38, its graphic's, ESHOT_GID for a type without
+	   one): the lists of each graphic's frame fields (as the kinds'), then per graphic nfr.w, 0.w and the
+	   lists' pointers, then H_SHOTBOX: per type 0-63 the pointer of its graphic's table (relocated) */
+	{
+		u32 sgl[64], nsg = 0, sgo[64], sgt[64], t, j, f, v, nfr;
+		u32 lo[64][64];
+		for (t = 0; t < 64; t++) {
+			u32 g = sg[t] ? sg[t] : ESHOT_GID;
+			for (j = 0; j < nsg && sgl[j] != g; j++)
+				;
+			if (j == nsg)
+				sgl[nsg++] = g;
+			sgt[t] = j;
+		}
+		for (j = 0; j < nsg; j++) {
+			nfr = frame_count(sgl[j]);
+			check(nfr <= 64, "shot frames");
+			v = L(0x18200 + (u32)(4 * S8(sgl[j])));
+			for (f = 1; f <= nfr; f++) {
+				if (v & 0x80000000u && !W(v & 0xFFFFFF))
+					box_one(L((v & 0xFFFFFF) + 4 * f));
+				else if (v & 0x80000000u)
+					box_one(v + 2);
+				else
+					box_one(v);
+				lo[j][f - 1] = box_put();
+			}
+		}
+		for (j = 0; j < nsg; j++) {
+			nfr = frame_count(sgl[j]);
+			sgo[j] = align(4);
+			o16(nfr);
+			o16(0);
+			for (f = 0; f < nfr; f++) {
+				check(nreloc < MAX_RELOC, "relocations");
+				reloc[nreloc++] = blob_n;
+				o32(lo[j][f]);
+			}
+		}
+		hdr[H_SHOTBOX] = align(4);
+		for (t = 0; t < 64; t++) {
+			check(nreloc < MAX_RELOC, "relocations");
+			reloc[nreloc++] = blob_n;
+			o32(sgo[sgt[t]]);
 		}
 	}
 	/* the tables copied into the program */

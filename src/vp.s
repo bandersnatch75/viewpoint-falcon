@@ -166,8 +166,11 @@ DL_LIST		equ	4		; .l command list
 DL_KEY		equ	8		; .w line of its anchor, 1/16 px
 DL_X		equ	10		; .w anchor
 DL_Y		equ	12
+DL_WHITE	equ	14		; .w drawn white (a hit enemy flashing)
 DL_ENTRY	equ	16
 DL_MAX		equ	192
+WH_MAX		equ	160
+FRONT_BANDS	equ	(PLAY_H+15)/16+1	; front_dirty (the last: below the play area)		; draw_white: tiles of one entry
 DL_SHIFT	equ	6		; buckets of 4 px, from line -DL_BIAS * 4
 DL_BIAS		equ	28
 DL_BUCKETS	equ	112
@@ -1501,6 +1504,8 @@ draw:
 	add.l	#VP_BANK,a5
 	tst.l	front_ptr		; Pass 1b: the front layer (area 6)
 	beq.s	.nofr
+	tst.w	front_over
+	bne.s	.nofr
 	bsr	draw_front
 .nofr:
 
@@ -1648,6 +1653,14 @@ draw:
 .e2n:	lea	ENEMY_ENTRY(a4),a4
 	dbra	d6,.e2
 	bsr	dl_flush
+
+	; Pass 5: the second floor layer of stages 1-4, over all the sprites (its
+	; sprites from $EB, after the objects': $62DC, config 2): the statues of
+	; stage 2, the trees of stage 3 (also in the floor: drawn again)
+	tst.w	front_over
+	beq.s	.nfo
+	bsr	draw_front_over
+.nfo:
 
 	cmp.w	#GS_CONTINUE,game_state	; countdown over the frozen game
 	bne.s	.nocont
@@ -2140,7 +2153,28 @@ DRAW_TILES	macro
 	move.w	#PLAY_H,d7
 	sub.w	d1,d7
 	ble.s	.cmd
-.yb:
+.yb:	move.w	d1,d2			; its groups in the bands of 16 lines
+	lsr.w	#4,d2			;  (front_dirty: draw_front_over)
+	lea	front_dirty,a1
+	lea	(a1,d2.w*4),a1
+	move.w	d0,d4
+	add.w	#15,d4
+	asr.w	#4,d4
+	moveq	#0,d3
+	bset	d4,d3
+	move.w	d0,d4
+	bmi.s	.dm
+	asr.w	#4,d4
+	bset	d4,d3
+.dm:	or.l	d3,(a1)
+	move.w	d1,d4
+	add.w	d7,d4
+	subq.w	#1,d4
+	lsr.w	#4,d4
+	cmp.w	d2,d4
+	beq.s	.dn
+	or.l	d3,4(a1)
+.dn:
 	tst.w	d0
 	bmi	.left
 
@@ -2552,6 +2586,7 @@ dl_put:	cmp.w	#$7FFF,(a3)		; nothing in it
 	move.w	d0,DL_KEY(a0)
 	move.w	render_ox,DL_X(a0)
 	move.w	render_oy,DL_Y(a0)
+	move.w	dl_white,DL_WHITE(a0)
 	move.w	d0,d1
 	asr.w	#DL_SHIFT,d1
 	add.w	#DL_BIAS,d1
@@ -2591,13 +2626,80 @@ dl_flush:
 	move.w	DL_Y(a0),render_oy
 	move.l	DL_LIST(a0),a4
 	move.l	a0,-(sp)
+	tst.w	DL_WHITE(a0)
+	bne.s	.w
 	bsr	draw_tiles
-	move.l	(sp)+,a0
+.wd:	move.l	(sp)+,a0
 	move.l	(a0),d0
 	bne.s	.e
 	movem.l	(sp)+,d6/a1/a5
 .n:	dbra	d6,.b
 .x:	rts
+.w:	bsr	draw_white
+	bra.s	.wd
+
+; draw_white: the command list a4 as a silhouette in the brightest colour of the
+; game palette: a hit enemy flashing (the original's palette $FB, $CEBA).  Its
+; tiles whitened into wh_bank (up to WH_MAX), then drawn as usual.  Bank a5,
+; screen a6; preserves a5-a6.
+draw_white:
+	move.l	a5,-(sp)
+	move.l	buffer,a0		; the brightest entry (r + g + b) -> d5
+	add.l	#VP_PAL,a0
+	moveq	#0,d5
+	moveq	#-1,d4
+	moveq	#1,d3
+.pal:	move.l	(a0,d3.w*4),d0		; RRGG00BB
+	moveq	#0,d1
+	move.b	d0,d1
+	swap	d0
+	moveq	#0,d2
+	move.b	d0,d2
+	add.w	d2,d1
+	lsr.w	#8,d0
+	add.w	d0,d1
+	cmp.w	d4,d1
+	ble.s	.pn
+	move.w	d1,d4
+	move.w	d3,d5
+.pn:	addq.w	#1,d3
+	cmp.w	#1<<VP_NPLANES,d3
+	blo.s	.pal
+	lea	wh_cmds,a1
+	lea	wh_bank,a2
+	moveq	#0,d4			; tiles made
+.c:	move.w	(a4)+,d0
+	cmp.w	#$7FFF,d0
+	beq.s	.go
+	cmp.w	#WH_MAX,d4
+	bhs.s	.go
+	move.w	d0,(a1)+
+	move.w	(a4)+,(a1)+
+	move.w	(a4)+,d2
+	move.w	d4,(a1)+
+	mulu.w	#16*(VP_NPLANES+1)*2,d2
+	lea	(a5,d2.l),a0
+	moveq	#15,d3
+.r:	move.w	VP_NPLANES*2(a0),d1	; mask: in the planes of the colour's bits
+	move.w	d5,d7
+	moveq	#VP_NPLANES-1,d6
+.p:	lsr.w	#1,d7
+	scs	d0
+	ext.w	d0
+	and.w	d1,d0
+	move.w	d0,(a2)+
+	dbra	d6,.p
+	move.w	d1,(a2)+
+	lea	(VP_NPLANES+1)*2(a0),a0
+	dbra	d3,.r
+	addq.w	#1,d4
+	bra.s	.c
+.go:	move.w	#$7FFF,(a1)
+	lea	wh_cmds,a4
+	lea	wh_bank,a5
+	bsr	draw_tiles
+	move.l	(sp)+,a5
+	rts
 
 ; dl_enemy: the object a4 (a gate wall: its posts shown, one by one).  Uses
 ; d0-d5/a0-a3.
@@ -2619,7 +2721,20 @@ dl_enemy:
 	beq.s	.wall
 	move.w	E_X(a4),render_ox
 	move.w	E_Y(a4),render_oy
-	bra	dl_add
+	moveq	#0,d0			; hit flash: white every other picture
+	tst.b	E_FLASH(a4)		;  while it lasts (or was hit since the
+	bne.s	.fl			;  last one)
+	btst	#0,E_FBITS(a4)
+	bne.s	.fl
+	bclr	#1,E_FBITS(a4)
+	bra.s	.fd
+.fl:	bclr	#0,E_FBITS(a4)
+	bchg	#1,E_FBITS(a4)
+	seq	d0
+.fd:	move.w	d0,dl_white
+	bsr	dl_add
+	clr.w	dl_white
+	rts
 .wall:	move.w	dl_key,d3
 	move.l	a3,d5
 	lea	wall_posts,a2
@@ -2784,6 +2899,9 @@ stage_load:
 	move.l	SH_SHOTS(a1),d0
 	add.l	d3,d0
 	move.l	d0,shot_tab
+	move.l	SH_SHOTBOX(a1),d0
+	add.l	d3,d0
+	move.l	d0,shotbox_tab
 	ifd	VP_SECTIONS
 	clr.w	sec_cur			; (VP_PAL: section 0's palette)
 	endc
@@ -2821,6 +2939,14 @@ stage_floor:
 	beq.s	.nfr
 	add.l	a0,d0
 .nfr:	move.l	d0,front_ptr
+	move.w	SH_FRONT_OVER+2(a0),front_over	; (over the objects: stages 1-4)
+	ifd	NOFRONTOVER		; (test: not drawn again, as before 0.9.8)
+	tst.w	front_over
+	beq.s	.nfo
+	clr.w	front_over
+	clr.l	front_ptr
+.nfo:
+	endc
 	ifd	NOFANIM			; (test: no tile animation)
 	clr.w	floor_astep
 	endc
@@ -3117,6 +3243,92 @@ FO	set	FO+4
 	dbra	d5,.grp
 	addq.w	#1,d6
 	dbra	d7,.line
+	movem.l	(sp)+,d6/a5
+	rts
+
+; draw_front_over: the front layer of stages 1-4 over the sprites: as
+; draw_front, only in the groups of the bands of 16 lines where tiles were drawn
+; (front_dirty, set by DRAW_TILES; there the floor shows that layer already),
+; the table then cleared.  Preserves d6, a5, a6.
+draw_front_over:
+	movem.l	d6/a5,-(sp)
+	move.l	cam_fx16,d0		; (as draw_front)
+	asr.l	#4,d0
+	move.w	d0,d2
+	and.w	#15,d2
+	mulu.w	#FRONT_LINE,d2
+	lsl.l	#8,d2
+	move.l	front_buf,a2
+	add.l	d2,a2
+	asr.w	#4,d0
+	and.w	#31,d0
+	moveq	#32,d4
+	sub.w	d0,d4
+	cmp.w	#20,d4
+	bls.s	.g1
+	moveq	#20,d4
+.g1:	mulu.w	#FRONT_GROUP,d0
+	add.w	d0,a2
+	move.l	cam_fy16,d6
+	asr.l	#4,d6
+	move.l	a6,a1
+	lea	front_dirty,a3
+	moveq	#0,d7			; screen line
+.line:	move.w	d7,d0
+	lsr.w	#4,d0
+	move.l	(a3,d0.w*4),d2		; bit g: group g
+	beq	.lnx
+	move.l	a1,a4
+	move.w	d6,d0
+	and.w	#255,d0
+	mulu.w	#FRONT_LINE,d0
+	lea	(a2,d0.l),a0
+	move.w	d4,d3
+	moveq	#19,d5
+.grp:	subq.w	#1,d3
+	bpl.s	.gin
+	lea	-32*FRONT_GROUP(a0),a0
+	moveq	#127,d3
+.gin:	lsr.l	#1,d2
+	bcs.s	.do
+	beq	.ldone			; (no group left on the line)
+	bra	.skip
+.do:	move.w	VP_NPLANES*2(a0),d0	; mask
+	beq.s	.skip
+	cmp.w	#-1,d0
+	beq.s	.copy
+	not.w	d0
+	move.w	(a1),d1
+	and.w	d0,d1
+	or.w	(a0),d1
+	move.w	d1,(a1)
+FO	set	2
+	rept	VP_NPLANES-1
+	move.w	FO(a1),d1
+	and.w	d0,d1
+	or.w	FO(a0),d1
+	move.w	d1,FO(a1)
+FO	set	FO+2
+	endr
+	bra	.skip
+.copy:	move.l	(a0),(a1)
+FO	set	4
+	rept	VP_NPLANES/2-1
+	move.l	FO(a0),FO(a1)
+FO	set	FO+4
+	endr
+.skip:	lea	FRONT_GROUP(a0),a0
+	lea	16(a1),a1
+	dbra	d5,.grp
+.ldone:	move.l	a4,a1
+.lnx:	lea	LINE_BYTES(a1),a1
+	addq.w	#1,d6
+	addq.w	#1,d7
+	cmp.w	#PLAY_H,d7
+	blo	.line
+	moveq	#FRONT_BANDS-1,d0
+.clr:	clr.l	(a3)+
+	dbra	d0,.clr
 	movem.l	(sp)+,d6/a5
 	rts
 
@@ -4900,6 +5112,8 @@ vm_spawn_shot:
 	move.w	d0,d7			; the set of the type (0: ESHOT)
 	lsr.w	#8,d7
 	lsl.w	#2,d7
+	move.l	shotbox_tab,a2		; its hit boxes
+	move.l	(a2,d7.w),sh_box
 	move.l	shot_tab,a2
 	move.l	(a2,d7.w),d7
 	beq.s	.set0
@@ -5018,6 +5232,7 @@ vm_spawn_shot:
 	move.b	#1,E_RATE(a1)
 	st	E_FRAME(a1)
 	move.l	sh_set,E_LINK(a1)
+	move.l	sh_box,E_BOXT(a1)
 	move.w	#-1000,E_X(a1)
 	move.w	#1,E_ACT(a1)
 	move.w	sh_step,d0
@@ -5042,6 +5257,7 @@ vm_spawn_shot:
 	move.w	E_SERIAL(a0),E_SERIAL(a1)
 	move.l	sh_def,E_ATAB(a1)	; +$1C
 	move.l	sh_set,E_LINK(a1)
+	move.l	sh_box,E_BOXT(a1)
 	move.w	#1,E_SUB(a1)		; +$3D: 4 (init)
 	st	E_FRAME(a1)
 	move.w	#-1000,E_X(a1)
@@ -5675,6 +5891,8 @@ pal_saved:	ds.l	256
 sh_off:		ds.w	1		; vm_spawn_shot: raw offset, distance words
 sh_raw:		ds.w	1
 sh_set:		ds.l	1		; vm_spawn_shot: the set of the type (0: ESHOT)
+shotbox_tab:	ds.l	1		; the stage's hit boxes per shot type (SH_SHOTBOX)
+sh_box:		ds.l	1		; vm_spawn_shot: the hit boxes of the type
 shot_tab:	ds.l	1		; the stage's set per shot type (SH_SHOTS)
 obj_serial:	ds.w	1
 secw_ptr:	ds.l	1		; sections: next entry of the B list (0: none)
@@ -5683,6 +5901,9 @@ sec_index:	ds.w	1		; sections: current section (a6+$12)
 stg_nsecw:	ds.w	1		; sections of the stage (0: one list)		; spawn serial (a6+$5AAC)
 dl_free:	ds.l	1		; display list: next free entry
 dl_key:		ds.w	1		; dl_add: the key (screen line, 1/16 px)
+dl_white:	ds.w	1		; dl_put: entries drawn white (dl_enemy)
+wh_cmds:	ds.w	3*WH_MAX+1	; draw_white: the command list, its tiles
+wh_bank:	ds.b	WH_MAX*16*(VP_NPLANES+1)*2
 dl_buckets:	ds.l	DL_BUCKETS
 dl_entries:	ds.b	DL_MAX*DL_ENTRY
 dl_end:
@@ -5699,6 +5920,8 @@ floor_loopm:	ds.w	1
 floor_y0_16:	ds.l	1
 floor_half:	ds.w	1
 floor_static:	ds.w	1		; floor layer fixed (mode $10: the ending)
+front_dirty:	ds.l	FRONT_BANDS	; DRAW_TILES: groups drawn per band of 16 lines
+front_over:	ds.w	1		; the front layer is over the objects (stages 1-4)
 front_ptr:	ds.l	1		; front layer map (0: none; area 6)		; floor layer at half speed (mode 8)
 floor_budget:	ds.w	1		; floor cells built per tick
 ti_frames:	ds.w	1		; title: frames shown (blink), countdown

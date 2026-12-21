@@ -462,6 +462,19 @@ Decoded in `docs/intro.md`. In short:
   the object's hardware palette (0: allocated by graphic, `$1FA6`). In stages 1-6 the
   enemies only use $F6 00 (their own palette again); the items (types $01, $3E) also use
   2 and $FB (their flashing): not ported.
+- Hit flash (`$CEBA`): an object that survives a hit gets +$29 = 3 and palette $FB (colours
+  2-15 white, `$61F2` on its graphic's nodes); each frame `$CDC6` counts +$29 down, odd: its
+  own palette again (`$6210`), even: $FB. White, own, white, own; under fire (a hit every
+  other frame) it alternates at 30 Hz.
+- Floor layers and sprites (`$63DC`, table `$62DC` by the descriptor's config byte & 3): the
+  first sprite of layer 0 / layer 1 (a6+$1CE, $1D0): 1 / $16 for configs 0-1, 1 / $EB for
+  2-3; the objects from $2B (a6+$1D4). Config 2 (areas 1-4) puts layer 1 over every object:
+  the rails of stage 1, the statues and arches of stage 2, the trees of stage 3, the rocks
+  of stage 4. Area 6 (config 1, a half speed back layer): both under the objects.
+- Enemy shot boxes (`$BB46`, `$BD02`): the shot's +$38, set by `$B6C0` when its graphic is
+  set and by `$B710` at each new frame field when the graphic has a table per frame: the
+  graphic's `$18200` entry (0: no box, the shot hits nothing; v/u halves; or a list). Beams
+  (graphics $46, $66, $72) grow to 400-670 u long; the charge frames have none.
 - Compound graphics (top byte 4; see "Display lists"): the part with the largest dy is
   drawn first (MAME's sprite numbers on the crab of stage 2, type $41,
   graphic 49: parts 10, 9, 8, 7, 1, 0, 5, 4, 3, 2). In list order the crab's body went

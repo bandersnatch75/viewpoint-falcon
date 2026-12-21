@@ -71,7 +71,11 @@ E_TGTV		equ	126		; motion 7: the target v, u (+$32, +$34)
 E_TGTU		equ	128
 E_SERIAL	equ	130		; spawn serial (+$74, a6+$5AAC): attached shots
 E_DEATH		equ	132		; .l death path (+$4E, op $30: run at the kill, $CE74)
-ENEMY_ENTRY	equ	136
+E_FLASH		equ	136		; .b hit flash: original frames left (+$29, $CEBA)
+E_FBITS		equ	137		; .b bit 0: hit since the last picture, bit 1: drawn white
+E_BOXT		equ	138		; .l enemy shot: hit boxes of its graphic (SHOTBOX: nfr.w,
+					;  0.w, a box list per frame field)
+ENEMY_ENTRY	equ	142
 
 VM_DIFFICULTY	equ	1		; a6+$A during stage 1 (measured in MAME)
 

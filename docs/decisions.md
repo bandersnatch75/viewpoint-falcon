@@ -724,3 +724,24 @@ repeated in `CLAUDE.md` (Architecture decisions).
   $23, our lines 200-239 zero; after: all three $0AB200. So the CT60's TOS 4.04 (2019) ignores the
   addresses of `VsetScreen(log, phys, 3, mode)` and shows its own screen, cleared on 200 lines only:
   the cause, not the cache. Always give the address again after a mode change (`screen_settle`).
+
+## 2026-12-21: hit flash, the floor's second layer over the sprites, the enemy shots' boxes (tester)
+- Hit flash: an enemy hit but not destroyed is drawn white (`E_FLASH` = 3 original frames, `$CEBA`;
+  `dl_enemy` -> `DL_WHITE` -> `draw_white`: its tiles' masks in the planes of the brightest entry of
+  the game palette, `wh_bank`). The pictures do not follow the original frames one to one, so the
+  white alternates per picture while the flash lasts (or a hit came since the last picture,
+  `E_FBITS`): at 50 / 60 pictures a second the original's white, own, white, own.
+- Stages 1-4 (config 2): the floor's layer 1 is over the objects (sprites from $EB). Both
+  converters write its masked cells as the FRONT map (as area 6) and FRONT_OVER; the floor keeps
+  both layers. The front layer is drawn again after pass 4 (`draw_front_over`), only in the groups
+  of the 16-line bands where tiles were drawn (`front_dirty`, set by DRAW_TILES): +0.1 ms a picture
+  at the stage starts (the whole layer, as `draw_front`: +2.6 ms in 4 planes, +4 ms in 6 planes at
+  16 MHz). `-DNOFRONTOVER`: without that layer (bench).
+- Enemy shots: each type's graphic boxes per frame field (SHOTBOX: nfr.w, 0.w, the lists, both
+  converters), kept in the shot (`E_BOXT`); `eshot_block` tests the boxes of the frame shown (none:
+  no hit). Before, a fixed 16 x 16 box at the shot's origin: the beams went through the ship, the
+  charging ones hit. DATA_VERSION 5: every game runs INSTALL.PRG again.
+- The attract's demos against MAME (`-DDEMOLOG`): stage 1 the same; stage 2 ship lost at 819 (the
+  original 818); stage 3: the port's ship is hit by an enemy shot ($37) at its frame 450, the
+  original's not, then they part. The same with 0.9.7 and with 9606c38 (which noted stage 3 the
+  same): not caused by these changes, to look into (an object or shot that differs before).

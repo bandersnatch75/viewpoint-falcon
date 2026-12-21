@@ -975,7 +975,10 @@ obj_boxes:
 ; damage is summed; gate fans spin, capsules break, the others lose hit points
 ; (every other test).  Preserves all registers.
 obj_hit:
-	btst	#VF_KILL,E_VFLAGS(a0)	; removed by its script ($CECE): a part
+	tst.b	E_FLASH(a0)		; hit flash ($CDC6: +$29)
+	beq.s	.nfl
+	subq.b	#1,E_FLASH(a0)
+.nfl:	btst	#VF_KILL,E_VFLAGS(a0)	; removed by its script ($CECE): a part
 	beq.s	.nkill			;  leaves the chain (a first part: the
 	tst.l	E_PARENT(a0)		;  object loop removes it)
 	beq.s	.quick
@@ -1091,7 +1094,7 @@ obj_hit:
 	beq	.nb
 	add.w	d0,d0
 .nb:	sub.w	d0,E_HP(a0)
-	bhi	.out
+	bhi	.flash
 	clr.w	E_HP(a0)
 .kill:	move.l	a0,a1			; destroyed: score, explosion
 	bsr	destroy_part
@@ -1112,6 +1115,9 @@ obj_hit:
 .out:	movem.l	(sp)+,d1-d7/a2/a4
 	movem.l	(sp)+,d0/a1/a3
 	rts
+.flash:	move.b	#3,E_FLASH(a0)		; still alive ($CEBA): white for 3 frames,
+	bset	#0,E_FBITS(a0)		;  every other one (dl_enemy)
+	bra.s	.out
 
 	ifd	OPT_HIT
 HU_MARGIN	equ	$100		; (wide: the u halves carry flag nibbles, box_test's -$10)
@@ -1338,10 +1344,50 @@ solid_push:
 ; must go.  Preserves d0-d3/a0.
 eshot_block:
 	movem.l	d0-d7/a1-a4,-(sp)
+	move.l	E_BOXT(a0),d0		; the boxes of its graphic's frame field
+	beq.s	.def			;  ($BB46: +$38; none: harmless, $BCF8)
+	move.l	d0,a3
+	moveq	#0,d0
+	move.b	E_FIELD(a0),d0
+	bne.s	.f1
+	moveq	#1,d0
+.f1:	cmp.w	(a3),d0
+	bls.s	.f2
+	move.w	(a3),d0
+.f2:	move.l	(a3,d0.w*4),a3		; (+4 - 4: the table after nfr.w, 0.w)
+	move.w	(a3)+,d0
+	beq.s	.none
+	subq.w	#1,d0
+.box:	move.w	d0,-(sp)
+	move.l	a3,-(sp)
 	move.w	E_V(a0),d0
+	add.w	(a3)+,d0
+	move.w	E_U(a0),d1
+	add.w	(a3)+,d1
+	move.w	(a3)+,d2
+	move.w	(a3),d3
+	bsr.s	.one
+	move.l	(sp)+,a3
+	addq.l	#8,a3
+	tst.w	d0
+	bne.s	.got
+	move.w	(sp)+,d0
+	dbra	d0,.box
+.none:	moveq	#0,d0
+	bra.s	.ret
+.got:	addq.l	#2,sp
+	moveq	#1,d0
+.ret:	movem.l	(sp)+,d0-d7/a1-a4
+	rts
+.def:	move.w	E_V(a0),d0		; (no table: the common shot's box)
 	move.w	E_U(a0),d1
 	move.w	#VP_BOX_ESHOT_V,d2
 	move.w	#VP_BOX_ESHOT_U,d3
+	bsr.s	.one
+	tst.w	d0
+	bra.s	.ret
+; .one: the box d0 v, d1 u, d2 hv, d3 hu: d0.w = 1 when it hits (and must go)
+.one:	movem.l	d1-d7/a1-a4,-(sp)
 	tst.w	quit
 	bne	.opt
 	tst.b	pl_dead
@@ -1402,7 +1448,7 @@ eshot_block:
 	moveq	#0,d0
 	bra	.out
 .yes:	moveq	#1,d0
-.out:	movem.l	(sp)+,d0-d7/a1-a4
+.out:	movem.l	(sp)+,d1-d7/a1-a4
 	rts
 .pool:	tst.b	PO_COLL(a4)		; any of a4 (d5 + 1) over the shot?
 	beq	.pn

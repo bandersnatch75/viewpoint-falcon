@@ -1777,9 +1777,9 @@ STG_HDR = ["MAGIC", "FLOOR_TILES", "FLOOR_MAP", "FLOOR_COLS", "FLOOR_LOOP", "FLO
            "NBANK", "STAGE", "AREA", "NRESTARTS", "NWALL_POSTS", "COPY", "RELOC", "NRELOC",
            "COUNTED", "FLOOR_ANIM", "FLOOR_ASTEP", "FLOOR_AMASK", "FLOOR_APM", "DECOR",
            "NDECOR", "SHOTS", "SECW", "NSECW", "FLOOR_HALF", "FRONT", "FLOOR_STATIC",
-           "END_PLANET", "END_SHIP", "NSEC", "SECTAB"]
+           "END_PLANET", "END_SHIP", "NSEC", "SECTAB", "FRONT_OVER", "SHOTBOX"]
 STG_HDR_SIZE = 4 * 48
-DATA_VERSION = 4                # to change with the contents of the data files: the players' are made again
+DATA_VERSION = 5                # to change with the contents of the data files: the players' are made again
 LZB_MARGIN = 4096               # decompression in place: bytes after the data (any compressor)
 SET_PARTS = 0x7FFE              # first word of a compound frame (instead of a command list)
 # tables copied into the program at a stage's load (src/vp.s stage_load), in this order
@@ -2158,6 +2158,12 @@ def main_render():
         if stage == END_STAGE:          # the ending ($4220): + palettes $11 (250-254)
             floor_pals.update(area_palettes(p_rom, 0x10))
         floor_static = area_layers(p_rom, area)[0][0] == 16
+        # two layers at the normal speed, the second over the sprites (config 2, $63DC: its
+        # sprites from $EB, after the objects': the statues of stage 2): the floor is both,
+        # the second one drawn again over the objects (FRONT map, FRONT_OVER)
+        front_over = (not floor_half and not floor_static
+                      and p_rom[struct.unpack_from(">I", p_rom, struct.unpack_from(">I", p_rom, 0x80000)[0]
+                                                   + 4 * area)[0] + 1] & 3 == 2)
         used_pals = sorted({t[1] >> 8 for col in floor_cols for cell in col for t in cell if t})
         print(f"Floor: {len(floor_cols)} columns (loop from {floor_loop}, "
               f"{floor_loopw} wide), palettes {used_pals}")
@@ -2784,7 +2790,7 @@ def main_render():
                      for tiles in frames]
             set_lists[name] = [(c, getattr(t, "parts", None)) for c, t in zip(lists, frames)]
         front_map = []                  # column-major, bank tile + 1 (0: none)
-        if floor_half:
+        if floor_half or front_over:
             for col in floor_cols:
                 for cell in col:
                     t = cell[1] if len(cell) > 1 else None
@@ -2870,6 +2876,7 @@ def main_render():
         hdr["NSECW"] = len(sw_offs)
         hdr["FLOOR_HALF"] = int(floor_half)
         hdr["FLOOR_STATIC"] = int(floor_static)
+        hdr["FRONT_OVER"] = int(front_over)
         eset = {name: put(set_data[name]) for name in set_data if name.startswith("E_")}
         hdr["END_PLANET"] = eset.get("E_PLANET", 0)
         hdr["END_SHIP"] = eset.get("E_SHIP", 0)
@@ -2915,6 +2922,37 @@ def main_render():
                 struct.pack_into(">I", blob, o + 4 * i, box_off[bid])
                 reloc.append(o + 4 * i)
             kbox_pos.append(o)
+        # hit boxes per enemy shot type ($BB46: the shot's +$38, its graphic's, ESHOT_GID
+        # for a type without one): the lists of each graphic's frame fields 1..n (as the
+        # kinds'), then per graphic nfr.w, 0.w and the lists' pointers, then SHOTBOX: per
+        # type 0-63 the pointer of its graphic's table (pointers: relocated)
+        sgids = [shot_gid.get(t, ESHOT_GID) for t in range(64)]
+        sg_order = list(dict.fromkeys(sgids))
+        sg_ids = {}
+        for g in sg_order:
+            ids = []
+            for bl in box_lists(p_rom, g, rom_frame_count(p_rom, g)):
+                key = tuple(bl)
+                if key not in box_ids:
+                    box_ids[key] = len(box_ids)
+                    box_off[box_ids[key]] = put(struct.pack(f">H{4 * len(bl)}h", len(bl),
+                                                            *[v if v < 0x8000 else v - 0x10000
+                                                              for b in bl for v in b]))
+                ids.append(box_ids[key])
+            sg_ids[g] = ids
+        sg_tab = {}
+        for g in sg_order:
+            ids = sg_ids[g]
+            o = put(struct.pack(">HH", len(ids), 0) + bytes(4 * len(ids)), 4)
+            for i, bid in enumerate(ids):
+                struct.pack_into(">I", blob, o + 4 + 4 * i, box_off[bid])
+                reloc.append(o + 4 + 4 * i)
+            sg_tab[g] = o
+        o = put(bytes(4 * 64), 4)
+        for t, g in enumerate(sgids):
+            struct.pack_into(">I", blob, o + 4 * t, sg_tab[g])
+            reloc.append(o + 4 * t)
+        hdr["SHOTBOX"] = o
         # the tables copied into the program
         tabs = {}
         kt = bytearray()
