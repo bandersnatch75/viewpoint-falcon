@@ -745,3 +745,27 @@ repeated in `CLAUDE.md` (Architecture decisions).
   original 818); stage 3: the port's ship is hit by an enemy shot ($37) at its frame 450, the
   original's not, then they part. The same with 0.9.7 and with 9606c38 (which noted stage 3 the
   same): not caused by these changes, to look into (an object or shot that differs before).
+
+## 2026-12-23: objects that could not be hit, the host port on a 68060 (tester)
+- The alternate hit tests (`$CDF6`, `hit_toggle`: an object is tested every other frame) start each
+  original frame from `$5AAF`, which flips every frame (`$CD2A`). The port never reset it: with an even
+  count of objects through obj_hit, each one kept the same parity tick after tick, and an object on the
+  wrong one was never hit (the boss 1 eye "locked", invincible). Now `hit_tnext`, flipped once per
+  original frame (not with two frames in a tick: each object runs both in a row, one tested). The
+  attract's stage 3 demo is now the same as MAME's to the end (it parted at frame 450).
+- The stage 2 sea serpent (type $17, a chain: head state 4 and 7 segments, 224 hit points each):
+  run_chain marks its first frame with E_SUB = 1 on the head, and obj_hit skipped any object with
+  E_SUB set (meant for items): the head was never tested. obj_hit now skips only E_SUB >= ITEM_HELD
+  (items: 8, $C, $10). Scripted stage 2 run: head tested 403 times, hit 19 (before: 0).
+- 4 planes "less precise": no hit difference found in the logic beyond the camera box (PL_BOX_Y0,
+  raised for 184 lines: the ship's course differs a little); both fixes above apply to it too.
+- Host port (`HI_SETTLE`, snd.i): on a CT60 at 80-90 MHz the game could freeze, never with the DSP
+  overclocked to 50 MHz (tester). The DSP's host interface takes a write or a read in DSP cycles: a
+  68060 could test TXDE / RXDF again before, write a word over the one not taken or read one twice,
+  and the frame protocol lost its step. With a 68040 / 68060 (`snd_hi_wait`), after each access: nop
+  (the write done on the bus), two reads of the ISR, then the flags. Not reproducible under Hatari
+  (sound checked the same there in 68060 and 68030); to confirm on the real CT60.
+- The demo comparison (`-DDEMOLOG`) also logs the enemy shots. Stage 2 demo (still parts at 819):
+  an enemy (type $3E) arrives 3 frames later than in MAME, so its shot does: a spawn timing, not hits.
+- Test switches: `-DHITCOUNT` (per kind 0-15: hit tests at $380.w, hits at $3A0.w), `-DSTICKSIDE=4|8`
+  (with STICKTEST: the ship goes to that side and stays).

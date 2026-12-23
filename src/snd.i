@@ -18,6 +18,21 @@
 
 SND_HOST_ISR	equ	$ffffa202
 SND_HOST_DATA	equ	$ffffa204
+
+; HI_SETTLE: after a write to the host port or a read of it, before its flags are tested again. A
+; 68040 / 68060 (CT60) can read the ISR again before the DSP's host interface has taken the access
+; (its flags change in DSP cycles): TXDE or RXDF still set from before, a word written over the one
+; not yet taken, or one read twice; the protocol lost its step and the game froze (tester, 90 MHz;
+; never with the DSP at 50 MHz). There: the write finished on the bus (nop), then two reads of the
+; ISR, each a Falcon bus cycle, before the flags count.  The 68030 needs none: not done.
+HI_SETTLE	macro
+	tst.b	snd_hi_wait
+	beq.s	.hs\@
+	nop
+	tst.b	SND_HOST_ISR.w
+	tst.b	SND_HOST_ISR.w
+.hs\@:
+	endm
 SND_LEAD	equ	1500		; samples ahead of the DAC (61 ms: its ring of 1024 full before a VBL)
 SND_NOMINAL	equ	491		; samples per 50 Hz VBL (the report is one VBL old)
 SND_CMD_MAX	equ	64
@@ -112,6 +127,8 @@ snd_init:
 	move.w	#110,-(sp)		;  padded to 512 words: the 56001's boot reads 512, the TOS
 	trap	#14			;  4.04 does not pad)
 	lea	12(sp),sp
+	cmp.w	#40,cpu_type		; (HI_SETTLE: a 68040 / 68060)
+	shs	snd_hi_wait
 	and.b	#$fc,$ffffa200.w	; (no interrupt of the host port on the 68030's side: a handler
 	lea	snd_dsp_code,a0		;  of the TOS would read the DSP's answers)
 	move.w	#DSP_YM_WORDS-1,d1	; Dsp_ExecProg's binary as it is, through the loader, then
@@ -156,6 +173,7 @@ snd_dsp_put:
 	btst	#1,SND_HOST_ISR.w
 	beq.s	snd_dsp_put
 	move.l	d0,SND_HOST_DATA.w
+	HI_SETTLE
 	rts
 
 ; the sound stopped: the VBL and the matrix given back, the DAC silent
@@ -223,6 +241,7 @@ snd_frame:
 	btst	#0,SND_HOST_ISR.w
 	beq.s	.nr
 	move.l	SND_HOST_DATA.w,d0
+	HI_SETTLE
 	move.w	#1,snd_reported
 	add.l	#SND_NOMINAL,d0
 	move.l	d0,snd_played
@@ -466,6 +485,7 @@ snd_send:
 	move.b	(a0)+,SND_HOST_DATA+1.w
 	move.b	(a0)+,SND_HOST_DATA+2.w
 	move.b	(a0)+,SND_HOST_DATA+3.w
+	HI_SETTLE
 .b3d:	subq.l	#1,d1
 	bpl.s	.b3
 .id:	dbra	d3,.it
@@ -473,6 +493,7 @@ snd_send:
 .put:	btst	#1,(a1)
 	beq.s	.put
 	move.l	d0,SND_HOST_DATA.w
+	HI_SETTLE
 	rts
 
 snd_vrom_name:	dc.b	"DATA",92,"SNDV.DAT",0
@@ -498,6 +519,8 @@ snd_dsp_code:	incbin	"ym.dsp"
 	section	bss
 snd_on:		ds.w	1
 snd_busy:	ds.w	1
+snd_hi_wait:	ds.b	1		; HI_SETTLE: a 68040 / 68060
+	even
 snd_reported:	ds.w	1
 snd_nb:		ds.w	1
 snd_q_rd:	ds.w	1

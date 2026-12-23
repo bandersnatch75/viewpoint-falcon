@@ -6,6 +6,8 @@ import re
 import struct
 import sys
 
+RS = 12 + 40 * 8 + 32 * 6  # a tick: the ship, 40 objects, 32 enemy shots (src/attract.i)
+
 ref = {}
 for line in open(sys.argv[1]):
     m = re.match(r"F (\d+) (\d) (\d+) inp \w+ v (-?\d+) u (-?\d+) .*cam (\d+) lat (-?\d+)", line)
@@ -16,7 +18,7 @@ for path in sys.argv[2:]:
     b = open(path, "rb").read()
     n = bad = 0
     worst, first, hits = (0, 0), None, 0
-    for o in range(0, len(b) - 331, 332):
+    for o in range(0, len(b) - RS + 1, RS):
         t, v, u, cam, lat, hits = struct.unpack_from(">HhhHhH", b, o)
         r = ref.get((demo, t))
         if not r:

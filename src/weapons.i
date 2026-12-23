@@ -991,8 +991,8 @@ obj_hit:
 	bne.s	.quick
 	cmp.b	#8,KT_STATE(a2)		; items: only $BACE
 	beq.s	.quick
-	tst.w	E_SUB(a0)
-	bne.s	.quick
+	cmp.w	#ITEM_HELD,E_SUB(a0)	; (an item's sub-states: 8 and up; a chain's
+	bhs.s	.quick			;  head keeps 1 there, run_chain)
 	movem.l	d0/a1/a3,-(sp)		; (quick exits first: other frame, no box)
 	move.b	KT_STATE(a2),d0
 	cmp.b	#5,d0			; fans and capsules: $B73E every frame
@@ -1006,6 +1006,15 @@ obj_hit:
 .q2:	movem.l	(sp)+,d0/a1/a3
 .quick:	rts
 .every:	movem.l	d1-d7/a2/a4,-(sp)	; (d0/a1/a3 saved above)
+	ifd	HITCOUNT		; (test: per kind 0-15, tests at $380.w, hits at $3A0.w)
+	move.w	E_KIND(a0),d1
+	cmp.w	#16,d1
+	bhs.s	.hc0
+	add.w	d1,d1
+	lea	$380.w,a4
+	addq.w	#1,(a4,d1.w)
+.hc0:
+	endc
 	move.w	(a3)+,d0
 	subq.w	#1,d0
 	move.w	d0,hit_nbox
@@ -1078,6 +1087,15 @@ obj_hit:
 .nbomb:
 	tst.w	hit_flags
 	beq	.out
+	ifd	HITCOUNT
+	move.w	E_KIND(a0),d1
+	cmp.w	#16,d1
+	bhs.s	.hc1
+	add.w	d1,d1
+	lea	$3A0.w,a4
+	addq.w	#1,(a4,d1.w)
+.hc1:
+	endc
 	move.w	hit_dmg,d0
 	move.b	KT_STATE(a2),d1
 	cmp.b	#5,d1

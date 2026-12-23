@@ -316,9 +316,9 @@ FO	set	FO+4
 demolog_tick:				;  camera, lateral, hits, objects; tools-py/demo_compare.py)
 	movem.l	d0-d1/a0-a1,-(sp)
 	tst.b	demo_on
-	beq.s	.x
+	beq	.x
 	tst.b	blackout
-	bne.s	.x
+	bne	.x
 	move.l	demolog_ptr,a0
 	tst.l	demolog_ptr
 	bne.s	.p
@@ -342,6 +342,19 @@ demolog_tick:				;  camera, lateral, hits, objects; tools-py/demo_compare.py)
 	move.w	E_HP(a1),(a0)+
 	lea	ENEMY_ENTRY(a1),a1
 	dbra	d1,.o
+	lea	eshot_data,a1		; the enemy shots: v, u (-$8000: none), frame field
+	moveq	#ESHOT_MAX-1,d1
+.s:	move.l	#$80008000,d0
+	tst.w	E_ACT(a1)
+	beq.s	.sn
+	move.w	E_V(a1),d0
+	swap	d0
+	move.w	E_U(a1),d0
+.sn:	move.l	d0,(a0)+
+	move.b	E_FIELD(a1),(a0)+
+	move.b	E_KIND+1(a1),(a0)+
+	lea	ENEMY_ENTRY(a1),a1
+	dbra	d1,.s
 	move.l	a0,demolog_ptr
 .x:	movem.l	(sp)+,d0-d1/a0-a1
 	rts
@@ -389,7 +402,7 @@ demo_in:	ds.b	DM_MAXF		; the controls of the frames of the tick
 logo_buf:	ds.b	LG_LINE*LOGO_ROWS*8
 	ifd	DEMOLOG
 demolog_ptr:	ds.l	1
-demolog_buf:	ds.b	1700*(12+ENEMY_MAX*8)
+demolog_buf:	ds.b	1700*(12+ENEMY_MAX*8+ESHOT_MAX*6)
 	endc
 demo_on:	ds.b	1		; a demo runs
 demo_black:	ds.b	1		; its end: stage 1 is back

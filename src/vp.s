@@ -1069,6 +1069,11 @@ logic:
 	move.l	(sp)+,d0		; (d0: controls, still needed by the fire button)
 
 	; --- Enemy logic ---
+	move.b	hit_tnext,hit_toggle	; ($CD2A: the alternate tests start on the other
+	btst	#0,ng_frames+1		;  parity each original frame, whatever the
+	beq.s	.htev			;  objects' count; two frames: each object runs
+	eori.b	#$81,hit_tnext		;  both in a row, one of them tested)
+.htev:
 	ifd	OPT_HIT			; (variant: the colliders' box, for obj_hit)
 	bsr	hit_union
 	endc
@@ -5813,7 +5818,11 @@ ITEMTEST_OPT	equ	200
 STICK_CHARGE0	equ	520
 STICK_CHARGE1	equ	620
 stick_bombs:	dc.w	900,2050,2900,-1
+	ifd	STICKSIDE		; (test: to the side STICKSIDE (4 left, 8 right) and stay)
+stick_script:	dc.w	300,0,360,STICKSIDE,$7FFF,0
+	else
 stick_script:	dc.w	0,0,300,0,450,8,750,4,900,8,1000,1,1100,2,1200,9,1300,6,$7FFF,0
+	endc
 	endc
 tilt_step:	dc.w	-TILT_ACCEL*21,-TILT_ACCEL*SHIP_DU,0
 		dc.w	TILT_ACCEL*SHIP_DU,TILT_ACCEL*21
@@ -6003,6 +6012,7 @@ charge_beep:	ds.b	1		; frames to the next full-charge sound (+$6C)
 opt_fire:	ds.b	1		; options fire this frame (+$49 bit 7)
 bomb_on:	ds.b	1		; bomb running: 1 W, 2 F, 4 H (a6+$13E4)
 hit_toggle:	ds.b	1		; alternate tests (a6+$5AAE)
+hit_tnext:	ds.b	1		; its start next frame (a6+$5AAF)
 	even
 po_dx:		ds.w	1		; draw_po: x offset (px)
 hud_shown:	ds.l	4		; HUD drawn for: score, high score, lives/bombs, types

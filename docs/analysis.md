@@ -462,6 +462,12 @@ Decoded in `docs/intro.md`. In short:
   the object's hardware palette (0: allocated by graphic, `$1FA6`). In stages 1-6 the
   enemies only use $F6 00 (their own palette again); the items (types $01, $3E) also use
   2 and $FB (their flashing): not ported.
+- Alternate hit tests: `$CDF6` flips a6+$5AAE for every object it tests and tests on one value;
+  `$CD2A` sets $5AAE from $5AAF each frame and flips $5AAF (^$81): an object is tested every other
+  frame whatever the count of objects. Hit points (`$E404`): > 0 as they are; $FFF0-$FFFF (-16..-1)
+  never destroyed ($FFFF also stops enemy shots, `$BC0E`); 0 or below -16: x2 (>= $FFF0: $FFE0),
+  "big" (+$75 bit 7, damage x2, x1.5 when a6+$5 = 3). Chains (`$D574` head, `$D6C4` segments): each
+  part is tested; destroyed: $E860 (explosion), +$29 = $FA, +$3C = $C.
 - Hit flash (`$CEBA`): an object that survives a hit gets +$29 = 3 and palette $FB (colours
   2-15 white, `$61F2` on its graphic's nodes); each frame `$CDC6` counts +$29 down, odd: its
   own palette again (`$6210`), even: $FB. White, own, white, own; under fire (a hit every
